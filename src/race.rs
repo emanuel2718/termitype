@@ -72,9 +72,10 @@ impl Caste {
 /// Who to race against
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Opponent {
+    /// A race is something to ask for, so there is none by default
+    #[default]
     Nobody,
     /// The fastest run with the same settings
-    #[default]
     Best,
     /// The one before this
     Last,

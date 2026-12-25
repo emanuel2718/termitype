@@ -230,8 +230,9 @@ pub struct ConfigState {
     pub no_save: bool,
     #[serde(default)]
     pub hide_animations: bool,
+    /// Not called `opponent`, because that is what an earlier version wrote without being asked to
     #[serde(default)]
-    pub opponent: Opponent,
+    pub race: Opponent,
 }
 
 const fn default_line_count() -> u8 {
@@ -285,7 +286,7 @@ impl Default for ConfigState {
             hide_hostname: true,
             no_save: false,
             hide_animations: false,
-            opponent: Opponent::default(),
+            race: Opponent::default(),
         }
     }
 }
@@ -421,10 +422,6 @@ impl Config {
             self.state.hide_animations = true;
         }
 
-        if let Some(opponent) = cli.race {
-            self.state.opponent = opponent;
-        }
-
         if let Some(lines) = cli.visible_lines {
             self.state.lines = lines;
         }
@@ -475,12 +472,17 @@ impl Config {
         self.state.results_variant
     }
 
+    /// The one from the command line is only for this session
     pub const fn current_opponent(&self) -> Opponent {
-        self.state.opponent
+        match self.cli.race {
+            Some(opponent) => opponent,
+            None => self.state.race,
+        }
     }
 
     pub const fn change_opponent(&mut self, opponent: Opponent) {
-        self.state.opponent = opponent;
+        self.cli.race = None;
+        self.state.race = opponent;
     }
 
     pub fn current_line_count(&self) -> u8 {
@@ -606,6 +608,25 @@ mod tests {
 
         let default_words_mode = Mode::with_default_words();
         assert_eq!(default_words_mode.count(), Some(DEFAULT_WORD_MODE_COUNT))
+    }
+
+    #[test]
+    fn test_nobody_races_without_being_asked() {
+        let mut config = Config::default();
+        assert_eq!(config.current_opponent(), Opponent::Nobody);
+        // an earlier version chose the opponent itself
+        let state = serde_json::to_string(&config.state).unwrap();
+        let state = state.replacen('{', r#"{"opponent":"Best","#, 1);
+        let state: ConfigState = serde_json::from_str(&state).unwrap();
+        assert_eq!(state.race, Opponent::Nobody);
+
+        // the option is for a single session, unless something else is chosen in the menu
+        config.cli.race = Some(Opponent::Last);
+        assert_eq!(config.current_opponent(), Opponent::Last);
+        assert_eq!(config.state.race, Opponent::Nobody);
+        config.change_opponent(Opponent::Best);
+        assert_eq!(config.current_opponent(), Opponent::Best);
+        assert_eq!(config.state.race, Opponent::Best);
     }
 
     #[test]

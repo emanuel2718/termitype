@@ -66,8 +66,8 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 - `Tab` restarts at once, which is a setting in Monkeytype. `Tab` and then `Enter` still works.
 - Keys are ignored after the end of a test until you stop typing, so that none of them does anything
   with the result.
-- The pace caret is your recorded run with all its breaks and mistakes. In Monkeytype it moves at a
-  steady speed.
+- There is nobody to race against until you ask for it, like the pace caret in Monkeytype. Your ghost
+  is a recorded run with all its breaks and mistakes. The pace caret moves at a steady speed.
 - Practicing missed words uses each of them four times, up to 50 words, and the result does not
   count.
 - There are no difficulties, funboxes, quotes or zen mode, and no settings such as `strict space`,

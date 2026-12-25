@@ -758,6 +758,7 @@ mod tests {
         assert!(!app.prepare_race(true));
 
         finish(&mut app, words);
+        app.config.change_opponent(Opponent::Best);
         assert!(app.save_pending_result());
         assert!(app.prepare_race(true));
         assert!(app.best_wpm().is_some());

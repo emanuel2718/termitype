@@ -64,7 +64,7 @@ pub struct Cli {
     #[arg(long = "results", value_name = "STYLE")]
     pub results: Option<String>,
 
-    /// Who to race against: nobody, best, last, rival, nymph, worker, soldier, alate, queen, colony
+    /// Who to race against this time: nobody, best, last, rival, nymph, worker, soldier, alate, queen, colony
     #[arg(long = "race", value_name = "OPPONENT")]
     pub race: Option<Opponent>,
 

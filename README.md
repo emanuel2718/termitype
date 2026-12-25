@@ -94,15 +94,15 @@ termitype --help
 
 ### Racing
 
-There is always somebody to type against. Pick them with `<C-r>`, in the menu, or with `--race`:
+If you want company, pick somebody with `<C-r>` or in the menu. `--race` is for a single session:
 
 | Opponent                                       | What you see                                                     |
 | ---------------------------------------------- | ---------------------------------------------------------------- |
-| `best` (default), `last`                       | The ghost of your own run, moving through the text as you did it |
+| `best`, `last`                                 | The ghost of your own run, moving through the text as you did it |
 | `nymph`, `worker`, `soldier`, `alate`, `queen` | A bot with 30, 50, 75, 105 or 140 wpm and a lane below the text  |
 | `rival`                                        | A bot that is always 5% faster than your average                 |
 | `colony`                                       | Your best run, your rival and the two bots closest to your speed |
-| `nobody`                                       | Just you                                                         |
+| `nobody`                                       | Just you, which is the default                                   |
 
 Results from older versions have no recording, so their ghosts move at a steady speed.
 
