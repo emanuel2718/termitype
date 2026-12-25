@@ -10,5 +10,6 @@ pub mod race_track;
 pub mod results;
 pub mod size_warning;
 pub mod stats;
+pub mod theme_preview;
 pub mod title;
 pub mod typing_area;

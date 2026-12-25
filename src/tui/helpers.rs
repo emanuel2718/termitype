@@ -28,6 +28,23 @@ pub fn put(
     x
 }
 
+/// Like `put`, but shows when there is not enough space for all of the text
+pub fn put_shortened(
+    frame: &mut Frame,
+    x: u16,
+    y: u16,
+    end: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
+    let style = style.into();
+    if x + width(text) <= end {
+        return put(frame, x, y, end, text, style);
+    }
+    let x = put(frame, x, y, end.saturating_sub(1), text, style);
+    put(frame, x, y, end, "…", style)
+}
+
 /// Writes text that ends at the given column and returns the one where it starts
 pub fn put_right(
     frame: &mut Frame,

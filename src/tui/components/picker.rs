@@ -8,10 +8,9 @@ use crate::{
     config::{Config, Mode},
     menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuVisualizer},
     theme::{self, Theme, ThemeColor},
-    tracker::{Summary, WpmSnapshots},
     tui::{
-        components::chart,
-        helpers::{Hint, draw_box, fill, put, put_centered, put_right, render_hints, width},
+        components::theme_preview,
+        helpers::{Hint, draw_box, fill, put, put_right, put_shortened, render_hints, width},
         layout::overlay_area,
         screen::Frame,
     },
@@ -69,9 +68,11 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
     if has_preview {
         let list_width = LIST_WIDTH_WITH_PREVIEW - 2 * PADDING;
+        // a column is about as wide as half a row is high, so the edge is the same on all sides
+        let x = inner.x + list_width + PADDING;
         let preview = Rect {
-            x: inner.x + list_width + PADDING,
-            width: inner.width - list_width - PADDING,
+            x,
+            width: outer.right() - 1 - x,
             ..inner
         };
         inner.width = list_width;
@@ -222,13 +223,10 @@ fn render_item(
     if let MenuAction::Action(Action::SetTheme(name)) = &item.action
         && let Ok(theme) = theme::theme_manager().get_theme(name)
     {
-        let bg = theme.get(ThemeColor::Background);
-        put_right(frame, area.x, y, end, "       ", Style::new().bg(bg));
-        for color in [theme.fg(), theme.error(), theme.main()] {
-            let dot = Style::new().fg(color).bg(bg);
-            end = put_right(frame, area.x, y, end - 1, "●", dot);
+        let background = theme.get(ThemeColor::Background);
+        for color in [theme.fg(), theme.main(), background] {
+            end = put_right(frame, area.x, y, end, "●", style(color)) - 1;
         }
-        end = end.saturating_sub(1);
     } else if !value.is_empty() {
         end = put_right(frame, area.x, y, end, &value, style(color));
     }
@@ -247,7 +245,7 @@ fn render_item(
     } else {
         theme.fg()
     };
-    put(
+    put_shortened(
         frame,
         area.x,
         y,
@@ -319,16 +317,25 @@ fn is_current(config: &Config, action: &Action) -> bool {
 fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     fill(frame, area, theme.bg());
     let inner = Rect {
-        x: area.x + 2,
-        width: area.width.saturating_sub(4),
-        ..area
+        x: area.x + PADDING,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2 * PADDING),
+        height: area.height.saturating_sub(2),
     };
     let visualizer = app
         .menu
         .current_menu()
         .and_then(|content| content.visualizer.as_ref());
     match visualizer {
-        Some(MenuVisualizer::ThemeVisualizer) => render_theme_preview(frame, theme, inner),
+        Some(MenuVisualizer::ThemeVisualizer) => {
+            let cursor = theme_preview::render(frame, theme, inner);
+            // it is in the search field if there is one
+            if let Some(cursor) = cursor
+                && !app.menu.is_searching()
+            {
+                frame.set_cursor_position(cursor);
+            }
+        }
         Some(MenuVisualizer::CursorVisualizer) => {
             let row = Rect {
                 y: inner.y + inner.height / 2,
@@ -367,49 +374,6 @@ fn render_sample(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u
         x = put(frame, x, area.y, area.right(), text, color);
     }
     Some((cursor, area.y))
-}
-
-fn render_theme_preview(frame: &mut Frame, theme: &Theme, area: Rect) {
-    let row = |offset: u16| Rect::new(area.x, area.y + offset, area.width, 1);
-    if area.height < 7 {
-        return;
-    }
-    let title = Style::new().fg(theme.main()).bold();
-    put_centered(frame, row(1), theme.id(), title);
-    render_sample(frame, theme, row(3));
-
-    let colors = [
-        theme.error(),
-        theme.warning(),
-        theme.success(),
-        theme.get(ThemeColor::Highlight),
-        theme.info(),
-        theme.accent(),
-        theme.primary(),
-        theme.fg(),
-    ];
-    let mut x = area.x + area.width.saturating_sub(4 * colors.len() as u16) / 2;
-    for color in colors {
-        x = put(frame, x, area.y + 5, area.right(), "▀▀▀▀", color);
-    }
-
-    let chart_area = Rect {
-        y: area.y + 7,
-        height: area.height.saturating_sub(8),
-        ..area
-    };
-    let samples = |values: &[f64]| {
-        let mut snapshots = WpmSnapshots::new();
-        values.iter().for_each(|value| snapshots.push(*value));
-        snapshots
-    };
-    let summary = Summary {
-        snapshots: samples(&[58.0, 74.0, 82.0, 80.0, 86.0, 91.0, 90.0, 94.0, 96.0]),
-        raw_snapshots: samples(&[70.0, 96.0, 88.0, 72.0, 104.0, 98.0, 84.0, 110.0, 102.0]),
-        error_snapshots: vec![0, 0, 0, 1, 0, 0, 2, 0, 0],
-        ..Summary::default()
-    };
-    chart::render(frame, theme, chart_area, &summary, None, 1.0);
 }
 
 fn render_art(frame: &mut Frame, theme: &Theme, area: Rect, art: &str) {
