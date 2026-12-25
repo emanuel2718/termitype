@@ -1,4 +1,4 @@
-use super::graph::{render_record, render_wpm};
+use super::graph::{describe_race, describe_record, render_wpm};
 use crate::{
     app::App,
     theme::Theme,
@@ -10,7 +10,7 @@ use crate::{
         screen::Frame,
     },
 };
-use ratatui::layout::Rect;
+use ratatui::{layout::Rect, style::Style};
 
 /// ResultsVariant::Minimal
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f64) {
@@ -21,7 +21,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
     } else {
         Size::Small
     };
-    let area = centered_rect(area.width, size.height() + 3, area);
+    let area = centered_rect(area.width, size.height() + 4, area);
     // the place of the number must not depend on how far it got
     let width = digits::width(summary.wpm.round() as u32, size);
     let number = centered_rect(
@@ -42,9 +42,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
     );
     let theme = theme.faded(1.0 - reveal);
     let row = |offset| Rect::new(area.x, area.y + size.height() + offset, area.width, 1);
-    put_centered(frame, row(1), &details, theme.sub());
-    if app.record.is_some() {
-        let area = centered_rect(12, 1, row(2));
-        render_record(frame, &theme, area.x, area.y, area.right() + 4, app.record);
+    let mut lines = vec![(details, Style::new().fg(theme.sub()))];
+    lines.extend(describe_record(&theme, app.record));
+    if let Some(race) = describe_race(app, summary.wpm) {
+        lines.push((race, Style::new().fg(theme.sub())));
+    }
+    for ((line, style), offset) in lines.iter().zip(1..) {
+        put_centered(frame, row(offset), line, *style);
     }
 }

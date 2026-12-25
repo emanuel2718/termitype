@@ -5,10 +5,13 @@ use crate::{
     config::{self, Mode, Setting},
     error::AppError,
     leaderboard::{Leaderboard, LeaderboardMotion, SortColumn},
-    log_warn,
+    log_error, log_warn,
     menu::{MenuContext, MenuMotion},
     modal::{Modal, ModalContext},
-    notify_info, theme,
+    notify_info,
+    race::Opponent,
+    share::{self, copy_to_clipboard},
+    theme,
     tui::components::mode_bar,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
@@ -327,6 +330,57 @@ impl AppHandler {
         Ok(())
     }
 
+    pub fn handle_set_opponent(self, app: &mut App, opponent: Opponent) -> Result<(), AppError> {
+        app.config.change_opponent(opponent);
+        app.restart()
+    }
+
+    pub fn handle_cycle_result(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
+        let all = [
+            ResultsVariant::Graph,
+            ResultsVariant::Neofetch,
+            ResultsVariant::Minimal,
+        ];
+        let current = app.config.current_results_variant();
+        let current = all.iter().position(|variant| *variant == current);
+        let step = if is_forward { 1 } else { all.len() - 1 };
+        let next = (current.unwrap_or_default() + step) % all.len();
+        self.handle_set_result(app, all[next])
+    }
+
+    pub fn handle_copy_result(self, app: &mut App) -> Result<(), AppError> {
+        copy_to_clipboard(&share::describe_result(app))?;
+        notify_info!("result copied");
+        Ok(())
+    }
+
+    pub fn handle_stats_toggle(self, app: &mut App) -> Result<(), AppError> {
+        if app.stats.is_some() {
+            return self.handle_stats_close(app);
+        }
+        if app.modal.is_some() || app.leaderboard.is_some() {
+            return Ok(());
+        }
+        let stats = app.open_db().map(|db| db.stats());
+        match stats {
+            Some(Ok(stats)) => {
+                app.stats = Some(stats);
+                app.tracker.pause();
+            }
+            Some(Err(err)) => log_error!("DB: Failed to read the stats: {err}"),
+            None => {}
+        }
+        Ok(())
+    }
+
+    pub fn handle_stats_close(self, app: &mut App) -> Result<(), AppError> {
+        app.stats = None;
+        if !app.menu.is_open() {
+            app.tracker.unpause();
+        }
+        Ok(())
+    }
+
     // TODO: refactor this two `handle_cycle` functions into a single one that receives
     // either `Direction::Next` or `Direction::Prev`
     pub fn handle_cycle_next_art(self, app: &mut App) -> Result<(), AppError> {
@@ -374,7 +428,7 @@ impl AppHandler {
 
     pub fn handle_leaderboard_toggle(self, app: &mut App) -> Result<(), AppError> {
         // don't be opening wild leaderboard overlays if we have other overlays alreay opened.
-        if app.modal.is_some() || app.menu.is_open() {
+        if app.modal.is_some() || app.menu.is_open() || app.stats.is_some() {
             return Ok(());
         }
 

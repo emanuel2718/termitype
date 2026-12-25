@@ -63,5 +63,12 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 - Monkeytype rejects results above 350 WPM or below 75% accuracy to keep its public leaderboard
   clean. Yours is local, so they are saved.
 - Monkeytype does not let you go back to a line that scrolled off the page. termitype scrolls back.
+- `Tab` restarts at once, which is a setting in Monkeytype. `Tab` and then `Enter` still works.
+- Keys are ignored after the end of a test until you stop typing, so that none of them does anything
+  with the result.
+- The pace caret is your recorded run with all its breaks and mistakes. In Monkeytype it moves at a
+  steady speed.
+- Practicing missed words uses each of them four times, up to 50 words, and the result does not
+  count.
 - There are no difficulties, funboxes, quotes or zen mode, and no settings such as `strict space`,
   `stop on error`, `confidence mode` or `freedom mode`.

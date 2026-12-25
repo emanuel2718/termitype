@@ -11,6 +11,8 @@ use crate::{
 };
 use ratatui::layout::Rect;
 
+/// Legend, plot, mistakes, seconds
+pub const MIN_HEIGHT: u16 = 6;
 /// Columns on the left, for the numbers and a space
 const LABEL_WIDTH: u16 = 4;
 /// Dots in a cell
@@ -35,8 +37,7 @@ pub fn render(
     mark: Option<Mark>,
     reveal: f64,
 ) {
-    // legend, plot, mistakes, seconds
-    if area.height < 6 || area.width < 20 {
+    if area.height < MIN_HEIGHT || area.width < 20 {
         return;
     }
     let plot = Rect {
@@ -53,10 +54,10 @@ pub fn render(
         .into_iter()
         .chain(mark.map(|mark| mark.wpm))
         .fold(10.0, f64::max);
-    let step = grid_step(highest);
-    let top = (highest / step).ceil() * step;
+    let grid = Grid::new(highest, plot.height - 1);
+    let top = grid.top;
 
-    render_grid(frame, theme, plot, top, step);
+    render_grid(frame, theme, plot, grid);
     if let Some(mark) = mark {
         render_mark(frame, theme, plot, top, mark);
     }
@@ -90,6 +91,9 @@ pub fn render(
         }
     }
 
+    if let Some(mark) = mark {
+        render_mark_label(frame, theme, plot, top, mark);
+    }
     render_errors(frame, theme, plot, &summary.error_snapshots, visible);
     render_seconds(frame, theme, plot, summary);
 }
@@ -107,13 +111,39 @@ fn render_legend(frame: &mut Frame, theme: &Theme, area: Rect) {
     }
 }
 
-/// Distance between two lines of the grid, such that there are not more than five of them
-fn grid_step(highest: f64) -> f64 {
-    let steps = [5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 500.0];
-    steps
-        .into_iter()
-        .find(|step| highest / step <= 5.0)
-        .unwrap_or(1000.0)
+/// Lines with a round number each, and the same number of rows between any two of them
+#[derive(Debug, Clone, Copy)]
+struct Grid {
+    /// The value of the first row
+    top: f64,
+    step: f64,
+    rows_per_step: u16,
+}
+
+impl Grid {
+    /// The one that leaves the least space unused above the highest value
+    fn new(highest: f64, rows: u16) -> Self {
+        let steps = [
+            5.0, 10.0, 20.0, 25.0, 40.0, 50.0, 100.0, 200.0, 500.0, 1000.0,
+        ];
+        let grids = steps.into_iter().filter_map(|step| {
+            let lines = (highest / step).ceil() as u16;
+            let rows_per_step = rows.checked_div(lines)?;
+            (rows_per_step >= 2 && lines <= 6).then(|| Self {
+                top: f64::from(rows) / f64::from(rows_per_step) * step,
+                step,
+                rows_per_step,
+            })
+        });
+        let fallback = Self {
+            top: highest,
+            step: highest,
+            rows_per_step: rows.max(1),
+        };
+        grids
+            .min_by(|a, b| a.top.total_cmp(&b.top))
+            .unwrap_or(fallback)
+    }
 }
 
 fn row_of(value: f64, top: f64, plot: Rect) -> u16 {
@@ -121,24 +151,13 @@ fn row_of(value: f64, top: f64, plot: Rect) -> u16 {
     plot.y + ((1.0 - value / top).clamp(0.0, 1.0) * rows).round() as u16
 }
 
-fn render_grid(frame: &mut Frame, theme: &Theme, plot: Rect, top: f64, step: f64) {
-    let lines = (top / step) as u16;
-    for line in 0..=lines {
-        // only the first and the last one if the others would be too close
-        if plot.height <= 2 * lines && line != 0 && line != lines {
-            continue;
-        }
-        let value = f64::from(line) * step;
-        let y = row_of(value, top, plot);
-        let label = format!("{value:.0}");
-        put_right(
-            frame,
-            plot.x - LABEL_WIDTH,
-            y,
-            plot.x - 1,
-            &label,
-            theme.sub(),
-        );
+fn render_grid(frame: &mut Frame, theme: &Theme, plot: Rect, grid: Grid) {
+    let rows = (0..plot.height).step_by(usize::from(grid.rows_per_step));
+    for (line, row) in rows.enumerate() {
+        let y = plot.bottom() - 1 - row;
+        let label = format!("{:.0}", line as f64 * grid.step);
+        let start = plot.x - LABEL_WIDTH;
+        put_right(frame, start, y, plot.x - 1, &label, theme.sub());
         for x in plot.left()..plot.right() {
             frame.put(x, y, '┈', Ink::new(theme.faint()));
         }
@@ -151,6 +170,12 @@ fn render_mark(frame: &mut Frame, theme: &Theme, plot: Rect, top: f64, mark: Mar
     for x in plot.left()..plot.right() {
         frame.put(x, y, '╌', Ink::new(color));
     }
+}
+
+/// Goes on top of the curves, or else they would cross it out
+fn render_mark_label(frame: &mut Frame, theme: &Theme, plot: Rect, top: f64, mark: Mark) {
+    let y = row_of(mark.wpm, top, plot);
+    let color = mix(theme.sub(), theme.main(), 0.35);
     let label = format!(" {} {:.0} ", mark.label, mark.wpm);
     let x = plot.right().saturating_sub(width(&label) + 1).max(plot.x);
     put(frame, x, y, plot.right(), &label, color);
@@ -319,9 +344,16 @@ mod tests {
     }
 
     #[test]
-    fn test_grid_step() {
-        assert_eq!(grid_step(10.0), 5.0);
-        assert_eq!(grid_step(87.0), 20.0);
-        assert_eq!(grid_step(130.0), 50.0);
+    fn test_grid() {
+        for rows in 2..40 {
+            for highest in 10..400 {
+                let highest = f64::from(highest);
+                let grid = Grid::new(highest, rows);
+                assert!(grid.top >= highest, "{highest} in {rows} rows");
+                assert!(grid.rows_per_step <= rows);
+            }
+        }
+        let grid = Grid::new(98.0, 12);
+        assert_eq!((grid.top, grid.step, grid.rows_per_step), (100.0, 25.0, 3));
     }
 }

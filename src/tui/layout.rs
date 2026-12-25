@@ -4,11 +4,11 @@
 use ratatui::layout::Rect;
 
 /// Widest line of text. Longer ones are hard to follow
-const MAX_TEXT_WIDTH: u16 = 80;
+const MAX_WIDTH: u16 = 80;
 /// On large screens things stay together in the middle instead of going to the corners
-const MAX_STAGE_HEIGHT: u16 = 30;
-const MAX_RESULTS_WIDTH: u16 = 100;
-const MAX_RESULTS_HEIGHT: u16 = 28;
+const STAGE_HEIGHT: u16 = 30;
+/// The tallest menu. All others start where this one does
+const MENU_HEIGHT: u16 = 24;
 
 /// The line above the text, with the progress or the language, and the empty line below it
 pub const HEADER_HEIGHT: u16 = 2;
@@ -17,10 +17,12 @@ pub const HEADER_HEIGHT: u16 = 2;
 pub struct AppLayout {
     /// The text is in the middle of this, below the line with the progress
     pub text: Rect,
-    /// Name of the app and name of the theme
+    /// Name of the app, and how you are doing
     pub title: Option<Rect>,
     /// Settings of the test. Three lines if there is space for a box around them, or else one
     pub mode_bar: Option<Rect>,
+    /// Where everybody in a race is. As high as there is space for
+    pub track: Rect,
     /// What keys there are
     pub hints: Option<Rect>,
 }
@@ -41,29 +43,52 @@ fn row(area: Rect, offset: u16, height: u16) -> Option<Rect> {
     (offset + height <= area.height).then(|| Rect::new(area.x, area.y + offset, area.width, height))
 }
 
+/// The column that everything is in, with the same width on every screen
+fn stage(area: Rect, height: u16) -> Rect {
+    // leaves enough for all settings of a test on a screen with 80 columns
+    let margins = (area.width / 13).max(4);
+    centered_rect(MAX_WIDTH.min(area.width - margins), height, area)
+}
+
+/// Rows below the hints
+const fn hints_margin(stage_height: u16) -> u16 {
+    match stage_height {
+        24.. => 3,
+        14.. => 1,
+        _ => 0,
+    }
+}
+
 pub fn create_main_layout(area: Rect, line_count: u8) -> AppLayout {
     let content = u16::from(line_count) + HEADER_HEIGHT;
-    let stage = centered_rect(area.width, MAX_STAGE_HEIGHT.max(content + 14), area);
-    let width = MAX_TEXT_WIDTH.min((u32::from(area.width) * 4 / 5) as u16);
-    let text = centered_rect(width, stage.height, stage);
+    let text = stage(area, STAGE_HEIGHT.max(content + 14));
 
-    let above = top_padding(content, stage.height);
-    let below = stage.height.saturating_sub(above + content);
+    let above = top_padding(content, text.height);
+    let below = text.height.saturating_sub(above + content);
     let (title, mode_bar) = match above {
-        8.. => (row(text, 1, 1), row(stage, above / 2, 3)),
-        5.. => (row(text, 1, 1), row(stage, 3, 1)),
-        3.. => (None, row(stage, 1, 1)),
+        8.. => (row(text, 1, 1), row(text, above / 2, 3)),
+        5.. => (row(text, 1, 1), row(text, 3, 1)),
+        3.. => (None, row(text, 1, 1)),
         _ => (None, None),
     };
     let hints = match below {
-        8.. => row(stage, stage.height - 4, 1),
-        3.. => row(stage, stage.height - 2, 1),
+        3.. => row(text, text.height - 1 - hints_margin(text.height), 1),
         _ => None,
+    };
+    // an empty line above and below it, and a second one above if there is enough space
+    let start = above + content + 1;
+    let end = hints.map_or(text.height, |hints| hints.y - text.y - 1);
+    let start = if end >= start + 7 { start + 1 } else { start };
+    let track = Rect {
+        y: text.y + start.min(text.height),
+        height: end.saturating_sub(start),
+        ..text
     };
     AppLayout {
         text,
         title,
         mode_bar,
+        track,
         hints,
     }
 }
@@ -73,12 +98,13 @@ pub fn top_padding(content_height: u16, height: u16) -> u16 {
     (height.saturating_sub(content_height) / 2).saturating_sub(1)
 }
 
+/// Title and hints are where they are before the test, so that they do not jump
 pub fn create_results_layout(area: Rect) -> ResultsLayout {
-    let width = MAX_RESULTS_WIDTH.min(area.width - (area.width / 10).max(2));
-    let stage = centered_rect(width, MAX_RESULTS_HEIGHT, area);
+    let stage = stage(area, STAGE_HEIGHT);
     let has_title = stage.height >= 20;
     let top = if has_title { 3 } else { 1 };
-    let bottom = if stage.height >= 16 { 3 } else { 1 };
+    let margin = hints_margin(stage.height);
+    let bottom = 1 + margin + if stage.height >= 14 { 1 } else { 0 };
     ResultsLayout {
         title: has_title.then(|| Rect::new(stage.x, stage.y + 1, stage.width, 1)),
         results: Rect {
@@ -87,21 +113,21 @@ pub fn create_results_layout(area: Rect) -> ResultsLayout {
             ..stage
         },
         hints: Rect {
-            x: area.x,
-            y: stage.bottom() - if bottom == 3 { 2 } else { 1 },
-            width: area.width,
+            y: stage.bottom() - 1 - margin,
             height: 1,
+            ..stage
         },
     }
 }
 
-/// The area of an overlay that would like to have the given size
+/// The area of an overlay that would like to have the given size. The top is at the same place for
+/// all of them, so that a menu does not jump when it leads to a longer one.
 pub fn overlay_area(width: u16, height: u16, area: Rect) -> Rect {
-    centered_rect(
-        width.min(area.width.saturating_sub(4).max(35)),
-        height.min(area.height.saturating_sub(2).max(8)),
-        area,
-    )
+    let width = width.min(area.width.saturating_sub(4).max(35));
+    let limit = area.height.saturating_sub(2).max(8);
+    let height = height.min(limit);
+    let space = centered_rect(width, height.max(MENU_HEIGHT).min(limit), area);
+    Rect { height, ..space }
 }
 
 /// An area of the size in the middle of another one, or as much of it as there is
@@ -141,7 +167,10 @@ mod tests {
                 }
                 if let Some(hints) = layout.hints {
                     assert!(hints.y > bottom && hints.bottom() <= area.bottom());
+                    assert!(layout.track.is_empty() || layout.track.bottom() < hints.y);
                 }
+                let track = layout.track;
+                assert!(track.is_empty() || track.y > bottom && track.bottom() <= area.bottom());
             }
         }
     }
@@ -158,6 +187,26 @@ mod tests {
                 assert!(title.bottom() < layout.results.y);
             }
         }
+    }
+
+    #[test]
+    fn test_nothing_jumps_between_screens() {
+        for area in all_sizes() {
+            let test = create_main_layout(area, 3);
+            let results = create_results_layout(area);
+            assert_eq!(test.text.width, results.results.width);
+            if let (Some(before), Some(after)) = (test.title, results.title) {
+                assert_eq!(before, after, "{area}");
+            }
+            if let Some(hints) = test.hints {
+                assert_eq!(hints, results.hints, "{area}");
+            }
+        }
+        let area = Rect::new(0, 0, 94, 48);
+        let top = |height| overlay_area(54, height, area).y;
+        assert_eq!(top(9), top(24));
+        // a whole race fits on the most common size
+        assert!(create_main_layout(Rect::new(0, 0, 80, 24), 3).track.height >= 5);
     }
 
     #[test]

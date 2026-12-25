@@ -22,21 +22,21 @@ const LIST_WIDTH: u16 = 54;
 /// For texts that must not be cut off, such as links
 const LONG_LIST_WIDTH: u16 = 64;
 const LIST_WIDTH_WITH_PREVIEW: u16 = 34;
-const PREVIEW_WIDTH: u16 = 52;
+const PREVIEW_WIDTH: u16 = 46;
 const MAX_LIST_HEIGHT: u16 = 16;
 const PREVIEW_LIST_HEIGHT: u16 = 18;
 /// Space between the edge of the box and what is in it
 const PADDING: u16 = 3;
 
 const HINTS: [Hint; 3] = [
-    Hint::new(&["enter"], "select"),
-    Hint::new(&["/"], "search"),
-    Hint::new(&["esc"], "back"),
+    Hint::new("enter", "select"),
+    Hint::new("/", "search"),
+    Hint::new("esc", "back"),
 ];
 const SEARCH_HINTS: [Hint; 3] = [
-    Hint::new(&["enter"], "select"),
-    Hint::new(&["↑", "↓"], "move"),
-    Hint::new(&["esc"], "back"),
+    Hint::new("enter", "select"),
+    Hint::new("↑↓", "move"),
+    Hint::new("esc", "back"),
 ];
 
 pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
@@ -237,6 +237,11 @@ fn render_item(
     } else {
         item.name().to_string()
     };
+    // everything is in lower case, apart from the names that others chose
+    let label = match item.action {
+        MenuAction::Action(Action::SetTheme(_)) => label,
+        _ => label.to_lowercase(),
+    };
     let color = if item.is_disabled {
         theme.sub()
     } else {
@@ -269,10 +274,16 @@ fn describe_value(
             }
         }
         MenuAction::SubMenu(ctx) => (current_value(config, ctx), theme.sub()),
+        MenuAction::Action(action @ Action::SetOpponent(opponent))
+            if is_current(config, action) && !content.is_cmd_palette =>
+        {
+            (opponent.description(), theme.main())
+        }
         MenuAction::Action(action) if is_current(config, action) => {
             ("current".to_string(), theme.main())
         }
         _ if content.is_cmd_palette => (item.get_tag(), theme.sub()),
+        MenuAction::Action(Action::SetOpponent(opponent)) => (opponent.description(), theme.sub()),
         _ => (String::new(), theme.sub()),
     }
 }
@@ -282,6 +293,7 @@ fn current_value(config: &Config, ctx: &MenuContext) -> String {
         (MenuContext::Time, Mode::Time(value)) | (MenuContext::Words, Mode::Words(value)) => {
             value.to_string()
         }
+        (MenuContext::Race, _) => config.current_opponent().name().to_string(),
         (MenuContext::Language, _) => config.current_language().to_lowercase(),
         (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
         (MenuContext::Ascii, _) => config.current_ascii_art().to_lowercase(),
@@ -295,6 +307,7 @@ fn is_current(config: &Config, action: &Action) -> bool {
     match action {
         Action::SetTime(secs) => config.current_mode() == Mode::Time(usize::from(*secs)),
         Action::SetWords(count) => config.current_mode() == Mode::Words(usize::from(*count)),
+        Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
         Action::SetLanguage(language) => config.current_language() == *language,
         Action::SetLineCount(count) => config.current_line_count() == *count,
         Action::SetCursorVariant(variant) => config.current_cursor_variant() == *variant,

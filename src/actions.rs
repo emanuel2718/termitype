@@ -5,6 +5,7 @@ use crate::{
     leaderboard::{LeaderboardMotion, SortColumn},
     menu::{MenuContext, MenuMotion},
     modal::ModalContext,
+    race::Opponent,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 use anyhow::Result;
@@ -66,6 +67,17 @@ pub enum Action {
     CyclePreviousArt,
     CycleNextArt,
 
+    SetOpponent(Opponent),
+
+    StatsToggle,
+    StatsClose,
+
+    /// A test with the words that had mistakes
+    PracticeMissedWords,
+    CopyResult,
+    CyclePreviousResult,
+    CycleNextResult,
+
     /// Between a number of words and a time
     SwitchMode,
     CyclePreviousLength,
@@ -118,6 +130,13 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::RandomizeTheme => app.handler.handle_randomize_theme(&mut *app),
         Action::CycleNextArt => app.handler.handle_cycle_prev_art(&mut *app),
         Action::CyclePreviousArt => app.handler.handle_cycle_next_art(&mut *app),
+        Action::SetOpponent(opponent) => app.handler.handle_set_opponent(&mut *app, opponent),
+        Action::StatsToggle => app.handler.handle_stats_toggle(&mut *app),
+        Action::StatsClose => app.handler.handle_stats_close(&mut *app),
+        Action::PracticeMissedWords => app.practice_missed_words(),
+        Action::CopyResult => app.handler.handle_copy_result(&mut *app),
+        Action::CyclePreviousResult => app.handler.handle_cycle_result(&mut *app, false),
+        Action::CycleNextResult => app.handler.handle_cycle_result(&mut *app, true),
         Action::SwitchMode => app.handler.handle_switch_mode(&mut *app),
         Action::CyclePreviousLength => app.handler.handle_cycle_length(&mut *app, false),
         Action::CycleNextLength => app.handler.handle_cycle_length(&mut *app, true),

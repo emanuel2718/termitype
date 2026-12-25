@@ -18,10 +18,10 @@ const GAP: u16 = 3;
 const BAR_WIDTH: u16 = 12;
 
 const HINTS: [Hint; 4] = [
-    Hint::new(&["↑", "↓"], "move"),
-    Hint::new(&["g", "G"], "first and last"),
-    Hint::new(&["letter"], "sort"),
-    Hint::new(&["esc"], "close"),
+    Hint::new("↑↓", "move"),
+    Hint::new("g G", "first and last"),
+    Hint::new("letter", "sort"),
+    Hint::new("esc", "close"),
 ];
 
 struct Column {

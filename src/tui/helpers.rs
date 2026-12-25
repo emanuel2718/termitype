@@ -79,58 +79,51 @@ pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
 /// What a key does
 #[derive(Debug, Clone, Copy)]
 pub struct Hint {
-    pub keys: &'static [&'static str],
+    /// What is on the cap. Keys that go together, such as `←→`, share one
+    pub key: &'static str,
     pub label: &'static str,
-    /// It is what is going on already
-    pub is_active: bool,
 }
 
 impl Hint {
-    pub const fn new(keys: &'static [&'static str], label: &'static str) -> Self {
-        Self {
-            keys,
-            label,
-            is_active: false,
-        }
+    pub const fn new(key: &'static str, label: &'static str) -> Self {
+        Self { key, label }
     }
 
     fn width(&self) -> u16 {
-        let keys: u16 = self.keys.iter().map(|key| width(key) + 3).sum();
-        keys + width(self.label)
+        width(self.key) + 3 + width(self.label)
     }
 }
 
-/// Renders as many of the hints as there is space for, starting with the first ones.
+/// Renders as many of the hints as there is space for, starting with the first ones. Together they
+/// reach from the left to the right edge, like everything else in the column.
 ///
 /// Keys look like the caps of a keyboard, for which it takes a color that is not the background.
 pub fn render_hints(frame: &mut Frame, area: Rect, theme: &Theme, cap: Color, hints: &[Hint]) {
-    const GAP: u16 = 3;
+    const MIN_GAP: u16 = 2;
     let mut total = 0;
     let mut count = 0;
     for hint in hints {
-        let gap = if count > 0 { GAP } else { 0 };
-        if total + gap + hint.width() > area.width {
+        let gaps = MIN_GAP * count;
+        if total + gaps + hint.width() > area.width {
             break;
         }
-        total += gap + hint.width();
+        total += hint.width();
         count += 1;
     }
 
     let end = area.right();
-    let mut x = area.x + (area.width - total) / 2;
-    for hint in &hints[..count] {
-        let color = if hint.is_active {
-            theme.main()
-        } else {
-            theme.sub()
-        };
-        for key in hint.keys {
-            let cap = Style::new().fg(color).bg(cap);
-            x = put(frame, x, area.y, end, " ", cap);
-            x = put(frame, x, area.y, end, key, cap);
-            x = put(frame, x, area.y, end, " ", cap) + 1;
-        }
-        x = put(frame, x, area.y, end, hint.label, color) + GAP;
+    let slack = area.width - total;
+    let mut used = 0;
+    for (idx, hint) in (0..count).zip(hints) {
+        // what is left over is spread out, so that no gap is more than one wider than another
+        let gaps = (slack * idx).checked_div(count - 1).unwrap_or(0);
+        let x = area.x + used + gaps;
+        let style = Style::new().fg(theme.fg()).bg(cap);
+        let x = put(frame, x, area.y, end, " ", style);
+        let x = put(frame, x, area.y, end, hint.key, style);
+        let x = put(frame, x, area.y, end, " ", style) + 1;
+        put(frame, x, area.y, end, hint.label, theme.sub());
+        used += hint.width();
     }
 }
 

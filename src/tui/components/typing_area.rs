@@ -3,9 +3,12 @@
 //! Only the visible lines are ever looked at. Where lines break is remembered from one key press to
 //! the next, because it only changes if letters are added to a word that do not belong there.
 
+use super::race_track;
 use crate::{
     app::App,
+    common::color::mix,
     config::Mode,
+    race::ordinal,
     theme::Theme,
     tracker::{Token, Tracker},
     tui::{
@@ -32,6 +35,8 @@ pub struct TypingView {
     is_complete: bool,
     /// What is on the screen, if it is still there
     shown: Option<Shown>,
+    /// Cells that are marked because somebody else in the race is there
+    ghosts: [Option<Position>; race_track::MAX_RACERS],
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -169,6 +174,7 @@ fn char_width(chr: char) -> usize {
 /// Renders all of the typing area and returns the position of the cursor
 pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) -> Option<Position> {
     app.typing_view.shown = None;
+    app.typing_view.ghosts = Default::default();
     render_changes(frame, app, theme, area)
 }
 
@@ -194,6 +200,17 @@ pub fn render_changes(
         .min(top + HEADER_HEIGHT + viewport.line_count as u16);
 
     let mut shown = app.typing_view.shown.take();
+    let is_in_place = changes.layout_from.is_none()
+        && shown.is_some_and(|shown| shown.first_line == viewport.first_line && shown.top == top);
+    if !is_in_place {
+        // what is marked is about to be somewhere else
+        for position in std::mem::take(&mut app.typing_view.ghosts)
+            .into_iter()
+            .flatten()
+        {
+            canvas.tint(position.x, position.y, theme.bg());
+        }
+    }
     if let Some(previous) = shown
         && (previous.top, previous.bottom) != (top, bottom)
     {
@@ -234,7 +251,65 @@ pub fn render_changes(
         bottom,
         header_end,
     });
+    if app.race.is_some() && app.tracker.in_progress() {
+        let first_row = Rect {
+            y: top + HEADER_HEIGHT,
+            ..area
+        };
+        render_ghosts(canvas, app, theme, viewport, first_row, area.bottom());
+    }
     cursor
+}
+
+/// Marks where the others are in the text. Their cursor is nothing but a different background, as
+/// they must not get in the way of reading.
+fn render_ghosts(
+    canvas: &mut impl Canvas,
+    app: &mut App,
+    theme: &Theme,
+    viewport: Viewport,
+    first_row: Rect,
+    end: u16,
+) {
+    let Some(race) = &app.race else {
+        return;
+    };
+    let mut ghosts = [None; race_track::MAX_RACERS];
+    for (ghost, racer) in ghosts.iter_mut().zip(&race.racers) {
+        let token = app.tracker.token_at(racer.position);
+        let line = app.typing_view.line_of(token);
+        let Some(row) = line.checked_sub(viewport.first_line) else {
+            continue;
+        };
+        let y = first_row.y + row as u16;
+        if row >= viewport.line_count || y >= end || token >= app.tracker.tokens.len() {
+            continue;
+        }
+        let x = column_of(app, token, line, first_row);
+        // it is too far ahead to be visible if this is not even part of the last line
+        if x < first_row.right() {
+            *ghost = Some(Position::new(x, y));
+        }
+    }
+
+    let previous = std::mem::replace(&mut app.typing_view.ghosts, ghosts);
+    for position in previous.into_iter().flatten() {
+        if !ghosts.contains(&Some(position)) {
+            canvas.tint(position.x, position.y, theme.bg());
+        }
+    }
+    if previous == ghosts {
+        return;
+    }
+    let colors = race_track::colors(theme);
+    let race = app.race.as_ref();
+    let racers = race.into_iter().flat_map(|race| &race.racers);
+    for ((ghost, racer), color) in ghosts.into_iter().zip(racers).zip(colors) {
+        if let Some(position) = ghost {
+            let color = if racer.is_ghost { theme.fg() } else { color };
+            canvas.tint(position.x, position.y, mix(theme.bg(), color, 0.3));
+        }
+    }
 }
 
 /// Renders those of the `wanted` tokens that are on the line
@@ -286,8 +361,12 @@ fn render_line(
 }
 
 fn cursor_column(app: &App, line: usize, area: Rect) -> u16 {
+    column_of(app, app.tracker.current_pos, line, area)
+}
+
+fn column_of(app: &App, token: usize, line: usize, area: Rect) -> u16 {
     let (start, tokens) = app.typing_view.line(&app.tracker.tokens, line);
-    let before_cursor = app.tracker.current_pos.saturating_sub(start);
+    let before_cursor = token.saturating_sub(start);
     let width: usize = tokens
         .iter()
         .take(before_cursor)
@@ -316,13 +395,36 @@ fn render_header(
     let end = if app.tracker.in_progress() {
         render_progress(canvas, app, theme, area)
     } else {
-        let language = app.config.current_language().to_lowercase();
-        let ink = Ink::new(theme.sub());
-        let left = (area.width / 2).saturating_sub(language.width() as u16 / 2);
-        put_str(canvas, area.x + left, area, &language, ink)
+        render_announcement(canvas, app, theme, area)
     };
     clear(canvas, end..shown_until, area.y);
     end
+}
+
+/// What this test is going to be about
+fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rect) -> u16 {
+    let ink = Ink::new(theme.sub());
+    let language = if app.is_practice() {
+        "missed words".to_string()
+    } else {
+        app.config.current_language().to_lowercase()
+    };
+    let end = put_str(canvas, area.x, area, &language, ink);
+    let Some(race) = &app.race else {
+        return end;
+    };
+    let opponent = app.config.current_opponent();
+    let name = match race.racers.as_slice() {
+        [racer] => format!("{} {}", opponent.full_name(), racer.wpm),
+        _ => opponent.full_name().to_string(),
+    };
+    let label = "against ";
+    let total = (label.width() + name.width()) as u16;
+    let Some(x) = area.right().checked_sub(total).filter(|x| *x > end + 1) else {
+        return end;
+    };
+    let x = put_str(canvas, x, area, label, ink);
+    put_str(canvas, x, area, &name, Ink::new(theme.fg()))
 }
 
 fn render_progress(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rect) -> u16 {
@@ -351,15 +453,32 @@ fn render_progress(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rec
         progress,
         Ink::new(theme.main()).bold(),
     );
-    if app.config.should_hide_live_wpm() {
+    let x = if app.config.should_hide_live_wpm() {
+        x
+    } else {
+        let mut rest = &mut text[..];
+        let _ = write!(rest, "  {:.0}", tracker.wpm());
+        let length = 64 - rest.len();
+        let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
+        put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
+    };
+    let Some(race) = &app.race else {
         return x;
-    }
-
-    let mut rest = &mut text[..];
-    let _ = write!(rest, "  {:.0}", tracker.wpm());
-    let length = 64 - rest.len();
-    let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
-    put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
+    };
+    let (lead, place) = race.summary;
+    let is_first = place == 1;
+    let color = if is_first {
+        theme.success()
+    } else {
+        theme.sub()
+    };
+    let standing = if race.has_track {
+        ordinal(place)
+    } else {
+        format!("{lead:+}")
+    };
+    let x = put_str(canvas, x, area, "  ", Ink::new(color));
+    put_str(canvas, x, area, &standing, Ink::new(color))
 }
 
 /// Returns the column after the text

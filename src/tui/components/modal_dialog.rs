@@ -50,10 +50,7 @@ pub fn render(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
         ModalKind::Input => "ok",
         ModalKind::Confirmation => "yes",
     };
-    let hints = [
-        Hint::new(&["enter"], confirm),
-        Hint::new(&["esc"], "cancel"),
-    ];
+    let hints = [Hint::new("enter", confirm), Hint::new("esc", "cancel")];
     let cap = mix(theme.surface(), theme.sub(), 0.25);
     render_hints(frame, row(last), theme, cap, &hints);
 }

@@ -3,6 +3,7 @@ use crate::constants::{
     MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
     MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
 };
+use crate::race::Opponent;
 use clap::Parser;
 
 /// The CLI arguments
@@ -62,6 +63,10 @@ pub struct Cli {
     /// Results style variant: minimal, neofetch, graph
     #[arg(long = "results", value_name = "STYLE")]
     pub results: Option<String>,
+
+    /// Who to race against: nobody, best, last, rival, nymph, worker, soldier, alate, queen, colony
+    #[arg(long = "race", value_name = "OPPONENT")]
+    pub race: Option<Opponent>,
 
     /// Number of visible text lines
     #[arg(long = "lines", value_name = "COUNT")]

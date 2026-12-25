@@ -2,7 +2,7 @@ use crate::{
     actions::Action,
     builders::keymap_builder::{
         global_keymap, idle_keymap, leaderboard_keymap, menu_base_keymap, menu_search_keymap,
-        modal_keymap, results_keymap, typing_keymap,
+        modal_keymap, results_keymap, stats_keymap, typing_keymap,
     },
 };
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -16,11 +16,11 @@ pub enum InputContext {
     Modal,
     Menu { searching: bool },
     Leaderboard,
+    Stats,
 }
 
 #[derive(Default)]
 pub struct Input {
-    last_keycode: Option<KeyCode>,
     last_esc_time: Option<Instant>,
 }
 
@@ -52,17 +52,14 @@ impl Input {
         }
 
         if let Some(action) = global_keymap().get_action_from(&event) {
-            self.last_keycode = Some(event.code);
             return Self::wrap_input_result(action, false);
         }
 
-        if self.is_restart_sequence(&event.code) {
-            self.last_keycode = Some(event.code);
+        if Self::is_restart(&event, &ctx) {
             return Self::wrap_input_result(Action::Restart, true);
         }
 
         if self.is_typing_input(event, &ctx) {
-            self.last_keycode = Some(event.code);
             if let Some(c) = event.code.as_char() {
                 return Self::wrap_input_result(Action::Input(c), false);
             }
@@ -76,9 +73,9 @@ impl Input {
             InputContext::Menu { searching: false } => menu_base_keymap(),
             InputContext::Menu { searching: true } => menu_search_keymap(),
             InputContext::Leaderboard => leaderboard_keymap(),
+            InputContext::Stats => stats_keymap(),
         };
 
-        self.last_keycode = Some(event.code);
         if let Some(action) = keymap.get_action_from(&event) {
             return Self::wrap_input_result(action, false);
         }
@@ -108,13 +105,14 @@ impl Input {
         Self::wrap_input_result(Action::NoOp, false)
     }
 
-    fn is_restart_sequence(&self, current_keycode: &KeyCode) -> bool {
-        match self.last_keycode {
-            Some(last_keycode) => {
-                matches!(last_keycode, KeyCode::Tab) && matches!(current_keycode, KeyCode::Enter)
-            }
-            _ => false,
-        }
+    /// The same as the quick restart of Monkeytype. Those who are used to press enter after it can
+    /// go on doing so, as enter does nothing at that point.
+    fn is_restart(event: &KeyEvent, ctx: &InputContext) -> bool {
+        event.code == KeyCode::Tab
+            && matches!(
+                ctx,
+                InputContext::Idle | InputContext::Typing | InputContext::Completed
+            )
     }
 
     fn is_typing_input(&self, event: KeyEvent, ctx: &InputContext) -> bool {
@@ -189,17 +187,23 @@ mod tests {
     }
 
     #[test]
-    fn test_restart_sequence() {
-        // Tab+Enter for redo redo
+    fn test_tab_restarts() {
         let mut input = Input::new();
-        let event = create_event(KeyModifiers::NONE, KeyCode::Tab);
-        let result = input.handle(event, InputContext::Idle);
-
-        assert_eq!(result.action, Action::NoOp);
-
-        let second_event = create_event(KeyModifiers::NONE, KeyCode::Enter);
-        let second_result = input.handle(second_event, InputContext::Idle);
-        assert_eq!(second_result.action, Action::Restart);
+        let tab = create_event(KeyModifiers::NONE, KeyCode::Tab);
+        let enter = create_event(KeyModifiers::NONE, KeyCode::Enter);
+        for ctx in [
+            InputContext::Idle,
+            InputContext::Typing,
+            InputContext::Completed,
+        ] {
+            let result = input.handle(tab, ctx);
+            assert_eq!(result.action, Action::Restart);
+            assert!(result.skip_debounce);
+            // out of habit, but one restart is enough
+            assert_eq!(input.handle(enter, ctx).action, Action::NoOp);
+        }
+        let menu = InputContext::Menu { searching: false };
+        assert_eq!(input.handle(tab, menu).action, Action::NoOp);
     }
 
     #[test]

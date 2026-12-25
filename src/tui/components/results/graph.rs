@@ -1,6 +1,7 @@
 use crate::{
     app::{App, Record},
     config::Setting,
+    race::{Opponent, ordinal},
     theme::Theme,
     tracker::Summary,
     tui::{
@@ -8,7 +9,7 @@ use crate::{
             chart::{self, Mark},
             digits::{self, Size},
         },
-        helpers::{put, width},
+        helpers::{put, put_right, width},
         motion::ease_out,
         screen::Frame,
     },
@@ -31,13 +32,14 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
         });
 
     let stats_height = if area.height >= 9 { 3 } else { 0 };
-    let main = Rect {
-        height: (area.height - stats_height).min(17),
+    let mut main = Rect {
+        height: (area.height - stats_height).min(18),
         ..area
     };
     let is_wide = area.width >= 64 && main.height >= 9;
+    let mut has_standings = false;
     let chart_area = if is_wide {
-        render_numbers(frame, app, theme, main, &summary, reveal);
+        has_standings = render_numbers(frame, app, theme, main, &summary, reveal);
         Rect {
             x: main.x + NUMBERS_WIDTH,
             width: main.width - NUMBERS_WIDTH,
@@ -45,6 +47,9 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
         }
     } else {
         let height = render_number_row(frame, app, theme, main, &summary, reveal) + 1;
+        if main.height < height + chart::MIN_HEIGHT {
+            main.height = height.min(main.height);
+        }
         Rect {
             y: main.y + height,
             height: main.height.saturating_sub(height),
@@ -59,11 +64,14 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
             height: 2,
             ..area
         };
-        render_stats(frame, app, &theme.faded(1.0 - reveal), stats_area, &summary);
+        let race = describe_race(app, summary.wpm).filter(|_| !has_standings);
+        let theme = theme.faded(1.0 - reveal);
+        render_stats(frame, app, &theme, stats_area, &summary, race);
     }
 }
 
-/// The numbers that everybody looks at first, one above the other
+/// The numbers that everybody looks at first, one above the other, and then how the race went.
+/// Returns whether there was space for that.
 fn render_numbers(
     frame: &mut Frame,
     app: &App,
@@ -71,7 +79,7 @@ fn render_numbers(
     area: Rect,
     summary: &Summary,
     reveal: f64,
-) {
+) -> bool {
     let end = area.x + NUMBERS_WIDTH;
     let size = if area.height >= 12 {
         Size::Large
@@ -91,6 +99,57 @@ fn render_numbers(
     }
     put(frame, area.x, y, end, "acc", theme.sub());
     render_accuracy(frame, area.x, y + 1, theme, summary, reveal);
+    y += 2 + Size::Small.height();
+    let standings = Rect::new(
+        area.x,
+        y,
+        NUMBERS_WIDTH - 6,
+        area.bottom().saturating_sub(y),
+    );
+    render_standings(frame, app, &theme.faded(1.0 - reveal), standings, summary)
+}
+
+/// Everybody in the race from the first to the last place, or nobody if they do not fit
+fn render_standings(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    summary: &Summary,
+) -> bool {
+    let Some(race) = app.race.as_ref().filter(|race| race.has_track) else {
+        return false;
+    };
+    let standings = race.standings(summary.wpm);
+    if standings.len() > usize::from(area.height) {
+        return false;
+    }
+    for (idx, (standing, y)) in standings.iter().zip(area.top()..area.bottom()).enumerate() {
+        let style = if standing.is_you {
+            Style::new().fg(theme.main()).bold()
+        } else {
+            Style::new().fg(theme.sub())
+        };
+        let place = (idx + 1).to_string();
+        let x = put(frame, area.x, y, area.right(), &place, style) + 1;
+        put(frame, x, y, area.right(), standing.name, style);
+        put_right(frame, x, y, area.right(), &standing.wpm.to_string(), style);
+    }
+    true
+}
+
+/// How the race went, in a few words. None if there was none, or if it was against the best result
+/// so far, which is what a result is compared to in any case.
+pub fn describe_race(app: &App, wpm: f64) -> Option<String> {
+    let race = app.race.as_ref()?;
+    let standings = race.standings(wpm);
+    let place = standings.iter().position(|standing| standing.is_you)?;
+    match race.racers.as_slice() {
+        _ if app.config.current_opponent() == Opponent::Best => None,
+        [racer] if place == 0 => Some(format!("beat {}", racer.name)),
+        [racer] => Some(format!("lost to {}", racer.name)),
+        _ => Some(format!("{} of {}", ordinal(place + 1), standings.len())),
+    }
 }
 
 /// The same side by side. Returns the height
@@ -154,8 +213,7 @@ fn render_accuracy(
     put(frame, x + 1, y + 2, x + 2, "%", theme.main());
 }
 
-/// How the result compares to the best one so far
-pub fn render_record(
+fn render_record(
     frame: &mut Frame,
     theme: &Theme,
     x: u16,
@@ -163,28 +221,36 @@ pub fn render_record(
     end: u16,
     record: Option<Record>,
 ) {
-    let Some(record) = record else {
-        return;
-    };
-    match record.previous {
-        Some(previous) if record.is_beaten() => {
-            let style = Style::new().fg(theme.success()).bold();
-            let text = format!("▲ {} new best", record.wpm - previous);
-            put(frame, x, y, end, &text, style);
-        }
-        Some(previous) => {
-            put(frame, x, y, end, &format!("best {previous}"), theme.sub());
-        }
-        None => {
-            put(frame, x, y, end, "first result", theme.sub());
-        }
+    if let Some((text, style)) = describe_record(theme, record) {
+        put(frame, x, y, end, &text, style);
     }
 }
 
+/// How the result compares to the best one so far
+pub fn describe_record(theme: &Theme, record: Option<Record>) -> Option<(String, Style)> {
+    let record = record?;
+    let calm = Style::new().fg(theme.sub());
+    Some(match record.previous {
+        Some(previous) if record.is_beaten() => {
+            let style = Style::new().fg(theme.success()).bold();
+            (format!("▲ {} new best", record.wpm - previous), style)
+        }
+        Some(previous) => (format!("best {previous}"), calm),
+        None => ("first result".to_string(), calm),
+    })
+}
+
 /// The settings of the test and what else there is to know, as far as there is space for it
-fn render_stats(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, summary: &Summary) {
+fn render_stats(
+    frame: &mut Frame,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    summary: &Summary,
+    race: Option<String>,
+) {
     let chars = &summary.chars;
-    let stats = [
+    let mut stats = vec![
         ("test", describe_test(app)),
         ("raw", format!("{:.0}", summary.raw_wpm)),
         (
@@ -200,9 +266,13 @@ fn render_stats(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, summary
             format!("{:.0}s", summary.elapsed_time.as_secs_f64()),
         ),
     ];
-    let widths = stats
-        .each_ref()
-        .map(|(label, value)| width(label).max(width(value)));
+    if let Some(race) = race {
+        stats.insert(1, ("race", race));
+    }
+    let widths: Vec<u16> = stats
+        .iter()
+        .map(|(label, value)| width(label).max(width(value)))
+        .collect();
 
     let mut visible = stats.len();
     let total = |visible: usize| widths[..visible].iter().sum::<u16>();
@@ -213,7 +283,7 @@ fn render_stats(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, summary
     let gap = gaps / (visible as u16 - 1).max(1);
 
     let mut x = area.x;
-    for ((label, value), width) in stats.iter().zip(widths).take(visible) {
+    for ((label, value), width) in stats.iter().zip(&widths).take(visible) {
         put(frame, x, area.y, area.right(), label, theme.sub());
         put(frame, x, area.y + 1, area.right(), value, theme.fg());
         x += width + gap;
@@ -222,6 +292,9 @@ fn render_stats(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, summary
 
 /// Such as "time 30 english, numbers"
 pub fn describe_test(app: &App) -> String {
+    if app.is_practice() {
+        return "missed words".to_string();
+    }
     let mode = app.config.current_mode();
     let mut text = format!(
         "{} {} {}",

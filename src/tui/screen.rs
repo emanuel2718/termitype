@@ -101,6 +101,9 @@ impl Ink {
 /// Takes characters one by one, without asking whether that is part of a full redraw or not
 pub trait Canvas {
     fn put(&mut self, x: u16, y: u16, chr: char, ink: Ink);
+
+    /// Changes the background of a character and nothing else
+    fn tint(&mut self, x: u16, y: u16, color: Color);
 }
 
 impl Canvas for Frame<'_> {
@@ -109,6 +112,10 @@ impl Canvas for Frame<'_> {
             apply(cell, chr, ink);
             cover_next(self.buffer, x, y, chr, ink);
         }
+    }
+
+    fn tint(&mut self, x: u16, y: u16, color: Color) {
+        tint(self.buffer, x, y, color);
     }
 }
 
@@ -133,6 +140,31 @@ impl Canvas for Patch<'_> {
             cover_next(&mut self.screen.front, x, y, chr, ink);
         }
     }
+
+    fn tint(&mut self, x: u16, y: u16, color: Color) {
+        if tint(&mut self.screen.front, x, y, color) {
+            let cell = &self.screen.front[(x, y)];
+            self.screen.encoder.write_change(x, y, cell, false);
+        }
+    }
+}
+
+/// Returns true if there is something to change
+fn tint(buffer: &mut Buffer, x: u16, y: u16, color: Color) -> bool {
+    let Some(cell) = buffer.cell_mut((x, y)) else {
+        return false;
+    };
+    if cell.bg == color {
+        return false;
+    }
+    cell.bg = color;
+    // the second half of a wide character comes with the first one
+    if cell_width(cell) == 2
+        && let Some(cell) = buffer.cell_mut((x + 1, y))
+    {
+        cell.bg = color;
+    }
+    true
 }
 
 /// A wide character takes up two cells, the second one of which has to be blank

@@ -94,7 +94,9 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     };
     let wpm_range_str = format!("{min_wpm:.0}–{max_wpm:.0}",);
 
-    let stats = vec![
+    let race = super::graph::describe_race(app, summary.wpm);
+
+    let mut stats = vec![
         (format!("{username}@{hostname}"), header_style, value_style),
         ("".to_string(), dim_style, value_style), // separator line
         ("OS".to_string(), label_style, value_style),
@@ -112,7 +114,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         ("WPM Range".to_string(), label_style, value_style),
     ];
 
-    let values = vec![
+    let mut values = vec![
         "",
         "",
         APP_NAME,
@@ -129,6 +131,10 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         &errors_str,
         &wpm_range_str,
     ];
+    if let Some(race) = &race {
+        stats.push(("Race".to_string(), label_style, value_style));
+        values.push(race);
+    }
 
     let stats_width = stats
         .iter()

@@ -9,6 +9,7 @@ use crate::{
     desktop,
     error::AppError,
     persistence::Persistence,
+    race::Opponent,
     theme::Theme,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
@@ -229,6 +230,8 @@ pub struct ConfigState {
     pub no_save: bool,
     #[serde(default)]
     pub hide_animations: bool,
+    #[serde(default)]
+    pub opponent: Opponent,
 }
 
 const fn default_line_count() -> u8 {
@@ -282,6 +285,7 @@ impl Default for ConfigState {
             hide_hostname: true,
             no_save: false,
             hide_animations: false,
+            opponent: Opponent::default(),
         }
     }
 }
@@ -353,7 +357,7 @@ impl Config {
                 self.state.theme = Some(name)
             } else if !self.state.hide_notifications && !cli.hide_notifications {
                 crate::notify_warning!(format!(
-                    "Theme '{}' not found. Keeping current theme '{}'",
+                    "theme '{}' not found, keeping '{}'",
                     theme_str,
                     self.current_theme()
                         .unwrap_or_else(|| DEFAULT_THEME.to_string())
@@ -417,6 +421,10 @@ impl Config {
             self.state.hide_animations = true;
         }
 
+        if let Some(opponent) = cli.race {
+            self.state.opponent = opponent;
+        }
+
         if let Some(lines) = cli.visible_lines {
             self.state.lines = lines;
         }
@@ -465,6 +473,14 @@ impl Config {
 
     pub fn current_results_variant(&self) -> ResultsVariant {
         self.state.results_variant
+    }
+
+    pub const fn current_opponent(&self) -> Opponent {
+        self.state.opponent
+    }
+
+    pub const fn change_opponent(&mut self, opponent: Opponent) {
+        self.state.opponent = opponent;
     }
 
     pub fn current_line_count(&self) -> u8 {

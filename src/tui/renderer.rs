@@ -5,7 +5,7 @@ use crate::{
     tui::{
         components::{
             confetti, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
-            results, size_warning, title, typing_area,
+            race_track, results, size_warning, stats, title, typing_area,
         },
         helpers::{Hint, fill, render_hints},
         layout::{self, create_main_layout, create_results_layout},
@@ -16,15 +16,16 @@ use crate::{
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
 
-/// How much of everything else is left while a menu or something like that is open
-const BEHIND_OVERLAY: f64 = 0.72;
+/// How much of everything else is gone while a menu or something like that is open
+const BEHIND_OVERLAY: f64 = 0.85;
 
-const IDLE_HINTS: [Hint; 5] = [
-    Hint::new(&["tab", "enter"], "restart"),
-    Hint::new(&["esc"], "menu"),
-    Hint::new(&["←", "→"], "length"),
-    Hint::new(&["↑", "↓"], "mode"),
-    Hint::new(&["ctrl", "c"], "quit"),
+const IDLE_HINTS: [Hint; 6] = [
+    Hint::new("tab", "restart"),
+    Hint::new("esc", "menu"),
+    Hint::new("←→", "length"),
+    Hint::new("↑↓", "mode"),
+    Hint::new("ctrl+r", "race"),
+    Hint::new("ctrl+c", "quit"),
 ];
 
 /// Identifies what is on the screen apart from the text to type. As long as it stays the same,
@@ -33,6 +34,7 @@ const IDLE_HINTS: [Hint; 5] = [
 struct Scene {
     screen_area: Rect,
     typing_area: Rect,
+    track_area: Rect,
     theme_revision: u64,
 }
 
@@ -100,6 +102,7 @@ impl Renderer {
         let is_only_typing = app.tracker.is_typing()
             && app.modal.is_none()
             && app.leaderboard.is_none()
+            && app.stats.is_none()
             && !app.menu.is_open()
             && !notifications::has_any();
 
@@ -109,8 +112,11 @@ impl Renderer {
             && scene.screen_area == screen.area()
             && scene.theme_revision == theme.revision()
         {
-            screen
-                .patch(|patch| typing_area::render_changes(patch, app, &theme, scene.typing_area));
+            screen.patch(|patch| {
+                let cursor = typing_area::render_changes(patch, app, &theme, scene.typing_area);
+                race_track::render_changes(patch, app, &theme, scene.track_area);
+                cursor
+            });
             return;
         }
 
@@ -137,10 +143,14 @@ impl Renderer {
         self.next_frame_at = is_moving.then(|| now + motion::FRAME_INTERVAL);
 
         let area = screen.area();
-        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| Scene {
-            screen_area: area,
-            typing_area: create_main_layout(area, app.config.current_line_count()).text,
-            theme_revision: theme.revision(),
+        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| {
+            let layout = create_main_layout(area, app.config.current_line_count());
+            Scene {
+                screen_area: area,
+                typing_area: layout.text,
+                track_area: layout.track,
+                theme_revision: theme.revision(),
+            }
         });
     }
 
@@ -239,7 +249,10 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         return;
     }
 
-    let has_overlay = app.modal.is_some() || app.leaderboard.is_some() || app.menu.is_open();
+    let has_overlay = app.modal.is_some()
+        || app.leaderboard.is_some()
+        || app.stats.is_some()
+        || app.menu.is_open();
     let behind;
     let screen_theme = if has_overlay {
         behind = theme.faded(BEHIND_OVERLAY);
@@ -263,6 +276,8 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         modal_dialog::render(frame, modal, theme, area);
     } else if app.leaderboard.is_some() {
         leaderboard::render(frame, app, theme, area);
+    } else if let Some(stats) = &app.stats {
+        stats::render(frame, stats, theme, area);
     } else if app.menu.is_open() {
         picker::render(frame, app, theme, area);
     }
@@ -274,13 +289,15 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
 /// Renders the text to type, and around it everything that is only there when nobody types:
 ///
 ///  ------------------------
-/// |  <title>       <theme> |
-/// |       <mode_bar>       |
+/// |  <title>     <streak>  |
+/// |  <mode_bar>            |
 /// |                        |
-/// |       <language>       |
-/// |     <typing_area>      |
+/// |  <language>  <against> |
+/// |  <typing_area>         |
 /// |                        |
-/// |        <hints>         |
+/// |  <race_track>          |
+/// |                        |
+/// |  <hints>               |
 ///  ------------------------
 ///
 /// If the screen is small then those go first.
@@ -295,7 +312,7 @@ fn render_test_screen(
     if view.surroundings > 0.0 {
         let theme = theme.faded(1.0 - view.surroundings);
         if let Some(area) = layout.title {
-            title::render(frame, &theme, area);
+            title::render(frame, app, &theme, area);
         }
         if let Some(area) = layout.mode_bar {
             mode_bar::render(frame, &app.config, &theme, area);
@@ -306,7 +323,9 @@ fn render_test_screen(
         }
     }
 
-    let cursor = typing_area::render(frame, app, &theme.faded(1.0 - view.text), layout.text);
+    let theme = theme.faded(1.0 - view.text);
+    let cursor = typing_area::render(frame, app, &theme, layout.text);
+    race_track::render(frame, app, &theme, layout.track);
     if let Some(cursor) = cursor
         && has_cursor
     {

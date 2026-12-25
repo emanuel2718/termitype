@@ -6,6 +6,7 @@
 
 use crate::{
     config::Mode, constants::MAX_EXTRA_LETTERS, error::AppError, log_debug, notifications,
+    replay::Replay,
 };
 use std::{
     ops::Range,
@@ -85,6 +86,8 @@ pub struct Word {
     pub error_count: usize,
     /// Number of letters typed past the end of the word
     pub extra_count: usize,
+    /// There was a mistake in it at some point, corrected or not
+    pub was_missed: bool,
     /// Whether this word has been typed completely or not
     pub completed: bool,
     /// Index of the first token of the word. Only up to date for words that were reached, as
@@ -150,6 +153,10 @@ pub struct Tracker {
     errors_this_second: usize,
     /// The last word was committed
     finished: bool,
+    /// Extra letters in the text. All of them are before the cursor
+    extras: usize,
+    /// Where the cursor was at any time of the test
+    pub replay: Replay,
     changes: Changes,
 }
 
@@ -204,6 +211,8 @@ impl Tracker {
             keys_this_second: 0,
             errors_this_second: 0,
             finished: false,
+            extras: 0,
+            replay: Replay::default(),
             changes: Changes {
                 layout_from: Some(0),
                 ..Changes::default()
@@ -238,6 +247,7 @@ impl Tracker {
                 target: word.to_string(),
                 error_count: 0,
                 extra_count: 0,
+                was_missed: false,
                 completed: false,
                 start: 0,
             });
@@ -319,17 +329,44 @@ impl Tracker {
         // whatever happened up to the last full second must not see this key
         self.roll_seconds();
 
-        if is_space {
-            self.commit_word();
-            return Ok(());
-        }
-
         let expected = self.tokens.get(self.current_pos).map(|token| token.target);
         match expected {
+            _ if is_space => self.commit_word(),
             Some(target) if target != ' ' => self.type_letter(target, c),
             _ => self.type_extra_letter(c, expected.is_none())?,
         }
+        self.record_position();
         Ok(())
+    }
+
+    fn record_position(&mut self) {
+        let position = self.position();
+        self.replay.record(self.elapsed_time(), position);
+    }
+
+    /// Letters of the text that are behind the cursor. Unlike `current_pos` this means the same
+    /// place in the text for everybody, because it does not count extra letters.
+    pub const fn position(&self) -> usize {
+        self.current_pos - self.extras
+    }
+
+    /// The token at a place in the text that is given like `position`
+    pub fn token_at(&self, position: usize) -> usize {
+        if self.extras == 0 || position >= self.position() {
+            return (position + self.extras).min(self.tokens.len());
+        }
+        let mut idx = self.current_pos;
+        let mut distance = self.position() - position;
+        while distance > 0 && idx > 0 {
+            idx -= 1;
+            distance -= usize::from(!self.tokens[idx].is_extra_token());
+        }
+        idx
+    }
+
+    /// Number of letters in the text, without extra ones
+    pub const fn length(&self) -> usize {
+        self.tokens.len() - self.extras
     }
 
     fn type_letter(&mut self, target: char, c: char) {
@@ -346,7 +383,9 @@ impl Tracker {
 
         if is_wrong {
             self.total_errors += 1;
-            self.words[self.current_word_idx].error_count += 1;
+            let word = &mut self.words[self.current_word_idx];
+            word.error_count += 1;
+            word.was_missed = true;
         }
 
         // The last word needs no space after it, but only once it is right. There must be a
@@ -373,6 +412,8 @@ impl Tracker {
         // Note: not part of `error_count` because they are boundary errors, not errors within the
         // word itself
         word.extra_count += 1;
+        word.was_missed = true;
+        self.extras += 1;
         self.tokens.insert(self.current_pos, Token::extra(c));
         self.changes.add_layout(start);
         self.typed_text.push(c);
@@ -409,6 +450,7 @@ impl Tracker {
             // jump over the rest of the word
             let skipped = next_word - self.current_pos;
             word.error_count += skipped;
+            word.was_missed = true;
             self.total_errors += skipped;
             for token in &mut self.tokens[self.current_pos..next_word] {
                 token.typed = Some(' ');
@@ -458,6 +500,7 @@ impl Tracker {
         self.prepare_deletion()?;
         if self.delete_char() {
             self.backspaces += 1;
+            self.record_position();
         }
         Ok(())
     }
@@ -470,6 +513,7 @@ impl Tracker {
             while !self.is_at_word_start() {
                 self.delete_char();
             }
+            self.record_position();
         }
         Ok(())
     }
@@ -504,6 +548,7 @@ impl Tracker {
         let token = &mut self.tokens[self.current_pos];
         if token.is_extra_token() {
             word.extra_count -= 1;
+            self.extras -= 1;
             self.total_errors -= 1;
             self.tokens.remove(self.current_pos);
             self.changes.add_layout(start);
@@ -2236,6 +2281,27 @@ mod tests {
         assert_eq!(counts("one two", "o two"), expected(3, 0, 0, 2));
         // what was corrected does not count
         assert_eq!(counts("one two", "ox<ne two"), expected(7, 0, 0, 0));
+    }
+
+    #[test]
+    fn test_position_does_not_count_extra_letters() {
+        let mut tracker = Tracker::new("ab cd ef".to_string(), Mode::with_words(3));
+        tracker.start_typing();
+        for chr in "abxx c".chars() {
+            tracker.type_char(chr).unwrap();
+        }
+        assert_eq!((tracker.current_pos, tracker.position()), (6, 4));
+        assert_eq!(tracker.length(), 8);
+        let targets: String = (0..8)
+            .map(|position| tracker.tokens[tracker.token_at(position)].target)
+            .collect();
+        assert_eq!(targets, "ab cd ef");
+        assert_eq!(tracker.token_at(8), tracker.tokens.len());
+
+        let steps = tracker.replay.end_position();
+        assert_eq!(steps, 4);
+        tracker.backspace_word().unwrap();
+        assert_eq!(tracker.replay.end_position(), 3);
     }
 
     #[test]

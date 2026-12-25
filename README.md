@@ -92,6 +92,28 @@ termitype
 termitype --help
 ```
 
+### Racing
+
+There is always somebody to type against. Pick them with `<C-r>`, in the menu, or with `--race`:
+
+| Opponent                                       | What you see                                                     |
+| ---------------------------------------------- | ---------------------------------------------------------------- |
+| `best` (default), `last`                       | The ghost of your own run, moving through the text as you did it |
+| `nymph`, `worker`, `soldier`, `alate`, `queen` | A bot with 30, 50, 75, 105 or 140 wpm and a lane below the text  |
+| `rival`                                        | A bot that is always 5% faster than your average                 |
+| `colony`                                       | Your best run, your rival and the two bots closest to your speed |
+| `nobody`                                       | Just you                                                         |
+
+Results from older versions have no recording, so their ghosts move at a steady speed.
+
+### Coming back
+
+`<C-s>` opens your stats: the streak, a calendar with all days, the best result for each length and
+where it is going. The current streak and the result to beat are at the top of the screen.
+
+After a test, `p` practices the words that you missed, and `c` copies the result as text. Copying
+needs a terminal that supports OSC 52.
+
 ## Mappings
 
 | Mapping        | Mode      | Action                              |
@@ -101,11 +123,17 @@ termitype --help
 | `<C-z>`        | `Global`  | Quit Application                    |
 | `<C-p>`        | `Global`  | Toggle Command Palette              |
 | `<C-l>`        | `Global`  | Toggle Leaderboard Screen           |
+| `<C-s>`        | `Global`  | Toggle Stats Screen                 |
 | `<C-t>`        | `Global`  | Randomize Theme                     |
+| `<Tab>`        | `Global`  | Next test, outside of menus         |
+| `<C-r>`        | `Global`  | Choose who to race against          |
 | `<Esc>`        | `Global`  | Toggle Menu                         |
 | `<C-BS>/<C-w>` | `Typing`  | Delete the word (also `<M-BS>`)     |
 | `<S-N>`        | `Results` | Restart                             |
-| `<S-R>`        | `Results` | Redo last test                      |
+| `r/<S-R>`      | `Results` | Redo last test                      |
+| `p`            | `Results` | Practice missed words               |
+| `c`            | `Results` | Copy the result                     |
+| `<Left/Right>` | `Results` | Switch between the variants         |
 | `<Left/Right>` | `Idle`    | Shorter or longer test              |
 | `<Up/Down>`    | `Idle`    | Switch between time and words       |
 | `q`            | `Results` | Quit Application                    |
@@ -138,6 +166,7 @@ termitype --help
 | `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
 | `--picker <STYLE>`           | Picker style variant: quake, telescope, ivy, minimal                                            |
 | `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
+| `--race <OPPONENT>`          | Who to race against, see [Racing](#racing)                                                      |
 | `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
@@ -156,6 +185,7 @@ termitype --theme "catppuccin-mocha"   # Use catppuccin-mocha theme
 termitype -l spanish                   # Use Spanish test words
 termitype -spn                         # Enable symbols, punctuation, and numbers
 termitype --results neofetch           # Use neofetch inspired results
+termitype --race colony                # Race against ghosts and bots
 termitype --no-save                    # Do not save tests results
 termitype --hide-notifications         # Do not show notifications
 ```
@@ -230,6 +260,7 @@ On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the de
 - [ ] **Custom theme**: Allow setting custom themes with names
 - [ ] **Wordlist Improvements**: Improve the quality and distribution of words
 - [ ] **Multiplayer**: Race other people in realtime with private rooms of sort (will use websockets for this)
+- [x] **Ghosts and bots**: Race against your own runs and against bots
 - [x] **Local Results Tracking**: Track test results over time (best use case is to track highest WPM on specific modes) with opt-out option
 
 ## License

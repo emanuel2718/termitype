@@ -5,7 +5,7 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use ratatui::{layout::Position, style::Color};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use termitype::{
     app::{App, Record},
@@ -186,6 +186,71 @@ fn updates_add_up_to_a_full_redraw() {
     }
 }
 
+/// The others in a race move at times of their own, over the text and on their lanes
+#[test]
+fn races_add_up_to_a_full_redraw() {
+    use termitype::race::{Goal, History, Opponent, Race, Run};
+    let _theme = use_theme();
+    let words = [
+        "a",
+        "to",
+        "word",
+        "ñandú",
+        "日本語",
+        "it's",
+        "extraordinarily",
+    ];
+    let history = History {
+        best: Some(Run {
+            wpm: 90,
+            replay: None,
+        }),
+        last: None,
+        usual_wpm: Some(80),
+    };
+    let mut rng = StdRng::seed_from_u64(7);
+    for session in 0..60 {
+        let word_count = if session % 2 == 0 { 60 } else { 8 };
+        let text: Vec<&str> = (0..word_count)
+            .map(|_| words[rng.random_range(0..7)])
+            .collect();
+        let size = (rng.random_range(35..120), rng.random_range(8..40));
+        let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
+        let opponent = [Opponent::Colony, Opponent::Best, Opponent::Rival][session % 3];
+        let goal = Goal::Letters(terminal.app.tracker.length());
+        let contenders = opponent.contenders(&history);
+        let race = Race::new(&contenders, opponent.has_track(), goal, &mut rng);
+        terminal.app.config.change_opponent(opponent);
+        terminal.app.race = Some(race);
+        terminal.render();
+        terminal.assert_is_up_to_date(&format!("session {session}, start"));
+
+        let mut elapsed = Duration::ZERO;
+        for step in 0..150 {
+            let tracker = &mut terminal.app.tracker;
+            let expected = tracker.tokens.get(tracker.current_pos).map(|t| t.target);
+            match rng.random_range(0..12) {
+                0..=6 => terminal.app.type_char(expected.unwrap_or('x')),
+                7 => terminal.app.type_char('x'),
+                8 => terminal.app.type_char(' '),
+                9 => drop(tracker.backspace()),
+                _ => {}
+            }
+            if terminal.app.tracker.should_complete() {
+                break;
+            }
+            if rng.random_bool(0.6) {
+                elapsed += Duration::from_millis(rng.random_range(0..400));
+                let position = terminal.app.tracker.position();
+                let race = terminal.app.race.as_mut().unwrap();
+                race.advance(elapsed, position);
+            }
+            terminal.render();
+            terminal.assert_is_up_to_date(&format!("session {session} {size:?}, step {step}"));
+        }
+    }
+}
+
 /// An extra letter in the first word pushes the last one to a line of its own, and back again
 #[test]
 fn no_line_is_left_behind() {
@@ -275,9 +340,10 @@ fn nothing_is_sent_if_nothing_changed() {
 #[test]
 fn extra_letters_do_not_push_the_word_to_the_next_line() {
     let _theme = use_theme();
-    // 64 columns of text on a screen with 80
-    let line = "aaaaaaa ".repeat(8);
-    let mut terminal = Terminal::new(Some(&line.repeat(2)), Mode::with_words(16), (80, 24));
+    // 74 columns of text on a screen with 80
+    let word = "a".repeat(36) + " ";
+    let line = word.repeat(2);
+    let mut terminal = Terminal::new(Some(&line.repeat(2)), Mode::with_words(4), (80, 24));
     terminal.render();
     terminal.type_str(line.trim_end());
     terminal.render();
@@ -287,8 +353,8 @@ fn extra_letters_do_not_push_the_word_to_the_next_line() {
     assert_eq!(terminal.app.tracker.current_pos, position);
 
     // there is space for them in any other word
-    terminal.type_str(" aaaaaaaxx");
-    assert_eq!(terminal.app.tracker.current_pos, position + 10);
+    terminal.type_str(&format!(" {}xx", word.trim_end()));
+    assert_eq!(terminal.app.tracker.current_pos, position + 39);
 }
 
 #[test]
@@ -412,16 +478,19 @@ fn everything_fits_on_every_screen() {
         actions::{Action, handle_action},
         menu::MenuContext,
         modal::ModalContext,
+        stats::Stats,
         variants::ResultsVariant,
     };
     let _theme = use_theme();
-    let screens: [&[Action]; 9] = [
+    let screens: [&[Action]; 11] = [
         &[],
         &[Action::MenuOpen(MenuContext::Root)],
         &[Action::MenuOpen(MenuContext::Themes)],
         &[Action::MenuOpen(MenuContext::Cursor)],
         &[Action::MenuOpen(MenuContext::Ascii)],
         &[Action::MenuOpen(MenuContext::About)],
+        &[Action::MenuOpen(MenuContext::Race)],
+        &[],
         &[
             Action::CommandPaletteOpen,
             Action::MenuUpdateSearch("a search that is longer than the box is wide".repeat(2)),
@@ -436,12 +505,13 @@ fn everything_fits_on_every_screen() {
     ];
     for width in [1, 34, 35, 36, 45, 59, 60, 64, 79, 80, 100, 101, 250] {
         for height in [1, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 30, 70] {
-            for actions in screens {
+            for (idx, actions) in screens.into_iter().enumerate() {
                 let words = "hello world";
                 let mut terminal = Terminal::new(Some(words), Mode::with_words(2), (width, height));
                 for action in actions {
                     handle_action(&mut terminal.app, action.clone()).unwrap();
                 }
+                terminal.app.stats = (idx + 1 == screens.len()).then(Stats::default);
                 terminal.render();
             }
             for variant in variants {

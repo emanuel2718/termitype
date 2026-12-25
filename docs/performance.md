@@ -38,6 +38,26 @@ key back. termitype's own code, from the decoded key to the finished output, tak
 
 For the last two, a program that does nothing takes 1.1 ms, and `echo` 7.2 ms.
 
+### In a race
+
+Ghosts and bots move by themselves while you type. This is what the version before them and this one
+take, and this one in a race against four others, the most there are. The machine was less quiet
+than for the tables above, so only compare the columns to each other.
+
+| | Without races | Nobody to race | Four others |
+| :--- | ---: | ---: | ---: |
+| Key press until the letter is there, 200x60, 30 seconds, median | 69 µs | 71 µs | 72 µs |
+| The same, slowest 1% | 135 µs | 141 µs | 145 µs |
+| Output for a correct letter, median | 1 byte | 1 byte | 1 byte |
+| Typing at 120 WPM: instructions per second | 0.37 M | 0.37 M | 0.92 M |
+| Typing at 120 WPM: wakeups per second | 1 | 1 | 10 |
+| Idle: CPU time and wakeups | 0 | 0 | 0 |
+| Idle: memory, no results yet | 1536 KiB | 1536 KiB | 1520 KiB |
+
+With results there is something to look up, which happens after the first screen is there. With 250
+of them it is there after 3 to 5 ms either way. Memory goes from about 1.5 to 2.0 MiB, as the
+allocator keeps what SQLite needed for a moment.
+
 ## Measure it yourself
 
 ```sh
@@ -76,6 +96,12 @@ results take 0.65 and confetti 1.8. Then there are no frames any more, so an idl
 CPU at all. A key never waits for an animation: its letter is sent at once, and the next frame
 carries on from there. See `src/tui/renderer.rs`.
 
+**Races do not get in the way.** A racer is nothing but a position and the time of its next step.
+The app sleeps until then, and at least 40 ms, so there are at most 25 updates per second, however
+many take part. Only the cells between the old and the new position are written. A recorded test
+takes one or two bytes for each key, less than a kilobyte for a minute. See `src/race.rs` and
+`src/replay.rs`.
+
 **Let the kernel watch.** On Omarchy termitype changes its colors along with the desktop. It neither
 asks for them again and again nor has a thread for that. The kernel reports a new theme with the
 signal that terminals send when their size changes, and the app wakes up from that anyway. See
@@ -84,7 +110,8 @@ signal that terminals send when their size changes, and the app wakes up from th
 **Prepare at compile time.** 438 themes and all word lists were parsed from text files at run time.
 `build.rs` turns them into tables that need no parsing, no allocation and less space.
 
-**Load less.** The database is opened when it is needed for the first time. SQLite is built without
+**Load less.** The database is opened after the first screen is there, and closed once the streak and
+the ghost are known. SQLite is built without
 full-text search and other parts that are not used (`.cargo/config.toml`), and nothing pulls in
 macOS frameworks any more. The code that runs for each key is optimized for speed, the rest for
 size (`Cargo.toml`).

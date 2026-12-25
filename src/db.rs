@@ -1,16 +1,19 @@
 use crate::{
     common::filesystem::config_dir,
-    config::{Config, Setting},
+    config::{Config, ModeKind, Setting},
     constants::db_file,
     error::{AppError, AppResult},
     log_debug, log_info,
+    race::{History, Run},
+    replay::Replay,
+    stats::{self, Day, Stats},
     tracker::Tracker,
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-const SCHEMA_VERSION: i32 = 3;
+const SCHEMA_VERSION: i32 = 4;
 /// Dates are stored as text in UTC
 const DATE_FORMAT: &str = "%F %T%.f%:z";
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
@@ -31,6 +34,48 @@ pub struct LeaderboardResult {
     pub punctuation: bool,
     /// In the local time zone if it comes from the database
     pub created_at: DateTime<FixedOffset>,
+}
+
+/// Results can only be compared if all of this is the same
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestSettings {
+    mode_kind: String,
+    mode_value: i32,
+    language: String,
+    numbers: bool,
+    symbols: bool,
+    punctuation: bool,
+}
+
+impl TestSettings {
+    pub fn new(config: &Config) -> Self {
+        let mode = config.current_mode();
+        Self {
+            mode_kind: mode.kind().to_display(),
+            mode_value: mode.value() as i32,
+            language: config.current_language(),
+            numbers: config.is_enabled(Setting::Numbers),
+            symbols: config.is_enabled(Setting::Symbols),
+            punctuation: config.is_enabled(Setting::Punctuation),
+        }
+    }
+}
+
+/// Restricts a query to results with the same settings. Goes with `same_settings_params`
+const SAME_SETTINGS: &str = "mode_kind = ?1 AND mode_value = ?2 AND language = ?3
+    AND numbers = ?4 AND punctuation = ?5 AND symbols = ?6";
+
+macro_rules! same_settings_params {
+    ($settings:expr) => {
+        params![
+            $settings.mode_kind,
+            $settings.mode_value,
+            $settings.language,
+            $settings.numbers,
+            $settings.punctuation,
+            $settings.symbols,
+        ]
+    };
 }
 
 #[derive(Debug, Clone)]
@@ -120,11 +165,21 @@ fn local_time(timestamp: i64, local_timestamp: i64) -> Option<DateTime<FixedOffs
     Some(date.with_timezone(&FixedOffset::east_opt(offset)?))
 }
 
+/// SQL for the number of the day of a date in the local time zone
+fn day_of(date: &str) -> String {
+    format!("CAST(julianday({date}, 'localtime', 'start of day') + 0.5 AS INTEGER)")
+}
+
 pub struct Db {
     conn: Connection,
 }
 
 impl Db {
+    /// Whether there are any results on this computer. Opening a database creates it
+    pub fn exists(filename: &str) -> bool {
+        config_dir().is_ok_and(|dir| dir.join(filename).is_file())
+    }
+
     pub fn new(filename: &str) -> AppResult<Self> {
         let dir = config_dir()?;
         if !dir.exists() {
@@ -152,6 +207,8 @@ impl Db {
 
     fn init(&mut self) -> AppResult<()> {
         self.conn.execute("PRAGMA foreign_keys = ON", [])?;
+        // in KiB. Everything that is read is small, and it is hardly ever read twice
+        self.conn.execute_batch("PRAGMA cache_size = -256")?;
 
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY)",
@@ -195,6 +252,15 @@ impl Db {
                 punctuation BOOLEAN NOT NULL,
                 symbols BOOLEAN NOT NULL,
                 created_at TEXT NOT NULL
+            )",
+            [],
+        )?;
+
+        // apart from the results, as nobody needs these to look at a list of results
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS replays (
+                result_id INTEGER PRIMARY KEY REFERENCES results (id) ON DELETE CASCADE,
+                data BLOB NOT NULL
             )",
             [],
         )?;
@@ -301,26 +367,132 @@ impl Db {
         Ok(id)
     }
 
-    /// The highest speed so far in tests with the same settings as this one
-    pub fn best_wpm(&self, result: &LeaderboardResult) -> AppResult<Option<u16>> {
+    pub fn write_replay(&mut self, result_id: i64, replay: &Replay) -> AppResult<()> {
+        self.conn.execute(
+            "INSERT INTO replays (result_id, data) VALUES (?1, ?2)",
+            params![result_id, replay.as_bytes()],
+        )?;
+        Ok(())
+    }
+
+    /// The highest speed so far in tests with these settings
+    pub fn best_wpm(&self, settings: &TestSettings) -> AppResult<Option<u16>> {
         let best: Option<f64> = self.conn.query_row(
-            "SELECT MAX(wpm) FROM results
-             WHERE mode_kind = ?1 AND mode_value = ?2 AND language = ?3
-               AND numbers = ?4 AND punctuation = ?5 AND symbols = ?6",
-            params![
-                result.mode_kind,
-                result.mode_value,
-                result.language,
-                result.numbers,
-                result.punctuation,
-                result.symbols,
-            ],
+            &format!("SELECT MAX(wpm) FROM results WHERE {SAME_SETTINGS}"),
+            same_settings_params!(settings),
             |row| row.get(0),
         )?;
         Ok(best.map(|wpm| wpm.round() as u16))
     }
 
+    /// What there is to race against
+    pub fn history(&self, settings: &TestSettings) -> AppResult<History> {
+        let run = |order: &str| {
+            self.conn
+                .query_row(
+                    &format!(
+                        "SELECT wpm, data FROM results LEFT JOIN replays ON result_id = id
+                         WHERE {SAME_SETTINGS} ORDER BY {order} LIMIT 1"
+                    ),
+                    same_settings_params!(settings),
+                    |row| {
+                        Ok(Run {
+                            wpm: row.get::<_, f64>(0)?.round() as u16,
+                            replay: row.get::<_, Option<Vec<u8>>>(1)?.map(Replay::from_bytes),
+                        })
+                    },
+                )
+                .optional()
+        };
+        let usual_wpm: Option<f64> = self.conn.query_row(
+            &format!(
+                "SELECT AVG(wpm) FROM (
+                    SELECT wpm FROM results WHERE {SAME_SETTINGS} ORDER BY id DESC LIMIT 10
+                )"
+            ),
+            same_settings_params!(settings),
+            |row| row.get(0),
+        )?;
+        Ok(History {
+            best: run("wpm DESC, id DESC")?,
+            last: run("id DESC")?,
+            usual_wpm: usual_wpm.map(|wpm| wpm.round() as u16),
+        })
+    }
+
+    fn today(&self) -> AppResult<Day> {
+        let sql = format!("SELECT {}", day_of("'now'"));
+        Ok(self.conn.query_row(&sql, [], |row| row.get(0))?)
+    }
+
+    /// Days in a row with a test
+    pub fn streak(&self) -> AppResult<u32> {
+        let today = self.today()?;
+        let mut statement = self.conn.prepare(&format!(
+            // dates are stored as text with a time zone, so sorting by them is not reliable
+            "SELECT {} FROM results ORDER BY id DESC",
+            day_of("created_at")
+        ))?;
+        // rows are only read for as long as they are part of it
+        let days = statement.query_map([], |row| row.get(0))?;
+        Ok(stats::current_streak(days.map_while(Result::ok), today))
+    }
+
+    pub fn stats(&self) -> AppResult<Stats> {
+        let today = self.today()?;
+        let mut stats = self.conn.query_row(
+            // the time that it takes to type words is not stored, but it follows from the speed
+            "SELECT COUNT(*), AVG(wpm), MAX(wpm), SUM(
+                CASE WHEN mode_kind = 'Time' THEN mode_value ELSE mode_value * 60 / MAX(wpm, 1.0) END
+             ) FROM results",
+            [],
+            |row| {
+                let number = |idx| row.get::<_, Option<f64>>(idx);
+                Ok(Stats {
+                    tests: row.get(0)?,
+                    average_wpm: number(1)?.unwrap_or_default().round() as u16,
+                    best_wpm: number(2)?.unwrap_or_default().round() as u16,
+                    seconds: number(3)?.unwrap_or_default() as u64,
+                    today,
+                    ..Stats::default()
+                })
+            },
+        )?;
+
+        let mut statement = self.conn.prepare(
+            "SELECT mode_kind, mode_value, MAX(wpm) FROM results GROUP BY mode_kind, mode_value",
+        )?;
+        let bests = statement.query_map([], |row| {
+            let kind = match row.get_ref(0)?.as_str() {
+                Ok("Time") => ModeKind::Time,
+                _ => ModeKind::Words,
+            };
+            Ok((kind, row.get(1)?, row.get::<_, f64>(2)?.round() as u16))
+        })?;
+        stats.bests = bests.collect::<Result<_, _>>()?;
+
+        let mut statement = self
+            .conn
+            .prepare("SELECT wpm FROM results ORDER BY id DESC LIMIT 200")?;
+        let recent = statement.query_map([], |row| Ok(row.get::<_, f64>(0)?.round() as u16))?;
+        stats.recent = recent.collect::<Result<_, _>>()?;
+        stats.recent.reverse();
+
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {} AS day, COUNT(*) FROM results GROUP BY day ORDER BY day",
+            day_of("created_at")
+        ))?;
+        let days: Vec<(Day, u32)> = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        stats.longest_streak = stats::longest_streak(days.iter().map(|day| day.0));
+        stats.streak = stats::current_streak(days.iter().rev().map(|day| day.0), today);
+        stats.tests_per_day = days.into_iter().collect();
+        Ok(stats)
+    }
+
     pub fn reset(&self) -> AppResult<usize> {
+        self.conn.execute("DELETE FROM replays", [])?;
         let affected_rows = self.conn.execute("DELETE FROM results", [])?;
         log_info!("DB: reset database, deleted {affected_rows} results");
         Ok(affected_rows)
@@ -473,31 +645,132 @@ mod tests {
         ).unwrap();
     }
 
+    fn insert(db: &mut Db, settings: &TestSettings, wpm: u16, days_ago: i64) -> i64 {
+        db.write_result(LeaderboardResult {
+            id: None,
+            mode_kind: settings.mode_kind.clone(),
+            mode_value: settings.mode_value,
+            language: settings.language.clone(),
+            wpm,
+            raw_wpm: wpm,
+            accuracy: 100,
+            consistency: 100,
+            error_count: 0,
+            numbers: settings.numbers,
+            symbols: settings.symbols,
+            punctuation: settings.punctuation,
+            created_at: Utc::now().fixed_offset() - chrono::TimeDelta::days(days_ago),
+        })
+        .unwrap()
+    }
+
+    /// Results from before there were replays are still there, and still can be raced against
     #[test]
-    fn test_best_wpm_has_the_same_settings() {
+    fn test_upgrade_keeps_results() {
         let mut db = create_test_db();
-        let mut result = Db::build_result(
-            &Config::default(),
-            &Tracker::new("a".to_string(), Mode::with_time(30)),
-        );
-        assert_eq!(db.best_wpm(&result).unwrap(), None);
-        for wpm in [80, 92, 85] {
-            result.wpm = wpm;
-            db.write_result(result.clone()).unwrap();
+        let settings = TestSettings::new(&Config::default());
+        insert(&mut db, &settings, 71, 0);
+        db.conn
+            .execute_batch("DROP TABLE replays; DELETE FROM schema_version; INSERT INTO schema_version VALUES (3);")
+            .unwrap();
+        db.init().unwrap();
+
+        let run = Some(Run {
+            wpm: 71,
+            replay: None,
+        });
+        assert_eq!(db.history(&settings).unwrap().best, run);
+        let id = insert(&mut db, &settings, 72, 0);
+        db.write_replay(id, &Replay::default()).unwrap();
+    }
+
+    #[test]
+    fn test_history_has_the_same_settings() {
+        let mut db = create_test_db();
+        let settings = TestSettings::new(&Config::default());
+        assert_eq!(db.history(&settings).unwrap(), History::default());
+        assert_eq!(db.best_wpm(&settings).unwrap(), None);
+
+        let mut replay = Replay::default();
+        replay.record(std::time::Duration::from_millis(70), 1);
+        for (wpm, replay) in [(80, None), (92, Some(&replay)), (85, None)] {
+            let id = insert(&mut db, &settings, wpm, 0);
+            if let Some(replay) = replay {
+                db.write_replay(id, replay).unwrap();
+            }
         }
-        assert_eq!(db.best_wpm(&result).unwrap(), Some(92));
+        assert_eq!(db.best_wpm(&settings).unwrap(), Some(92));
+        let run = |wpm, replay| Some(Run { wpm, replay });
+        let expected = History {
+            best: run(92, Some(replay)),
+            last: run(85, None),
+            usual_wpm: Some(86),
+        };
+        assert_eq!(db.history(&settings).unwrap(), expected);
+
         for change in [
-            |result: &mut LeaderboardResult| result.mode_value = 60,
-            |result: &mut LeaderboardResult| result.mode_kind = "Words".to_string(),
-            |result: &mut LeaderboardResult| result.language = "spanish".to_string(),
-            |result: &mut LeaderboardResult| result.numbers = true,
-            |result: &mut LeaderboardResult| result.symbols = true,
-            |result: &mut LeaderboardResult| result.punctuation = true,
+            |settings: &mut TestSettings| settings.mode_value = 61,
+            |settings: &mut TestSettings| settings.mode_kind = "Words".to_string(),
+            |settings: &mut TestSettings| settings.language = "spanish".to_string(),
+            |settings: &mut TestSettings| settings.numbers = true,
+            |settings: &mut TestSettings| settings.symbols = true,
+            |settings: &mut TestSettings| settings.punctuation = true,
         ] {
-            let mut other = result.clone();
+            let mut other = settings.clone();
             change(&mut other);
             assert_eq!(db.best_wpm(&other).unwrap(), None);
+            assert_eq!(db.history(&other).unwrap(), History::default());
         }
+        db.reset().unwrap();
+        assert_eq!(db.history(&settings).unwrap(), History::default());
+    }
+
+    #[test]
+    fn test_stats() {
+        let mut db = create_test_db();
+        assert_eq!(db.stats().unwrap().tests, 0);
+        assert_eq!(db.streak().unwrap(), 0);
+
+        let mut settings = TestSettings::new(&Config::default());
+        settings.mode_value = 30;
+        for (wpm, days_ago) in [(60, 9), (61, 8), (62, 7), (63, 6), (90, 1), (70, 0)] {
+            insert(&mut db, &settings, wpm, days_ago);
+        }
+        settings.mode_kind = "Words".to_string();
+        settings.mode_value = 50;
+        insert(&mut db, &settings, 100, 0);
+
+        assert_eq!(db.streak().unwrap(), 2);
+        // the same moments in other time zones
+        for (hours, idx) in [(-11, 5), (13, 6), (5, 7)] {
+            let zone = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
+            let date: String = db
+                .conn
+                .query_row(
+                    "SELECT created_at FROM results WHERE id = ?1",
+                    [idx],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            let date = chrono::DateTime::parse_from_rfc3339(&date).unwrap();
+            db.conn
+                .execute(
+                    "UPDATE results SET created_at = ?1 WHERE id = ?2",
+                    params![date.with_timezone(&zone).to_rfc3339(), idx],
+                )
+                .unwrap();
+        }
+        assert_eq!(db.streak().unwrap(), 2);
+        let stats = db.stats().unwrap();
+        assert_eq!((stats.streak, stats.longest_streak), (2, 4));
+        assert_eq!((stats.tests, stats.best_wpm), (7, 100));
+        assert_eq!(stats.recent, [60, 61, 62, 63, 90, 70, 100]);
+        // fifty words at that speed take half a minute as well
+        assert_eq!(stats.seconds, 7 * 30);
+        assert_eq!(stats.best_of(ModeKind::Time, 30), Some(90));
+        assert_eq!(stats.best_of(ModeKind::Words, 50), Some(100));
+        assert_eq!(stats.best_of(ModeKind::Words, 10), None);
+        assert_eq!(stats.tests_per_day[&stats.today], 2);
     }
 
     #[test]

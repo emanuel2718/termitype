@@ -3,7 +3,6 @@ use crate::{
     theme::Theme,
     tui::{
         helpers::{draw_box, put, width},
-        layout::centered_rect,
         screen::Frame,
     },
 };
@@ -11,7 +10,7 @@ use ratatui::{layout::Rect, style::Style};
 
 const GAP: u16 = 2;
 /// Space at both ends
-const PADDING: u16 = 3;
+const PADDING: u16 = 2;
 
 /// A word to choose, or None for a line between two groups of them
 type Entry = Option<(String, bool)>;
@@ -42,7 +41,11 @@ pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
         entries = with_extras;
     }
 
-    let area = centered_rect(bar_width(&entries), area.height, area);
+    // the lines between the groups are in the middle of the space that is left over
+    let slack = area.width.saturating_sub(bar_width(&entries));
+    let lines = entries.iter().filter(|entry| entry.is_none()).count() as u16;
+    let mut sides =
+        (0..2 * lines).map(|side| slack * (side + 1) / (2 * lines) - slack * side / (2 * lines));
     let has_box = area.height == 3;
     if has_box {
         draw_box(frame, area, theme);
@@ -50,6 +53,10 @@ pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
     let y = area.y + area.height / 2;
     let mut x = area.x + PADDING;
     for entry in entries {
+        if entry.is_none() {
+            x += sides.next().unwrap_or(0);
+        }
+        let is_line = entry.is_none();
         x = match entry {
             Some((label, true)) => {
                 let style = Style::new().fg(theme.main()).bold();
@@ -61,6 +68,9 @@ pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
                 put(frame, x, y, area.right(), "│", color)
             }
         } + GAP;
+        if is_line {
+            x += sides.next().unwrap_or(0);
+        }
     }
 }
 

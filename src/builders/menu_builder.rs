@@ -3,6 +3,7 @@ use crate::ascii;
 use crate::config::{Config, Setting};
 use crate::menu::{MenuContent, MenuContext, MenuItem, MenuVisualizer};
 use crate::modal::ModalContext;
+use crate::race::Opponent;
 use crate::theme;
 
 pub struct MenuBuilder {
@@ -128,6 +129,7 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::VisibleLines => build_visible_lines_menu(config),
         MenuContext::Ascii => build_ascii_menu(config),
         MenuContext::Leaderboard => build_leaderboard_menu(config),
+        MenuContext::Race => build_race_menu(config),
         MenuContext::About => build_about_menu(config),
         MenuContext::CommandPalette => build_cmd_palette(config),
     }
@@ -138,6 +140,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
     MenuBuilder::new("Menu", MenuContext::Root)
         .submenu("Time", MenuContext::Time).shortcut('t').description("Set test duration")
         .submenu("Words", MenuContext::Words).shortcut('w').description("Set word count")
+        .submenu("Race", MenuContext::Race).shortcut('r').description("Race against ghosts and bots")
         .submenu("Language", MenuContext::Language).shortcut('L').description("Select language")
         .submenu("Options", MenuContext::Options).shortcut('o').description("Configure typing preferences")
         .submenu("Theme", MenuContext::Themes).shortcut('T').description("Available Themes")
@@ -145,6 +148,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
         .submenu("Lines", MenuContext::VisibleLines).shortcut('n').description("Visible Lines")
         .submenu("Cursor", MenuContext::Cursor).shortcut('c').description("Available Cursors")
         .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard")
+        .action("Stats", Action::StatsToggle).shortcut('s').description("Open stats").tag("stats").close_on_select()
         .submenu("About", MenuContext::About).shortcut('A').description("About termitype")
         .action("Exit", Action::ModalOpen(ModalContext::ExitConfirmation)).description("Exit termitype").tag("exit").shortcut('Q')
         .build()
@@ -316,6 +320,32 @@ fn build_ascii_menu(config: &Config) -> MenuContent {
     menu
 }
 
+fn build_race_menu(config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Race against", MenuContext::Race);
+    for opponent in Opponent::all() {
+        builder = builder
+            .action(opponent.name(), Action::SetOpponent(opponent))
+            .description(format!("Race against {}", opponent.name()))
+            .tag("race")
+            .close_on_select();
+    }
+    let mut menu = builder.build();
+    let current = config.current_opponent();
+    if let Some(idx) = Opponent::all().position(|opponent| opponent == current) {
+        menu.set_current_index(idx);
+    }
+    menu
+}
+
+fn build_stats_menu(_config: &Config) -> MenuContent {
+    MenuBuilder::new("Stats", MenuContext::Root)
+        .action("Stats", Action::StatsToggle)
+        .tag("stats")
+        .description("Open stats")
+        .close_on_select()
+        .build()
+}
+
 fn build_leaderboard_menu(_config: &Config) -> MenuContent {
     MenuBuilder::new("Leaderboard", MenuContext::Leaderboard)
         .action("Leaderboard", Action::LeaderboardOpen)
@@ -350,6 +380,8 @@ fn build_cmd_palette(config: &Config) -> MenuContent {
         build_visible_lines_menu,
         build_cursor_menu,
         build_leaderboard_menu,
+        build_stats_menu,
+        build_race_menu,
     ];
 
     let mut builder = MenuBuilder::new("Command Palette", MenuContext::CommandPalette);

@@ -19,6 +19,7 @@ pub enum MenuContext {
     Ascii,
     VisibleLines,
     Leaderboard,
+    Race,
     About,
     CommandPalette,
 }

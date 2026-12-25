@@ -6,6 +6,8 @@
 //! cargo bench --bench tty -- old=/path/to/old/termitype new=/path/to/new/termitype
 //! ```
 //!
+//! Arguments can follow the path, as in `race="/path/to/termitype --race colony"`.
+//!
 //! Without arguments it measures the current build. Runs of the binaries are interleaved, so
 //! background load hits all of them alike. Every run gets a throwaway config directory.
 
@@ -47,6 +49,9 @@ mod unix {
     #[derive(Default, Clone, Copy)]
     struct Burst {
         first: Duration,
+        /// When the cursor moved, which is when the letter was there. The rest may be something
+        /// that has nothing to do with the key, such as somebody else in a race
+        echo: Duration,
         last: Duration,
         bytes: usize,
         reads: usize,
@@ -97,10 +102,12 @@ mod unix {
                 libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
                 libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
             }
-            let mut cmd = Command::new(bin);
+            let mut words = bin.split_whitespace();
+            let mut cmd = Command::new(words.next().unwrap_or_default());
             // Cargo sets variables that make the dynamic loader of macOS ten times slower, and what
             // the user has set must not matter either.
             cmd.env_clear()
+                .args(words)
                 .args(args)
                 .env("HOME", home)
                 .env("XDG_CONFIG_HOME", home)
@@ -130,6 +137,7 @@ mod unix {
         fn read_burst(&mut self, since: Instant, quiet: Duration, patience: Duration) -> Burst {
             let mut burst = Burst::default();
             let mut buf = [0u8; 65536];
+            let place = self.screen.screen().cursor_position();
             loop {
                 let wait = if burst.reads == 0 { patience } else { quiet };
                 let mut fd = libc::pollfd {
@@ -151,6 +159,10 @@ mod unix {
                         burst.reads += 1;
                         burst.bytes += n;
                         self.screen.process(&buf[..n]);
+                        let has_moved = self.screen.screen().cursor_position() != place;
+                        if has_moved && burst.echo.is_zero() {
+                            burst.echo = burst.last;
+                        }
                     }
                 }
             }
@@ -186,7 +198,13 @@ mod unix {
     impl Drop for Tty {
         fn drop(&mut self) {
             let _ = self.child.kill();
-            let _ = self.child.wait();
+            // on macOS a process can not end before somebody has read what it wrote last
+            while let Ok(None) = self.child.try_wait() {
+                let mut buf = [0u8; 4096];
+                if !matches!(self.master.read(&mut buf), Ok(1..)) {
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+            }
         }
     }
 
@@ -329,7 +347,7 @@ mod unix {
                 ("5000 words", ["-c", "5000"], false),
             ] {
                 let mut samples = vec![Vec::new(); bins.len()];
-                let mut firsts = vec![Vec::new(); bins.len()];
+                let mut echoes = vec![Vec::new(); bins.len()];
                 let mut bytes = vec![Vec::new(); bins.len()];
                 let mut writes = vec![Vec::new(); bins.len()];
                 let mut cpu = vec![Vec::new(); bins.len()];
@@ -353,7 +371,7 @@ mod unix {
                             let b = tty.read_burst(sent, QUIET, Duration::from_millis(100));
                             assert!(b.reads > 0, "{label}: key {n} was never echoed");
                             samples[i].push(us(b.last));
-                            firsts[i].push(us(b.first));
+                            echoes[i].push(us(b.echo));
                             bytes[i].push(b.bytes as f64);
                             writes[i].push(b.reads as f64);
                         }
@@ -380,10 +398,17 @@ mod unix {
                     );
                     row(
                         rows,
-                        format!("key to first byte p50, {id}"),
+                        format!("key to letter p50, {id}"),
                         "us",
                         i,
-                        percentile(&mut firsts[i], 0.5),
+                        percentile(&mut echoes[i], 0.5),
+                    );
+                    row(
+                        rows,
+                        format!("key to letter p99, {id}"),
+                        "us",
+                        i,
+                        percentile(&mut echoes[i], 0.99),
                     );
                     row(rows, format!("cpu per key, {id}"), "us", i, mean(&cpu[i]));
                     row(
@@ -576,7 +601,9 @@ mod unix {
 
         let mut rows = Vec::new();
         for (i, (_, bin)) in bins.iter().enumerate() {
-            let size = std::fs::metadata(bin).map(|m| m.len()).unwrap_or(0);
+            let size = std::fs::metadata(bin.split_whitespace().next().unwrap_or_default())
+                .map(|m| m.len())
+                .unwrap_or(0);
             row(
                 &mut rows,
                 "binary size".into(),
