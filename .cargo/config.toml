@@ -1,0 +1,21 @@
+# The bundled SQLite comes with features for applications that let their users write queries. For a
+# table of results they are only weight, about 300 KiB of it.
+[env]
+LIBSQLITE3_FLAGS = """\
+  -USQLITE_ENABLE_API_ARMOR \
+  -USQLITE_ENABLE_COLUMN_METADATA \
+  -USQLITE_ENABLE_DBSTAT_VTAB \
+  -USQLITE_ENABLE_FTS3 \
+  -USQLITE_ENABLE_FTS3_PARENTHESIS \
+  -USQLITE_ENABLE_FTS5 \
+  -USQLITE_ENABLE_LOAD_EXTENSION \
+  -USQLITE_ENABLE_MEMORY_MANAGEMENT \
+  -USQLITE_ENABLE_RTREE \
+  -USQLITE_ENABLE_STAT4 \
+  -USQLITE_SOUNDEX \
+  -DSQLITE_OMIT_LOAD_EXTENSION \
+"""
+
+# Do not load libraries on startup that nothing uses
+[target.'cfg(target_vendor = "apple")']
+rustflags = ["-Clink-arg=-Wl,-dead_strip_dylibs"]

@@ -104,7 +104,17 @@ pub fn get_active_notifications() -> Vec<Notification> {
 }
 
 pub fn has_any() -> bool {
-    !get_active_notifications().is_empty()
+    get_notifications()
+        .lock()
+        .is_ok_and(|notifications| notifications.iter().any(|n| !n.is_expired()))
+}
+
+/// Returns when the next notification disappears
+pub fn next_expiry() -> Option<Instant> {
+    get_active_notifications()
+        .iter()
+        .map(|n| n.created_at + n.duration)
+        .min()
 }
 
 /// Returns the count of currently active notification(s)

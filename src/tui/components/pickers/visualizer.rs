@@ -1,8 +1,8 @@
+use crate::tui::screen::Frame;
 use crate::{
     app::App, ascii, menu::MenuVisualizer, theme::Theme, tui::helpers::horizontally_center,
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
@@ -276,7 +276,7 @@ fn render_ascii_visualizer(frame: &mut Frame, theme: &Theme, area: Rect, app: &A
 
     let ascii_art = ascii::get_ascii(&ascii_name).unwrap_or_default();
 
-    render_ascii_art(frame, theme, area, &ascii_art);
+    render_ascii_art(frame, theme, area, ascii_art);
 }
 
 fn render_ascii_art(frame: &mut Frame, theme: &Theme, area: Rect, art: &str) {

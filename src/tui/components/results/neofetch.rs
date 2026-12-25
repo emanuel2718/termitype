@@ -7,7 +7,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Padding, Paragraph},
 };
-use std::process::Command;
+use std::{process::Command, sync::OnceLock};
 use unicode_width::UnicodeWidthStr;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -15,7 +15,25 @@ const STATS_MIN_WIDTH: usize = 40; // min width needed for stats
 const SPACING: usize = 4; // space between art and stats
 const MIN_PADDING: usize = 4; // min horizontal_padding
 
-use ratatui::{Frame, layout::Rect};
+use crate::tui::screen::Frame;
+use ratatui::layout::Rect;
+
+/// It takes a process to find out, so that is done once and not for every frame
+fn hostname() -> &'static str {
+    static HOSTNAME: OnceLock<String> = OnceLock::new();
+    HOSTNAME.get_or_init(|| {
+        let mut command = Command::new("hostname");
+        if !cfg!(target_os = "windows") {
+            command.arg("-s");
+        }
+        command
+            .output()
+            .ok()
+            .and_then(|output| String::from_utf8(output.stdout).ok())
+            .map(|name| name.trim().to_string())
+            .unwrap_or_else(|| "localhost".to_string())
+    })
+}
 
 pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let height = area.height;
@@ -39,21 +57,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
     let hostname = match app.config.should_hide_hostname() {
         true => APP_NAME.to_string(),
-        false => match cfg!(target_os = "windows") {
-            true => Command::new("hostname")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|| "localhost".to_string()),
-            false => Command::new("hostname")
-                .arg("-s")
-                .output()
-                .ok()
-                .and_then(|o| String::from_utf8(o.stdout).ok())
-                .map(|s| s.trim().to_string())
-                .unwrap_or_else(|| "localhost".to_string()),
-        },
+        false => hostname().to_string(),
     };
     let ascii_style = Style::default().fg(theme.warning());
     let header_style = Style::default().fg(theme.success());
@@ -67,7 +71,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         format!("Words ({})", app.config.current_mode().value())
     };
 
-    let total_keystrokes = summary.correct_chars + summary.total_errors;
+    let total_keystrokes = summary.keystrokes();
 
     let language = app.config.current_language();
     let wpm_str = format!("{:.0}", summary.wpm);

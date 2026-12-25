@@ -1,5 +1,6 @@
 use crate::{
     ascii,
+    builders::lexicon_builder::LexiconBuilder,
     cli::Cli,
     constants::{
         DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_LINE_COUNT, DEFAULT_THEME,
@@ -214,7 +215,7 @@ pub struct ConfigState {
     pub results_variant: ResultsVariant,
     #[serde(default)]
     pub theme: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_line_count")]
     pub lines: u8,
     #[serde(default)]
     pub hide_live_wpm: bool,
@@ -224,6 +225,10 @@ pub struct ConfigState {
     pub hide_hostname: bool,
     #[serde(default)]
     pub no_save: bool,
+}
+
+const fn default_line_count() -> u8 {
+    DEFAULT_LINE_COUNT
 }
 
 impl Default for ConfigState {
@@ -268,6 +273,10 @@ impl Config {
             config.state.theme = Some(DEFAULT_THEME.to_string());
         }
         config.apply_cli_args(cli);
+        // the state file may be from a version with other languages
+        if !LexiconBuilder::has_language(config.state.language.as_deref().unwrap_or_default()) {
+            config.state.language = Some(DEFAULT_LANGUAGE.to_string());
+        }
         config.persist()?;
         Ok(config)
     }
@@ -372,7 +381,13 @@ impl Config {
             self.state.no_save = true;
         }
 
-        self.state.lines = cli.visible_lines;
+        if let Some(lines) = cli.visible_lines {
+            self.state.lines = lines;
+        }
+
+        if let Some(lang) = &cli.language {
+            self.state.language = Some(lang.clone());
+        }
 
         #[cfg(debug_assertions)]
         if cli.debug {

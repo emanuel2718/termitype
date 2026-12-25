@@ -1,3 +1,4 @@
+use crate::tui::screen::Frame;
 use crate::{
     actions::Action,
     app::App,
@@ -10,7 +11,6 @@ use crate::{
     },
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style, Stylize},
     text::{Line, Span},

@@ -17,6 +17,7 @@ pub static MODAL_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 pub static LEADERBOARD_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 
 const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+const ALT: KeyModifiers = KeyModifiers::ALT;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 
 #[derive(Debug, Clone, Default)]
@@ -104,6 +105,11 @@ fn build_typing_keymap() -> KeyMap {
     KeyMap::new()
         .bind(KeyCode::Esc, Action::MenuOpen(MenuContext::Root))
         .bind(KeyCode::Backspace, Action::Backspace)
+        // most terminals send ctrl+h for ctrl+backspace
+        .bind_with_mod(CTRL, KeyCode::Backspace, Action::BackspaceWord)
+        .bind_with_mod(CTRL, KeyCode::Char('h'), Action::BackspaceWord)
+        .bind_with_mod(CTRL, KeyCode::Char('w'), Action::BackspaceWord)
+        .bind_with_mod(ALT, KeyCode::Backspace, Action::BackspaceWord)
         .bind_with_mod(CTRL, KeyCode::Char('p'), Action::CommandPaletteOpen)
 }
 

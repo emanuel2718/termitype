@@ -6,6 +6,12 @@ use std::{env, fs, path::PathBuf};
 
 /// Grabs the intenal config dir where the logger and persitant state files live
 pub fn config_dir() -> AppResult<PathBuf> {
+    // tests must not touch the settings and results of whoever runs them
+    if cfg!(test) {
+        let name = format!("{APP_NAME}-tests-{}", std::process::id());
+        return Ok(env::temp_dir().join(name));
+    }
+
     let config_dir = if cfg!(target_os = "macos") {
         // macOS: try using XDG_CONFIG_HOME, otherwise default to ~/Library/Application Support/termitype
         env::var_os("XDG_CONFIG_HOME")

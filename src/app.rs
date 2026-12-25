@@ -3,8 +3,7 @@ use crate::{
     builders::lexicon_builder::Lexicon,
     config::{Config, Mode},
     constants::db_file,
-    db::Db,
-    db_writer::{DbWriter, EnqueueError},
+    db::{Db, LeaderboardResult},
     error::AppError,
     handler::AppHandler,
     input::{Input, InputContext},
@@ -12,87 +11,108 @@ use crate::{
     log_debug, log_error, log_info,
     menu::{Menu, MenuAction},
     modal::Modal,
-    notify_error, notify_info,
-    perf::PerfMetrics,
-    theme,
+    notifications, notify_error, notify_info, theme,
     tracker::Tracker,
-    tui::{self, components::typing_cache::TypingRenderCache},
+    tui::{components::typing_area::TypingView, renderer::Renderer, screen::Screen},
 };
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
-use crossterm::execute;
-use ratatui::{Terminal, prelude::Backend};
-use std::io::stdout;
+use crossterm::{
+    event::{self, Event, KeyEvent, KeyEventKind},
+    execute, terminal,
+};
+use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
+/// Upper limit of events handled before the screen is updated
 const MAX_EVENT_BATCH: usize = 256;
-const NOTIFICATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-pub fn run<B: Backend>(terminal: &mut Terminal<B>, config: &Config) -> anyhow::Result<()> {
+/// Events that follow each other this quickly are handled together
+const BURST_INTERVAL: Duration = Duration::from_millis(5);
+
+/// Once there are fewer words than this left in a timed test, more are added
+const MIN_WORDS_AHEAD: usize = 50;
+
+/// How long to sleep if there is nothing to wake up for
+const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Runs the app until the user quits.
+///
+/// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
+/// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
+pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
+    theme::init_from_config(config)?;
+
     let mut input = Input::new();
     let mut app = App::new(config);
+    let mut renderer = Renderer::default();
+    let (width, height) = terminal::size()?;
+    let mut screen = Screen::new(width, height);
 
-    theme::init_from_config(config)?;
-    draw_frame(terminal, &mut app)?;
+    renderer.render(&mut screen, &mut app);
+    screen.flush(terminal)?;
 
-    log_info!("The config: {config:?}");
+    // Size changes are only reported once we listen for them, so look again if we missed one
+    let mut has_event = event::poll(Duration::ZERO)?;
+    app.pending_resize = Some(terminal::size()?);
 
-    let run_result: anyhow::Result<()> = (|| {
-        loop {
-            if app.should_quit {
+    log_debug!("The config: {config:?}");
+
+    let mut last_event_at = Instant::now();
+    while !app.should_quit {
+        let mut needs_redraw = false;
+        // Looking for more events takes longer than the echo of a key. So do that only if they
+        // arrive faster than anybody types, as they do when pasting or with a bad connection.
+        let now = Instant::now();
+        let is_burst = now.duration_since(last_event_at) < BURST_INTERVAL;
+        for _ in 0..MAX_EVENT_BATCH {
+            if !has_event || app.should_quit {
                 break;
             }
-
-            let wait_duration = app.next_wait_duration(Instant::now());
-            let mut batch_size = 0usize;
-
-            if event::poll(wait_duration)? {
-                if let Some(started_at) = process_event_read(&mut input, &mut app, event::read()?)?
-                {
-                    app.last_event_started_at = Some(started_at);
-                    batch_size += 1;
-                }
-
-                while batch_size < MAX_EVENT_BATCH && event::poll(Duration::ZERO)? {
-                    if let Some(started_at) =
-                        process_event_read(&mut input, &mut app, event::read()?)?
-                    {
-                        app.last_event_started_at = Some(started_at);
-                        batch_size += 1;
-                    }
-                }
-                app.perf.on_queue_depth(batch_size.saturating_sub(1));
-            }
-
-            post_iteration_updates(&mut app);
-            maybe_draw_frame(terminal, &mut app)?;
+            needs_redraw |= handle_event(&mut input, &mut app, event::read()?)?;
+            last_event_at = now;
+            has_event = is_burst && event::poll(Duration::ZERO)?;
         }
-        Ok(())
-    })();
 
-    app.shutdown_workers();
-    run_result
+        needs_redraw |= app.tracker.try_metrics_update();
+        if app.tracker.check_completion() {
+            app.collect_result();
+            needs_redraw = true;
+        }
+        if let Some((width, height)) = app.pending_resize.take()
+            && (width, height) != (screen.area().width, screen.area().height)
+        {
+            screen.resize(width, height);
+            needs_redraw = true;
+        }
+        needs_redraw |= app.did_notifications_change();
+
+        if needs_redraw {
+            renderer.render(&mut screen, &mut app);
+            screen.flush(terminal)?;
+        }
+
+        // the results are on screen already, and keys are ignored for a moment after a test
+        app.save_pending_result();
+
+        if !has_event && !app.should_quit {
+            has_event = event::poll(app.time_to_next_change().unwrap_or(FOREVER))?;
+        }
+    }
+    Ok(())
 }
 
-fn process_event_read(
-    input: &mut Input,
-    app: &mut App,
-    event: Event,
-) -> Result<Option<Instant>, AppError> {
+/// Returns true if the event may have changed something that is visible
+fn handle_event(input: &mut Input, app: &mut App, event: Event) -> Result<bool, AppError> {
     match event {
         // https://ratatui.rs/faq/#why-am-i-getting-duplicate-key-events-on-windows
         Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
-            let event_started_at = Instant::now();
-            app.perf.on_input_event();
-            handle_key_event(input, app, key_event, event_started_at)?;
-            Ok(Some(event_started_at))
+            handle_key_event(input, app, key_event)
         }
-        Event::Resize(_, _) => {
-            app.perf.on_input_event();
-            app.mark_high_priority_redraw();
-            Ok(Some(Instant::now()))
+        Event::Resize(width, height) => {
+            app.pending_resize = Some((width, height));
+            Ok(true)
         }
-        _ => Ok(None),
+        _ => Ok(false),
     }
 }
 
@@ -100,62 +120,29 @@ fn handle_key_event(
     input: &mut Input,
     app: &mut App,
     key_event: KeyEvent,
-    event_started_at: Instant,
-) -> Result<(), AppError> {
-    app.note_key_input();
+) -> Result<bool, AppError> {
+    // keys that arrive together must not type into a test that one of them completed
+    let is_completed = app.tracker.check_completion();
+    if is_completed {
+        app.collect_result();
+    }
+
     let input_ctx = app.resolve_input_context();
     let input_result = input.handle(key_event, input_ctx);
     if !input_result.skip_debounce && app.handle_debounce() {
-        return Ok(());
+        return Ok(is_completed);
     }
-
     if matches!(input_result.action, Action::NoOp) {
-        return Ok(());
+        return Ok(is_completed);
     }
 
     actions::handle_action(app, input_result.action)?;
-    app.perf.on_action_from_event(event_started_at);
-    app.mark_high_priority_redraw();
-    Ok(())
-}
-
-fn post_iteration_updates(app: &mut App) {
-    app.tracker.try_metrics_update();
-    if app.tracker.check_completion() {
-        app.try_save_results();
-        app.mark_high_priority_redraw();
-    }
-
-    app.maybe_mark_live_tick_redraw();
-    app.maybe_mark_notification_redraw();
-    app.perf.maybe_log();
-}
-
-fn maybe_draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> anyhow::Result<()> {
-    let now = Instant::now();
-    if !app.should_draw(now) {
-        return Ok(());
-    }
-    draw_frame(terminal, app)
-}
-
-fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> anyhow::Result<()> {
-    let draw_started_at = app.perf.on_draw_started();
-    terminal
-        .draw(|frame| {
-            let _ = tui::renderer::draw_ui(frame, app);
-        })
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    app.on_did_draw();
-    app.perf
-        .on_draw_completed(draw_started_at, app.last_event_started_at);
-    app.last_event_started_at = None;
-    Ok(())
+    Ok(true)
 }
 
 pub struct App {
+    /// Opened when it is needed for the first time, see `open_db`
     pub db: Option<Db>,
-    db_writer: Option<DbWriter>,
     pub config: Config,
     pub menu: Menu,
     pub modal: Option<Modal>,
@@ -163,18 +150,14 @@ pub struct App {
     pub handler: AppHandler,
     pub lexicon: Lexicon,
     pub tracker: Tracker,
-    pub typing_cache: TypingRenderCache,
-    pub typing_revision: u64,
-    pub perf: PerfMetrics,
+    pub typing_view: TypingView,
     should_quit: bool,
-    needs_redraw: bool,
-    force_redraw: bool,
-    last_draw_at: Instant,
-    last_key_input_at: Option<Instant>,
-    last_live_ui_tick: Option<u64>,
-    last_notification_check_at: Instant,
-    last_event_started_at: Option<Instant>,
-    last_notification_count: usize,
+    /// The current test is not the first one with this text
+    is_repeated: bool,
+    pending_result: Option<LeaderboardResult>,
+    pending_resize: Option<(u16, u16)>,
+    /// Number of notifications on screen
+    shown_notifications: usize,
 }
 
 impl App {
@@ -188,23 +171,8 @@ impl App {
             Self::force_show_results_screen(&mut tracker);
         }
 
-        let db = match Db::new(db_file()) {
-            Ok(db) => Some(db),
-            Err(err) => {
-                log_error!("DB: Failed to initialize local database with: {err}");
-                notify_error!("Faled to initialize Local Database");
-                None
-            }
-        };
-        let db_writer = if db.is_some() {
-            Some(DbWriter::new())
-        } else {
-            None
-        };
-
         Self {
-            db,
-            db_writer,
+            db: None,
             config: config.clone(),
             menu: Menu::new(),
             modal: None,
@@ -212,18 +180,12 @@ impl App {
             handler: AppHandler,
             tracker,
             lexicon,
-            typing_cache: TypingRenderCache::default(),
-            typing_revision: 0,
-            perf: PerfMetrics::default(),
+            typing_view: TypingView::default(),
             should_quit: false,
-            needs_redraw: true,
-            force_redraw: true,
-            last_draw_at: Instant::now(),
-            last_key_input_at: None,
-            last_live_ui_tick: None,
-            last_notification_check_at: Instant::now(),
-            last_event_started_at: None,
-            last_notification_count: 0,
+            is_repeated: false,
+            pending_result: None,
+            pending_resize: None,
+            shown_notifications: notifications::count(),
         }
     }
 
@@ -233,142 +195,68 @@ impl App {
         Ok(())
     }
 
-    /// Mark that the app needs to redraw on next iteration
-    fn mark_needs_redraw(&mut self) {
-        self.needs_redraw = true;
-    }
-
-    fn mark_high_priority_redraw(&mut self) {
-        self.force_redraw = true;
-        self.mark_needs_redraw();
-    }
-
-    fn note_key_input(&mut self) {
-        self.last_key_input_at = Some(Instant::now());
-    }
-
-    /// Tracks token-state changes so typing-area cache can invalidate cheaply.
-    pub fn bump_typing_revision(&mut self) {
-        self.typing_revision = self.typing_revision.wrapping_add(1);
-        self.typing_cache.invalidate();
-        self.mark_needs_redraw();
-    }
-
-    fn target_frame_duration(&self) -> Duration {
-        match self.resolve_input_context() {
-            InputContext::Typing => Duration::from_millis(16), // ~60fps
-            InputContext::Menu { .. } | InputContext::Modal | InputContext::Leaderboard => {
-                Duration::from_millis(16)
+    /// Opens the database with the results. Most sessions end before it is needed, so nobody has
+    /// to wait for it on startup.
+    pub fn open_db(&mut self) -> Option<&mut Db> {
+        if self.db.is_none() {
+            match Db::new(db_file()) {
+                Ok(db) => self.db = Some(db),
+                Err(err) => {
+                    log_error!("DB: Failed to initialize local database with: {err}");
+                    notify_error!("Failed to initialize local database");
+                }
             }
-            InputContext::Idle => Duration::from_millis(66), // ~15fps
-            InputContext::Completed => Duration::from_millis(100), // ~10fps
         }
+        self.db.as_mut()
     }
 
-    fn should_draw(&self, now: Instant) -> bool {
-        if !self.needs_redraw {
-            return false;
-        }
-
-        if self.force_redraw {
-            return true;
-        }
-
-        now.saturating_duration_since(self.last_draw_at) >= self.target_frame_duration()
-    }
-
-    fn on_did_draw(&mut self) {
-        self.needs_redraw = false;
-        self.force_redraw = false;
-        self.last_draw_at = Instant::now();
-    }
-
-    fn next_wait_duration(&self, now: Instant) -> Duration {
-        let poll = self.get_poll_duration();
-        if !self.needs_redraw || self.force_redraw {
-            return if self.force_redraw {
-                Duration::ZERO
-            } else {
-                poll
-            };
-        }
-
-        let frame_wait = self
-            .target_frame_duration()
-            .saturating_sub(now.saturating_duration_since(self.last_draw_at));
-        frame_wait.min(poll)
-    }
-
-    fn maybe_mark_live_tick_redraw(&mut self) {
-        if !self.tracker.is_typing() || self.tracker.is_complete() {
-            self.last_live_ui_tick = None;
-            return;
-        }
-
-        let input_idle_for = self
-            .last_key_input_at
-            .map(|last| last.elapsed())
-            .unwrap_or(Duration::MAX);
-
-        // If keys are arriving rapidly, key-driven redraws are already frequent enough.
-        if input_idle_for < Duration::from_millis(150) {
-            return;
-        }
-
-        // 4Hz shortly after typing slows down, 2Hz when idle longer.
-        let tick_ms = if input_idle_for >= Duration::from_millis(800) {
-            500
+    /// How long nothing changes on screen without a key press. None if nothing ever will
+    fn time_to_next_change(&self) -> Option<Duration> {
+        let next_expiry = if self.config.should_hide_notifications() {
+            None
         } else {
-            250
+            notifications::next_expiry()
         };
-        let current_tick = (self.tracker.elapsed_time().as_millis() / tick_ms) as u64;
-        if self.last_live_ui_tick != Some(current_tick) {
-            self.last_live_ui_tick = Some(current_tick);
-            self.mark_needs_redraw();
-        }
+        let until_expiry = next_expiry.map(|at| at.saturating_duration_since(Instant::now()));
+        [self.tracker.time_to_next_second(), until_expiry]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
-    fn shutdown_workers(&mut self) {
-        if let Some(writer) = self.db_writer.as_mut() {
-            writer.shutdown();
-        }
-        self.db_writer = None;
+    fn did_notifications_change(&mut self) -> bool {
+        let count = notifications::count();
+        let did_change = count != self.shown_notifications;
+        self.shown_notifications = count;
+        did_change && !self.config.should_hide_notifications()
     }
 
-    fn maybe_mark_notification_redraw(&mut self) {
-        if self.config.should_hide_notifications() {
+    pub fn type_char(&mut self, chr: char) {
+        let is_extra_letter = self.tracker.is_at_word_end() && !chr.is_whitespace();
+        if is_extra_letter && self.typing_view.would_extra_letter_wrap(&self.tracker, chr) {
             return;
         }
-
-        if self.last_notification_check_at.elapsed() < NOTIFICATION_POLL_INTERVAL {
-            return;
-        }
-        self.last_notification_check_at = Instant::now();
-
-        let current_count = crate::notifications::count();
-        if current_count != self.last_notification_count {
-            self.mark_needs_redraw();
-            self.last_notification_count = current_count;
+        // An error only means that this key does nothing here
+        if self.tracker.type_char(chr).is_ok() {
+            self.extend_text();
         }
     }
 
-    /// Get the appropriate poll duration based on current state
-    fn get_poll_duration(&self) -> Duration {
-        let ctx = self.resolve_input_context();
-        match ctx {
-            InputContext::Typing => Duration::from_millis(8),
-            InputContext::Menu { .. } | InputContext::Modal | InputContext::Leaderboard => {
-                Duration::from_millis(16)
+    /// Makes sure that the time is up before the text is
+    fn extend_text(&mut self) {
+        let words_ahead = self.tracker.words.len() - self.tracker.completed_words();
+        if self.tracker.mode.is_time_mode() && words_ahead < MIN_WORDS_AHEAD {
+            match self.lexicon.more(&self.config) {
+                Ok(words) => self.tracker.extend(&words),
+                Err(err) => log_error!("Failed to add words to the test: {err}"),
             }
-            InputContext::Idle => Duration::from_millis(50),
-            InputContext::Completed => Duration::from_millis(100),
         }
     }
 
     pub fn redo(&mut self) -> Result<(), AppError> {
+        self.is_repeated = true;
         self.tracker
             .reset(self.lexicon.words.clone(), self.config.current_mode());
-        self.bump_typing_revision();
         Ok(())
     }
 
@@ -379,59 +267,53 @@ impl App {
         // if self.config.cli.words.is_some() {
         //     self.config.cli.clear_custom_words_flag();
         // }
+        self.is_repeated = false;
         self.lexicon.regenerate(&self.config)?;
         self.tracker
             .reset(self.lexicon.words.clone(), self.config.current_mode());
-        self.bump_typing_revision();
         Ok(())
     }
 
-    pub fn try_save_results(&mut self) {
+    /// Decides whether the result of the completed test gets saved
+    fn collect_result(&mut self) {
         if !self.config.can_save_results() {
             // QUESTION: should we notify here that we are not storing the results due to the option of `no_save`?
             log_info!("DB: Not saving test result to local database due to `--no-save` flag");
             return;
         }
-
-        if !self.should_save_results() {
-            notify_info!("Test invalid - too short")
-        }
-
-        let mut result = Db::build_result(&self.config, &self.tracker);
-
-        if let Some(writer) = self.db_writer.as_ref() {
-            match writer.enqueue(result) {
-                Ok(()) => return,
-                Err(EnqueueError::Full(r)) => {
-                    log_debug!("DB writer queue is full, falling back to sync write");
-                    result = r;
-                }
-                Err(EnqueueError::Disconnected(r)) => {
-                    log_error!("DB writer disconnected, falling back to sync write");
-                    self.db_writer = None;
-                    result = r;
-                }
-            }
-        }
-
-        let Some(db) = &mut self.db else {
-            log_debug!("DB: No database availabe, skipping saving results");
-            notify_error!("Could not save results");
+        if self.is_too_short() {
+            notify_info!("Test invalid - too short");
             return;
-        };
-
-        if let Err(err) = db.write_result(result) {
-            log_error!("DB: Failed trying to save results with error: {err}");
-            notify_error!("Could not save results")
-        };
+        }
+        if self.tracker.is_afk() {
+            notify_info!("Test invalid - AFK detected");
+            return;
+        }
+        if self.is_repeated {
+            notify_info!("Not saved - repeated test");
+            return;
+        }
+        self.pending_result = Some(Db::build_result(&self.config, &self.tracker));
     }
 
-    fn should_save_results(&self) -> bool {
+    pub fn save_pending_result(&mut self) {
+        let Some(result) = self.pending_result.take() else {
+            return;
+        };
+        if let Some(db) = self.open_db()
+            && let Err(err) = db.write_result(result)
+        {
+            log_error!("DB: Failed trying to save results with error: {err}");
+            notify_error!("Could not save results")
+        }
+    }
+
+    fn is_too_short(&self) -> bool {
         const MIN_TIME_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 15 };
         const MIN_WORDS_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 10 };
         match self.config.current_mode() {
-            Mode::Time(duration) => duration >= MIN_TIME_FOR_SAVING,
-            Mode::Words(count) => count >= MIN_WORDS_FOR_SAVING,
+            Mode::Time(duration) => duration < MIN_TIME_FOR_SAVING,
+            Mode::Words(count) => count < MIN_WORDS_FOR_SAVING,
         }
     }
 

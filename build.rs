@@ -1,49 +1,101 @@
-use std::{fs, path::Path};
+//! Bakes the assets into the binary in the form in which they are used.
+//!
+//! Parsing happens here, once, instead of on every start of the app. It also means that a broken
+//! theme or word list fails the build and not the user.
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+use std::{
+    error::Error,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+};
+
+#[path = "src/common/colorscheme.rs"]
+mod colorscheme;
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/common/colorscheme.rs");
     println!("cargo:rerun-if-changed=assets/themes");
     println!("cargo:rerun-if-changed=assets/languages");
+    println!("cargo:rerun-if-changed=assets/ascii");
 
-    let out_dir = std::env::var("OUT_DIR").unwrap();
+    let mut code = String::new();
+    bake_themes(&mut code)?;
+    bake_languages(&mut code)?;
+    bake_ascii(&mut code)?;
 
-    // Themes
-    let themes_dir = Path::new(&out_dir).join("themes");
-    fs::create_dir_all(&themes_dir)?;
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
+    fs::write(out_dir.join("assets.rs"), code)?;
+    Ok(())
+}
 
-    let assets_themes = Path::new("assets").join("themes");
-    if assets_themes.exists() {
-        for entry in fs::read_dir(assets_themes)? {
-            let entry = entry?;
-            if entry.path().is_file() {
-                let file_name = entry.file_name();
-                let file_name_str = file_name.to_string_lossy();
-                // Skip .gitkeep and any other non-theme files
-                if file_name_str != ".gitkeep" {
-                    fs::copy(entry.path(), themes_dir.join(file_name))?;
-                }
-            }
+/// Returns the name and content of all files in the directory, sorted by name ignoring case.
+fn read_assets(kind: &str, extension: &str) -> Result<Vec<(String, String)>> {
+    let mut assets = Vec::new();
+    for entry in fs::read_dir(Path::new("assets").join(kind))? {
+        let path = entry?.path();
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !path.is_file() || file_name.starts_with('.') {
+            continue;
         }
-        println!("Themes copied successfully");
-    }
-
-    // Languages
-    let languages_dir = Path::new(&out_dir).join("languages");
-    fs::create_dir_all(&languages_dir)?;
-
-    let assets_languages = Path::new("assets").join("languages");
-    if assets_languages.exists() {
-        for entry in fs::read_dir(assets_languages)? {
-            let entry = entry?;
-            if entry.path().is_file() {
-                fs::copy(entry.path(), languages_dir.join(entry.file_name()))?;
-            }
+        if let Some(name) = file_name.strip_suffix(extension) {
+            assets.push((name.to_string(), fs::read_to_string(&path)?));
         }
-        println!("Languages copied successfully");
     }
+    assets.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.clone()));
+    Ok(assets)
+}
 
-    println!("cargo:rustc-env=THEMES_DIR={}", themes_dir.display());
-    println!("cargo:rustc-env=LANGUAGES_DIR={}", languages_dir.display());
+/// All names in one string and all colors in one array: a table of slices would need to be
+/// relocated on startup, which costs time and memory that is not shared.
+fn bake_themes(code: &mut String) -> Result<()> {
+    let mut names = Vec::new();
+    let mut colors = Vec::new();
+    for (name, scheme) in read_assets("themes", "")? {
+        colors.push(colorscheme::parse(&scheme).map_err(|err| format!("theme {name}: {err}"))?);
+        names.push(name);
+    }
+    let count = colorscheme::COLOR_COUNT;
+    writeln!(code, "static THEME_NAMES: &str = {:?};", names.join("\n"))?;
+    writeln!(
+        code,
+        "static THEME_COLORS: [[[u8; 3]; {count}]; {}] = {colors:?};",
+        colors.len()
+    )?;
+    Ok(())
+}
 
+/// Every language becomes a list of words, one per line.
+fn bake_languages(code: &mut String) -> Result<()> {
+    writeln!(code, "static LANGUAGES: &[(&str, &str)] = &[")?;
+    for (name, json) in read_assets("languages", ".json")? {
+        let language: serde_json::Value =
+            serde_json::from_str(&json).map_err(|err| format!("language {name}: {err}"))?;
+        let words: Vec<&str> = language["words"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|word| word.as_str())
+            .map(str::trim)
+            .filter(|word| !word.is_empty())
+            .collect();
+        if words.is_empty() || words.iter().any(|word| word.contains('\n')) {
+            return Err(format!("language {name}: not a list of words").into());
+        }
+        writeln!(code, "    ({name:?}, {:?}),", words.join("\n"))?;
+    }
+    writeln!(code, "];")?;
+    Ok(())
+}
+
+fn bake_ascii(code: &mut String) -> Result<()> {
+    writeln!(code, "static ASCII_ARTS: &[(&str, &str)] = &[")?;
+    for (name, art) in read_assets("ascii", ".txt")? {
+        writeln!(code, "    ({name:?}, {art:?}),")?;
+    }
+    writeln!(code, "];")?;
     Ok(())
 }

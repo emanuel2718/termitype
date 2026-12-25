@@ -1,2 +1,3 @@
+pub mod colorscheme;
 pub mod filesystem;
 pub mod strings;

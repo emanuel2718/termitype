@@ -1,6 +1,6 @@
+use crate::tui::screen::Frame;
 use crate::{app::App, theme::Theme, tracker::Summary};
 use ratatui::{
-    Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     symbols,
@@ -185,7 +185,7 @@ fn render_details_section(
     };
 
     let elapsed_secs = summary.elapsed_time.as_secs_f64();
-    let total_keystrokes = summary.correct_chars + summary.total_errors;
+    let total_keystrokes = summary.keystrokes();
 
     let wpm_range = {
         let min_wpm = if summary.snapshots.is_empty() {
@@ -228,7 +228,7 @@ fn render_details_section(
         ]),
         Line::from(vec![
             Span::styled("Backspaces: ", label_style),
-            Span::styled("0", value_style),
+            Span::styled(format!("{}", summary.backspaces), value_style),
         ]),
         Line::from(vec![
             Span::styled("WPM Range: ", label_style),

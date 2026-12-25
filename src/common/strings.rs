@@ -1,31 +1,9 @@
 use std::time;
 
-const SECS_PER_MIN: u64 = 60;
-const SECS_PER_HOUR: u64 = 3_600;
-const SECS_PER_DAY: u64 = 86_400;
-const DAYS_PER_YEAR: u64 = 365;
-const DAYS_PER_MONTH: u64 = 30;
-
-/// Formats the give time in y-m-dThh-mm-ss.mmm
+/// Formats the given time like `2001-01-31T23:59:59.999Z`
 pub fn format_timestamp(time: time::SystemTime) -> String {
-    let duration = time.duration_since(time::UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs();
-    let ms = duration.as_millis();
-
-    let days_since_epoch = secs / SECS_PER_DAY;
-    let secs_in_day = secs % SECS_PER_DAY;
-
-    let years_since_epoch = days_since_epoch / DAYS_PER_YEAR;
-    let remaining_days = days_since_epoch % DAYS_PER_YEAR;
-
-    let month = (remaining_days / DAYS_PER_MONTH) + 1;
-    let day = (remaining_days % DAYS_PER_MONTH) + 1;
-    let year = 1970 + years_since_epoch;
-
-    let hour = secs_in_day / SECS_PER_HOUR;
-    let min = (secs_in_day % SECS_PER_HOUR) / SECS_PER_MIN;
-    let sec = secs_in_day % SECS_PER_MIN;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{ms:03}")
+    let date = chrono::DateTime::<chrono::Utc>::from(time);
+    date.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// Truncate a string to a maximum display width
@@ -70,7 +48,14 @@ pub fn fuzzy_match(text: &str, pattern: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::fuzzy_match;
+    use super::{format_timestamp, fuzzy_match};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn timestamps_are_real_dates() {
+        let leap_day = UNIX_EPOCH + Duration::from_millis(1_709_251_199_007);
+        assert_eq!(format_timestamp(leap_day), "2024-02-29T23:59:59.007Z");
+    }
 
     #[test]
     fn empty_pattern_always_matches() {

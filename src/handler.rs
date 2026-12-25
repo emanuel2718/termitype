@@ -17,17 +17,8 @@ pub struct AppHandler;
 
 impl AppHandler {
     pub fn handle_input(self, app: &mut App, chr: char) -> Result<(), AppError> {
-        if app.tracker.is_complete() {
-            return Ok(());
-        }
-        match app.tracker.type_char(chr) {
-            Ok(()) => {
-                app.bump_typing_revision();
-                Ok(())
-            }
-            Err(AppError::IllegalSpaceCharacter) => Ok(()),
-            Err(e) => Err(e),
-        }
+        app.type_char(chr);
+        Ok(())
     }
 
     pub fn handle_change_theme(self, _app: &mut App, theme_name: String) -> Result<(), AppError> {
@@ -250,17 +241,15 @@ impl AppHandler {
         Ok(())
     }
 
+    /// There may be nothing to delete, or it may not be allowed. Either way there is nothing to do
     pub fn handle_backspace(self, app: &mut App) -> Result<(), AppError> {
-        match app.tracker.backspace() {
-            Ok(()) => {
-                app.bump_typing_revision();
-                Ok(())
-            }
-            Err(AppError::TypingTestNotInProgress) => Ok(()),
-            Err(AppError::IllegalBackspace) => Ok(()),
-            Err(AppError::IllegalSpaceCharacter) => Ok(()),
-            Err(e) => Err(e),
-        }
+        let _ = app.tracker.backspace();
+        Ok(())
+    }
+
+    pub fn handle_backspace_word(self, app: &mut App) -> Result<(), AppError> {
+        let _ = app.tracker.backspace_word();
+        Ok(())
     }
 
     pub fn handle_set_line_count(self, app: &mut App, line_count: u8) -> Result<(), AppError> {
@@ -338,18 +327,14 @@ impl AppHandler {
     }
 
     pub fn handle_leaderboard_open(self, app: &mut App) -> Result<(), AppError> {
-        let Some(ref db) = app.db else {
+        let Some(db) = app.open_db() else {
             log_warn!("Tried opening the leaderboard without a db instance");
             return Ok(());
         };
 
-        if app.leaderboard.is_none() {
-            app.leaderboard = Some(Leaderboard::new());
-        }
-
-        if let Some(ref mut leaderboard) = app.leaderboard {
-            leaderboard.open(db);
-        }
+        let mut leaderboard = Leaderboard::new();
+        leaderboard.open(db);
+        app.leaderboard = Some(leaderboard);
 
         Ok(())
     }
@@ -363,29 +348,20 @@ impl AppHandler {
     }
 
     pub fn handle_leaderboard_toggle(self, app: &mut App) -> Result<(), AppError> {
-        let Some(ref db) = app.db else {
-            log_warn!("Tried toggling the leaderboard without a db instance");
-            return Ok(());
-        };
-
         // don't be opening wild leaderboard overlays if we have other overlays alreay opened.
         if app.modal.is_some() || app.menu.is_open() {
             return Ok(());
         }
 
-        // TODO: i don't like this pattern, feels wrong but works for now. Refactor me later.
-        if app.leaderboard.is_some() {
-            app.leaderboard = None;
+        if app.leaderboard.take().is_some() {
             app.tracker.unpause();
-        } else if app.leaderboard.is_none() {
-            app.leaderboard = Some(Leaderboard::new());
+            return Ok(());
+        }
+
+        app.handler.handle_leaderboard_open(app)?;
+        if app.leaderboard.is_some() {
             app.tracker.pause();
         }
-
-        if let Some(ref mut leaderboard) = app.leaderboard {
-            leaderboard.toggle(db);
-        }
-
         Ok(())
     }
 

@@ -1,6 +1,7 @@
+use crate::builders::lexicon_builder::LexiconBuilder;
 use crate::constants::{
-    DEFAULT_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_TIME,
-    MIN_CUSTOM_WORD_COUNT,
+    MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
+    MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
 };
 use clap::Parser;
 
@@ -27,15 +28,15 @@ pub struct Cli {
     pub words_count: Option<usize>,
 
     /// Include numbers in the test word pool
-    #[arg(short = 'n', long = "numbers")]
+    #[arg(short = 'n', long = "numbers", visible_alias = "use-numbers")]
     pub use_numbers: bool,
 
     /// Include symbols in the test word pool
-    #[arg(short = 's', long = "symbols")]
+    #[arg(short = 's', long = "symbols", visible_alias = "use-symbols")]
     pub use_symbols: bool,
 
-    /// Include symbols in the test word pool
-    #[arg(short = 'p', long = "punctuation")]
+    /// Include punctuation in the test word pool
+    #[arg(short = 'p', long = "punctuation", visible_alias = "use-punctuation")]
     pub use_punctuation: bool,
 
     /// Language dictionary the test will use
@@ -63,12 +64,8 @@ pub struct Cli {
     pub results: Option<String>,
 
     /// Number of visible text lines
-    #[arg(
-        long = "lines",
-        default_value_t = DEFAULT_LINE_COUNT,
-        value_name = "COUNT",
-    )]
-    pub visible_lines: u8,
+    #[arg(long = "lines", value_name = "COUNT")]
+    pub visible_lines: Option<u8>,
 
     /// Enables debug mode
     #[cfg(debug_assertions)]
@@ -116,6 +113,30 @@ impl Cli {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
             ));
+        }
+
+        if let Some(lines) = self.visible_lines
+            && !(MIN_CUSTOM_LINE_COUNT..=MAX_CUSTOM_LINE_COUNT).contains(&usize::from(lines))
+        {
+            return Err(format!(
+                "Line count must be between {MIN_CUSTOM_LINE_COUNT} and {MAX_CUSTOM_LINE_COUNT}"
+            ));
+        }
+
+        if let Some(lang) = &self.language
+            && !LexiconBuilder::has_language(lang)
+        {
+            return Err(format!(
+                "Language '{lang}' not found. Available languages: {}",
+                LexiconBuilder::available_languages().join(", ")
+            ));
+        }
+
+        if let Some(words) = &self.words
+            && !words.is_empty()
+            && words.trim().is_empty()
+        {
+            return Err("There is no word in the custom words".to_string());
         }
 
         if let Some(c) = &self.words
@@ -248,6 +269,50 @@ mod tests {
             cli.validate().unwrap_err(),
             "Word count must be between 1 and 5000"
         );
+    }
+
+    #[test]
+    fn test_validate_line_count() {
+        for (lines, is_valid) in [(0, false), (1, true), (10, true), (11, false)] {
+            let cli = Cli {
+                visible_lines: Some(lines),
+                ..Default::default()
+            };
+            assert_eq!(cli.validate().is_ok(), is_valid, "{lines} lines");
+        }
+    }
+
+    #[test]
+    fn test_validate_language() {
+        for (lang, is_valid) in [("spanish", true), ("klingon", false)] {
+            let cli = Cli {
+                language: Some(lang.to_string()),
+                ..Default::default()
+            };
+            assert_eq!(cli.validate().is_ok(), is_valid, "{lang}");
+        }
+    }
+
+    #[test]
+    fn test_validate_blank_words() {
+        let cli = Cli {
+            words: Some("  ".to_string()),
+            ..Default::default()
+        };
+        assert!(cli.validate().is_err());
+    }
+
+    /// The README used to list these, so they have to work
+    #[test]
+    fn test_documented_aliases() {
+        let args = [
+            "termitype",
+            "--use-numbers",
+            "--use-symbols",
+            "--use-punctuation",
+        ];
+        let cli = Cli::parse_from(args);
+        assert!(cli.use_numbers && cli.use_symbols && cli.use_punctuation);
     }
 
     #[test]

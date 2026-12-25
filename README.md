@@ -66,6 +66,14 @@ yay -S termitype
 cargo install termitype
 ```
 
+### Nix
+
+```sh
+nix run github:emanuel2718/termitype
+```
+
+The flake also has an overlay, `overlays.default`, that adds `pkgs.termitype`.
+
 ### From Source
 
 ```sh
@@ -95,6 +103,7 @@ termitype --help
 | `<C-l>`        | `Global`  | Toggle Leaderboard Screen           |
 | `<C-t>`        | `Global`  | Randomize Theme                     |
 | `<Esc>`        | `Global`  | Toggle Menu                         |
+| `<C-BS>/<C-w>` | `Typing`  | Delete the word (also `<M-BS>`)     |
 | `<S-N>`        | `Results` | Restart                             |
 | `<S-R>`        | `Results` | Redo last test                      |
 | `q`            | `Results` | Quit Application                    |
@@ -118,17 +127,19 @@ termitype --help
 | `-t`, `--time <SECONDS>`     | Test duration in seconds. Enforces Time mode                                                    |
 | `-w`, `--words <"WORD1 ..">` | Custom words for the test. Enforces Word mode                                                   |
 | `-c`, `--count <COUNT>`      | Number (count) of words to type                                                                 |
-| `-n`, `--use-numbers`        | Include numbers in the test word pool                                                           |
-| `-s`, `--use-symbols`        | Include symbols in the test word pool                                                           |
-| `-p`, `--use-punctuation`    | Include punctuation in the test word pool                                                       |
+| `-n`, `--numbers`            | Include numbers in the test word pool                                                           |
+| `-s`, `--symbols`            | Include symbols in the test word pool                                                           |
+| `-p`, `--punctuation`        | Include punctuation in the test word pool                                                       |
 | `-l`, `--language <LANG>`    | Language dictionary the test will use                                                           |
 | `--theme <THEME>`            | The theme of the application                                                                    |
 | `--ascii <ASCII>`            | The ASCII art used in the `Neofetch` results                                                    |
 | `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
+| `--picker <STYLE>`           | Picker style variant: quake, telescope, ivy, minimal                                            |
 | `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
-| `--lines <COUNT>`            | Number of visible text lines [default: 3]                                                       |
+| `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
+| `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
 | `--no-save`                  | Do not save tests results                                                                       |
 | `--reset`                    | Resets everything back to default state                                                         |
 
@@ -153,6 +164,9 @@ termitype --hide-notifications         # Do not show notifications
 - Rust 1.88+
 - Cargo
 
+Or [Nix](https://nixos.org), which brings everything else: `nix develop` opens a shell with the
+right compiler and tools, or `direnv allow` to get there automatically.
+
 ### Quick Start
 
 1. **Clone the repository**:
@@ -171,6 +185,25 @@ cargo run
 # Release build
 cargo run --release
 ```
+
+### Checks
+
+```sh
+cargo test                 # unit tests and rendering tests
+cargo bench --bench lib    # time spent in termitype for each key press
+cargo bench --bench tty    # the same from the outside, in a real pseudo-terminal
+nix flake check            # formatting, clippy, tests and the package
+```
+
+To see what a change does to the typing experience, compare two builds:
+
+```sh
+cargo bench --bench tty -- old=/path/to/old/termitype new=target/release/termitype
+```
+
+How it works and what it is worth is in [docs/performance.md](docs/performance.md). The rules of the
+typing test, and where they differ from Monkeytype, are in
+[docs/monkeytype-rules.md](docs/monkeytype-rules.md).
 
 ## Themes
 

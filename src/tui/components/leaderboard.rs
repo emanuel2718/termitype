@@ -1,11 +1,10 @@
+use crate::tui::screen::Frame;
 use crate::{
     app::App,
     db::{LeaderboardColumn, SortOrder},
-    log_info,
     theme::Theme,
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
@@ -121,7 +120,6 @@ impl LeaderboardOverlay {
         // TODO: improve how we do this, this is a tad bit hardcoded
         // NOTE: this is the order of importance when hiding due to size limitations:
         // Order: WPM > Date > Accuracy > Raw > Consistency > Errors > Mode > Language
-        log_info!("The width: {width}");
         let show_rules = ShowRules {
             language: width >= 115,
             mode: width >= 98,
@@ -192,7 +190,6 @@ impl LeaderboardOverlay {
                 Constraint::Length(18), // Date
             ]
         } else if show_rules.mode {
-            log_info!("WE ARE SHOWING THE MODE");
             vec![
                 Constraint::Length(8),  // WPM
                 Constraint::Length(12), // Accuracy
@@ -203,7 +200,6 @@ impl LeaderboardOverlay {
                 Constraint::Length(18), // Date
             ]
         } else if show_rules.errors {
-            log_info!(">>>>>> WE ARE SHOWING THE ERRORS");
             vec![
                 Constraint::Length(10), // WPM
                 Constraint::Length(16), // Accuracy
@@ -213,7 +209,6 @@ impl LeaderboardOverlay {
                 Constraint::Length(18), // Date
             ]
         } else if show_rules.consistency {
-            log_info!("!!!!!!!! WE ARE SHOWING THE CONSISTENCY");
             vec![
                 Constraint::Length(10), // WPM
                 Constraint::Length(16), // Accuracy
@@ -222,7 +217,6 @@ impl LeaderboardOverlay {
                 Constraint::Length(18), // Date
             ]
         } else if show_rules.raw {
-            log_info!("***** WE ARE SHOWING THE RAW");
             vec![
                 Constraint::Length(12), // WPM
                 Constraint::Length(18), // Accuracy

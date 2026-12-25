@@ -1,23 +1,24 @@
-use crate::{config::Config, constants::DEFAULT_THEME, error::AppError};
+use crate::{
+    common::colorscheme::{self, COLOR_COUNT},
+    config::Config,
+    constants::DEFAULT_THEME,
+    error::AppError,
+};
 use anyhow::Result;
 use rand::{Rng, rng};
 use ratatui::style::Color;
 use std::{
     collections::HashMap,
-    str::FromStr,
     sync::{
-        Arc, RwLock,
+        Arc, LazyLock, RwLock,
         atomic::{AtomicU64, Ordering},
     },
 };
 
-const NUM_COLORS: usize = 14;
-
 pub type ThemeHandle = Arc<Theme>;
 
 static THEME_REVISION: AtomicU64 = AtomicU64::new(1);
-static FALLBACK_THEME: once_cell::sync::Lazy<ThemeHandle> =
-    once_cell::sync::Lazy::new(|| Arc::new(Theme::fallback()));
+static FALLBACK_THEME: LazyLock<ThemeHandle> = LazyLock::new(|| Arc::new(Theme::fallback()));
 
 fn next_theme_revision() -> u64 {
     THEME_REVISION.fetch_add(1, Ordering::Relaxed)
@@ -63,25 +64,6 @@ impl ThemeColor {
             ThemeColor::SelectionBg,
             ThemeColor::SelectionFg,
         ]
-    }
-
-    fn map_to_palette_key(self) -> &'static str {
-        match self {
-            ThemeColor::Background => "background",
-            ThemeColor::Foreground => "foreground",
-            ThemeColor::Muted => "palette7", // NOTE: originally was palette8
-            ThemeColor::Accent => "palette10",
-            ThemeColor::Info => "palette4",
-            ThemeColor::Primary => "palette5",
-            ThemeColor::Highlight => "palette6",
-            ThemeColor::Success => "palette2",
-            ThemeColor::Error => "palette1",
-            ThemeColor::Warning => "palette3",
-            ThemeColor::Cursor => "cursor-color",
-            ThemeColor::CursorText => "cursor-text",
-            ThemeColor::SelectionBg => "selection-background",
-            ThemeColor::SelectionFg => "selection-foreground",
-        }
     }
 }
 
@@ -136,7 +118,7 @@ impl std::str::FromStr for ColorSupport {
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub id: Arc<str>,
-    colors: [Color; NUM_COLORS],
+    colors: [Color; COLOR_COUNT],
     revision: u64,
 }
 
@@ -160,69 +142,16 @@ impl Theme {
     }
 
     pub fn from_colorscheme(name: impl Into<Arc<str>>, colorscheme: &str) -> Result<Self> {
-        let color_map = Self::parse_colors(colorscheme)?;
-        let colors = Self::build_colors(&color_map)?;
-        Ok(Theme {
+        let colors = colorscheme::parse(colorscheme).map_err(anyhow::Error::msg)?;
+        Ok(Self::from_rgb(name, &colors))
+    }
+
+    fn from_rgb(name: impl Into<Arc<str>>, colors: &[[u8; 3]; COLOR_COUNT]) -> Self {
+        Self {
             id: name.into(),
-            colors,
+            colors: colors.map(|[r, g, b]| Color::Rgb(r, g, b)),
             revision: next_theme_revision(),
-        })
-    }
-
-    fn parse_colors(scheme: &str) -> Result<HashMap<String, String>> {
-        let mut color_map = HashMap::new();
-        for line in scheme.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            /*
-            Possible cases by shape:
-                background = #000000
-                palette = 0=#000000
-            */
-
-            if line.starts_with("palette =") {
-                // case: palette = 0=#000000
-                let parts: Vec<&str> = line.split('=').collect();
-                if parts.len() == 3 {
-                    let idx = parts[1].trim();
-                    let color = parts[2].trim();
-                    let color_value = if color.starts_with('#') {
-                        color.to_string()
-                    } else {
-                        format!("#{color}") // TODO: further validate is a valid hex
-                    };
-
-                    color_map.insert(format!("palette{idx}"), color_value);
-                }
-            } else if let Some((key, val)) = line.split_once('=') {
-                // case: background = #000000
-                let key = key.trim();
-                let value = val.trim();
-                let color_value = if value.starts_with('#') {
-                    value.to_string()
-                } else {
-                    format!("#{value}") // TODO: further validate is a valid hex
-                };
-                color_map.insert(key.to_string(), color_value);
-            }
         }
-        Ok(color_map)
-    }
-
-    fn build_colors(color_map: &HashMap<String, String>) -> Result<[Color; NUM_COLORS]> {
-        let mut colors = [Color::Black; NUM_COLORS];
-        for &theme_color in ThemeColor::all() {
-            let key = theme_color.map_to_palette_key();
-            let color_hex = color_map
-                .get(key)
-                .ok_or_else(|| anyhow::anyhow!("Missing required color: {}", key))?;
-            let color = Color::from_str(color_hex.as_str())
-                .map_err(|e| anyhow::anyhow!("Invalid color for {}: {}", key, e))?;
-            colors[theme_color as usize] = color;
-        }
-        Ok(colors)
     }
 
     pub fn fallback() -> Self {
@@ -325,8 +254,8 @@ impl ThemeManager {
 
     pub fn load_theme(&self, name: &str) -> Result<()> {
         if !self.themes.read().unwrap().contains_key(name) {
-            if let Some(scheme) = crate::assets::get_theme(name) {
-                let theme = Arc::new(Theme::from_colorscheme(name, &scheme)?);
+            if let Some(colors) = crate::assets::get_theme(name) {
+                let theme = Arc::new(Theme::from_rgb(name, colors));
                 self.themes.write().unwrap().insert(name.to_string(), theme);
             } else {
                 return Err(anyhow::anyhow!("Theme '{name}' not found"));
@@ -349,8 +278,8 @@ impl ThemeManager {
         } // drop
 
         // try to load then
-        if let Some(scheme) = crate::assets::get_theme(name) {
-            let theme = Arc::new(Theme::from_colorscheme(name, &scheme)?);
+        if let Some(colors) = crate::assets::get_theme(name) {
+            let theme = Arc::new(Theme::from_rgb(name, colors));
             let mut themes = self.themes.write().unwrap();
             if let Some(existing) = themes.get(name) {
                 return Ok(existing.clone());
@@ -438,7 +367,7 @@ impl ThemeManager {
 
     pub fn randomize_theme(&self) -> Result<()> {
         let mut rng = rng();
-        let mut colors = [Color::Black; NUM_COLORS];
+        let mut colors = [Color::Black; COLOR_COUNT];
         for color in &mut colors {
             let r = rng.random::<u8>();
             let g = rng.random::<u8>();
@@ -455,8 +384,7 @@ impl ThemeManager {
     }
 }
 
-static THEME_MANAGER: once_cell::sync::Lazy<ThemeManager> =
-    once_cell::sync::Lazy::new(ThemeManager::new);
+static THEME_MANAGER: LazyLock<ThemeManager> = LazyLock::new(ThemeManager::new);
 
 pub fn theme_manager() -> &'static ThemeManager {
     &THEME_MANAGER
@@ -507,6 +435,7 @@ pub fn randomize_theme() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::str::FromStr;
 
     const COLORSCHEME: &str = r#"
 background = #000000
@@ -534,7 +463,7 @@ selection-foreground = #ffffff
     #[test]
     fn test_all_theme_colors() {
         let all_colors = ThemeColor::all();
-        assert_eq!(all_colors.len(), NUM_COLORS);
+        assert_eq!(all_colors.len(), COLOR_COUNT);
         assert_eq!(all_colors[0], ThemeColor::Background);
     }
 

@@ -1,13 +1,12 @@
 use crate::{config::Config, db::reset_database, persistence::reset_persistence};
 use clap::Parser;
 use crossterm::{
-    cursor::SetCursorStyle,
-    event::{DisableMouseCapture, EnableMouseCapture},
+    cursor::{SetCursorStyle, Show},
     execute,
+    style::ResetColor,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use ratatui::{Terminal, prelude::CrosstermBackend};
-use std::io;
+use std::io::{self, Write};
 
 pub mod actions;
 pub mod app;
@@ -19,7 +18,6 @@ pub mod common;
 pub mod config;
 pub mod constants;
 pub mod db;
-pub mod db_writer;
 pub mod error;
 pub mod handler;
 pub mod input;
@@ -28,7 +26,6 @@ pub mod logger;
 pub mod menu;
 pub mod modal;
 pub mod notifications;
-pub mod perf;
 pub mod persistence;
 pub mod theme;
 pub mod tracker;
@@ -42,9 +39,10 @@ pub mod prelude {
 }
 
 pub fn start() -> anyhow::Result<()> {
-    logger::init()?;
+    // `--help` and `--version` end here and leave no files behind
     let args = cli::Cli::parse();
     args.validate().map_err(|e| anyhow::anyhow!(e))?;
+    logger::init()?;
 
     if args.reset {
         reset_persistence()?;
@@ -55,33 +53,48 @@ pub fn start() -> anyhow::Result<()> {
 
     let config = Config::new(args)?;
 
-    let crossterm_cursor = config.current_cursor_variant().to_crossterm();
+    let _guard = TerminalGuard::new(&config)?;
+    app::run(&mut io::stdout().lock(), &config)
+}
 
-    terminal::enable_raw_mode()?;
+/// Prepares the terminal for the app and restores it at the end, no matter how that comes about
+struct TerminalGuard;
 
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        crossterm_cursor
-    )?;
+impl TerminalGuard {
+    fn new(config: &Config) -> io::Result<Self> {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // a panic aborts the process, so nothing gets dropped
+            Self::restore();
+            default_hook(info);
+        }));
 
-    let backend = CrosstermBackend::new(stdout);
+        terminal::enable_raw_mode()?;
+        let guard = Self;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            config.current_cursor_variant().to_crossterm()
+        )?;
+        Ok(guard)
+    }
 
-    let mut terminal = Terminal::new(backend)?;
+    /// This is best effort. If the terminal is gone there is nobody left to tell.
+    fn restore() {
+        let _ = execute!(
+            io::stdout(),
+            ResetColor,
+            LeaveAlternateScreen,
+            SetCursorStyle::DefaultUserShape,
+            Show
+        );
+        let _ = io::stdout().flush();
+        let _ = terminal::disable_raw_mode();
+    }
+}
 
-    let out = app::run(&mut terminal, &config);
-
-    terminal::disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture,
-        SetCursorStyle::DefaultUserShape
-    )?;
-
-    terminal.show_cursor()?;
-
-    out
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        Self::restore();
+    }
 }

@@ -1,117 +1,71 @@
-use crate::constants::DEFAULT_THEME;
-use include_dir::{Dir, include_dir};
+//! The bundled themes, word lists and ASCII arts. See `build.rs` for how they get here.
 
-pub static ASSETS: Dir = include_dir!("assets");
+use crate::common::colorscheme::COLOR_COUNT;
 
-pub fn get_theme(name: &str) -> Option<String> {
-    let result = ASSETS.get_file(format!("themes/{name}"));
-    result.map(|f| f.contents_utf8().unwrap_or_default().to_string())
-}
+include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
-pub fn get_language(name: &str) -> Option<String> {
-    ASSETS
-        .get_file(format!("languages/{name}.json"))
-        .map(|f| f.contents_utf8().unwrap_or_default().to_string())
-}
-
-pub fn get_ascii(name: &str) -> Option<String> {
-    #[cfg(debug_assertions)]
-    {
-        load_ascii_from_disk(name)
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        ASSETS
-            .get_file(format!("ascii/{name}.txt"))
-            .map(|f| f.contents_utf8().unwrap_or_default().to_string())
-    }
-}
-
-#[cfg(debug_assertions)]
-fn load_ascii_from_disk(name: &str) -> Option<String> {
-    std::fs::read_to_string(format!("assets/ascii/{name}.txt")).ok()
+pub fn get_theme(name: &str) -> Option<&'static [[u8; 3]; COLOR_COUNT]> {
+    let idx = THEME_NAMES.split('\n').position(|theme| theme == name)?;
+    THEME_COLORS.get(idx)
 }
 
 pub fn list_themes() -> Vec<String> {
-    if let Some(themes_dir) = ASSETS.get_dir("themes") {
-        let mut theme_files: Vec<String> = themes_dir
-            .files()
-            .filter(|f| f.path().file_name().is_some())
-            .filter_map(|f| {
-                let name = f.path().file_name()?.to_str()?.to_string();
-                if name != ".gitkeep" { Some(name) } else { None }
-            })
-            .collect();
+    THEME_NAMES.split('\n').map(String::from).collect()
+}
 
-        theme_files.sort_by_key(|a| a.to_lowercase());
-        theme_files
-    } else {
-        vec![DEFAULT_THEME.to_string()]
-    }
+/// Returns the words of a language, one per line. A few of them are phrases with spaces.
+pub fn get_language(name: &str) -> Option<&'static str> {
+    find(LANGUAGES, name)
 }
 
 pub fn list_languages() -> Vec<String> {
-    ASSETS
-        .get_dir("languages")
-        .map(|dir| {
-            dir.files()
-                .filter(|f| f.path().extension().is_some_and(|ext| ext == "json"))
-                .filter_map(|f| {
-                    f.path()
-                        .file_stem()
-                        .and_then(|n| n.to_str())
-                        .map(String::from)
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+    names(LANGUAGES)
+}
+
+pub fn get_ascii(name: &str) -> Option<&'static str> {
+    find(ASCII_ARTS, name)
 }
 
 pub fn list_ascii() -> Vec<String> {
-    #[cfg(debug_assertions)]
-    {
-        let mut ascii_list: Vec<String> = list_ascii_from_disk();
-        ascii_list.sort_by_key(|a| a.to_lowercase());
-        ascii_list
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let mut ascii_list: Vec<String> = ASSETS
-            .get_dir("ascii")
-            .map(|dir| {
-                dir.files()
-                    .filter(|f| f.path().extension().is_some_and(|ext| ext == "txt"))
-                    .filter_map(|f| {
-                        f.path()
-                            .file_stem()
-                            .and_then(|n| n.to_str())
-                            .map(String::from)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        ascii_list.sort_by_key(|a| a.to_lowercase());
-        ascii_list
-    }
+    names(ASCII_ARTS)
 }
 
-#[cfg(debug_assertions)]
-fn list_ascii_from_disk() -> Vec<String> {
-    std::fs::read_dir("assets/ascii")
-        .ok()
-        .map(|entries| {
-            entries
-                .filter_map(|entry| entry.ok())
-                .filter_map(|entry| {
-                    entry.path().extension().and_then(|ext| {
-                        if ext == "txt" {
-                            entry.path().file_stem()?.to_str().map(String::from)
-                        } else {
-                            None
-                        }
-                    })
-                })
-                .collect()
-        })
-        .unwrap_or_default()
+fn find(table: &'static [(&str, &str)], name: &str) -> Option<&'static str> {
+    table
+        .iter()
+        .find(|(entry, _)| *entry == name)
+        .map(|(_, content)| *content)
+}
+
+fn names(table: &[(&str, &str)]) -> Vec<String> {
+    table.iter().map(|(name, _)| (*name).to_string()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::constants::{DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_THEME};
+
+    #[test]
+    fn test_defaults_exist() {
+        assert!(get_theme(DEFAULT_THEME).is_some());
+        assert!(get_language(DEFAULT_LANGUAGE).is_some());
+        assert!(get_ascii(DEFAULT_ASCII_ART).is_some());
+    }
+
+    #[test]
+    fn test_unknown_names() {
+        assert!(get_theme("nope").is_none());
+        assert!(get_language("nope").is_none());
+        assert!(get_ascii("nope").is_none());
+    }
+
+    #[test]
+    fn test_every_theme_is_listed_with_its_own_colors() {
+        let themes = list_themes();
+        assert_eq!(themes.len(), THEME_COLORS.len());
+        assert!(themes.is_sorted_by_key(|name| name.to_lowercase()));
+        // the first color is the background
+        assert_eq!(get_theme("tokyonight").unwrap()[0], [0x1a, 0x1b, 0x26]);
+    }
 }

@@ -1,5 +1,6 @@
+use crate::tui::screen::Frame;
 use crate::{app::App, theme::Theme, variants::PickerVariant};
-use ratatui::{Frame, layout::Rect};
+use ratatui::layout::Rect;
 
 pub mod command_palette;
 pub mod search_bar;

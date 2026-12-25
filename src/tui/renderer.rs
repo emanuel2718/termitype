@@ -1,5 +1,6 @@
 use crate::{
     app::App,
+    notifications,
     theme::{self, Theme},
     tui::{
         components::{
@@ -10,14 +11,59 @@ use crate::{
         layout::{
             AppLayout, LayoutBuilder, ResultsLayout, create_main_layout, create_results_layout,
         },
+        screen::{Frame, Screen},
     },
 };
-use anyhow::Result;
-use ratatui::{Frame, layout::Rect, style::Style, widgets::Block};
+use ratatui::{layout::Rect, style::Style, widgets::Block};
 
-pub fn draw_ui(frame: &mut Frame, app: &mut App) -> Result<()> {
+/// Identifies what is on the screen apart from the text to type. As long as it stays the same,
+/// updating the typing area is all it takes to get from one frame to the next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Scene {
+    screen_area: Rect,
+    typing_area: Rect,
+    theme_revision: u64,
+}
+
+/// Remembers the scene of the last frame, if there was nothing but typing in it
+#[derive(Debug, Default)]
+pub struct Renderer {
+    scene: Option<Scene>,
+}
+
+impl Renderer {
+    /// Brings the screen up to date
+    pub fn render(&mut self, screen: &mut Screen, app: &mut App) {
+        let theme = theme::current_theme();
+        let is_only_typing = app.tracker.is_typing()
+            && app.modal.is_none()
+            && app.leaderboard.is_none()
+            && !app.menu.is_open()
+            && !notifications::has_any();
+
+        if is_only_typing
+            && let Some(scene) = self.scene
+            && scene.screen_area == screen.area()
+            && scene.theme_revision == theme.revision()
+        {
+            screen
+                .patch(|patch| typing_area::render_changes(patch, app, &theme, scene.typing_area));
+            return;
+        }
+
+        screen.draw(|frame| draw_ui(frame, app, &theme));
+
+        let area = screen.area();
+        self.scene = (is_only_typing && !LayoutBuilder::is_too_smol(area)).then(|| Scene {
+            screen_area: area,
+            typing_area: create_main_layout(area).center_area,
+            theme_revision: theme.revision(),
+        });
+    }
+}
+
+pub fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme) {
     let area = frame.area();
-    let theme = theme::current_theme();
 
     // outer background
     let bg_block = Block::default().style(Style::default().bg(theme.bg()));
@@ -27,33 +73,29 @@ pub fn draw_ui(frame: &mut Frame, app: &mut App) -> Result<()> {
     if LayoutBuilder::is_too_smol(area) {
         if area.height >= 2 && area.width >= 1 {
             let (warning, warning_width) =
-                size_warning::create_size_warning_element(&theme, area.height, area.width);
+                size_warning::create_size_warning_element(theme, area.height, area.width);
             let warning_height = 2;
             let clamped_width = warning_width.min(area.width);
-            let x = ((area.width as i32 - clamped_width as i32).max(0) / 2) as u16;
-            let y = ((area.height as i32 - warning_height as i32).max(0) / 2) as u16;
-            let width = clamped_width;
-            let height = warning_height;
-            let warning_rect = Rect::new(x, y, width, height);
+            let x = (area.width - clamped_width) / 2;
+            let y = (area.height - warning_height) / 2;
+            let warning_rect = Rect::new(x, y, clamped_width, warning_height);
             frame.render_widget(warning, warning_rect);
         }
-        return Ok(());
+        return;
     }
 
-    match app.tracker.is_complete() {
-        true => render_results_screen(frame, app, &theme, create_results_layout(area)),
-        false => {
-            let layout = create_main_layout(area);
-            match app.tracker.is_idle() {
-                true => render_idle_screen(frame, app, &theme, layout),
-                false => render_typing_screen(frame, app, &theme, layout),
-            }
+    if app.tracker.is_complete() {
+        render_results_screen(frame, app, theme, create_results_layout(area));
+    } else {
+        let layout = create_main_layout(area);
+        if app.tracker.is_idle() {
+            render_idle_screen(frame, app, theme, layout);
+        } else {
+            render_typing_screen(frame, app, theme, layout);
         }
     }
     // TODO: have a flag like `app.an_overlay_open` or something like that
-    try_render_overlays(frame, app, &theme, area);
-
-    Ok(())
+    try_render_overlays(frame, app, theme, area);
 }
 
 /// Render the idle screen. This renders when the user is not typing or actively seeing the Results screen
@@ -87,9 +129,7 @@ fn render_idle_screen(frame: &mut Frame, app: &mut App, theme: &Theme, layout: A
     }
 
     // typing area
-    if !app.menu.is_open() {
-        typing_area::render_typing_area(frame, app, theme, &layout);
-    }
+    render_text(frame, app, theme, &layout);
 
     // commands
     if layout.show_command_bar {
@@ -126,8 +166,19 @@ fn render_typing_screen(frame: &mut Frame, app: &mut App, theme: &Theme, layout:
     }
 
     // typing area
-    if !app.menu.is_open() {
-        typing_area::render_typing_area(frame, app, theme, &layout);
+    render_text(frame, app, theme, &layout);
+}
+
+fn render_text(frame: &mut Frame, app: &mut App, theme: &Theme, layout: &AppLayout) {
+    if app.menu.is_open() {
+        return;
+    }
+    let cursor = typing_area::render(frame, app, theme, layout.center_area);
+    let is_covered = app.modal.is_some() || app.leaderboard.is_some();
+    if let Some(cursor) = cursor
+        && !is_covered
+    {
+        frame.set_cursor_position(cursor);
     }
 }
 

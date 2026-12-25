@@ -1,3 +1,4 @@
+use crate::tui::screen::Frame;
 use crate::{
     app::App,
     menu::Menu,
@@ -5,7 +6,6 @@ use crate::{
     tui::{helpers::menu_items_padding, layout::picker_overlay_area},
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},

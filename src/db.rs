@@ -6,11 +6,13 @@ use crate::{
     log_debug, log_info,
     tracker::Tracker,
 };
-use chrono::{DateTime, Local};
+use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 const SCHEMA_VERSION: i32 = 3;
+/// Dates are stored as text in UTC
+const DATE_FORMAT: &str = "%F %T%.f%:z";
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,7 +29,8 @@ pub struct LeaderboardResult {
     pub numbers: bool,
     pub symbols: bool,
     pub punctuation: bool,
-    pub created_at: DateTime<Local>,
+    /// In the local time zone if it comes from the database
+    pub created_at: DateTime<FixedOffset>,
 }
 
 #[derive(Debug, Clone)]
@@ -104,6 +107,17 @@ impl Default for LeaderboardQuery {
             sort_order: SortOrder::Descending,
         }
     }
+}
+
+/// Builds a date from two unix timestamps. The second one is what the first one would be if the
+/// clocks of the local time zone showed UTC.
+///
+/// SQLite can tell the local time with nothing but the C library. For chrono we would need a
+/// library that takes longer to load than all of the rest of termitype.
+fn local_time(timestamp: i64, local_timestamp: i64) -> Option<DateTime<FixedOffset>> {
+    let offset = i32::try_from(local_timestamp - timestamp).ok()?;
+    let date = DateTime::from_timestamp(timestamp, 0)?;
+    Some(date.with_timezone(&FixedOffset::east_opt(offset)?))
 }
 
 pub struct Db {
@@ -235,7 +249,7 @@ impl Db {
             numbers: config.is_enabled(Setting::Numbers),
             symbols: config.is_enabled(Setting::Symbols),
             punctuation: config.is_enabled(Setting::Punctuation),
-            created_at: Local::now(),
+            created_at: Utc::now().fixed_offset(),
         }
     }
 
@@ -272,7 +286,11 @@ impl Db {
                 result.numbers,
                 result.symbols,
                 result.punctuation,
-                result.created_at
+                result
+                    .created_at
+                    .with_timezone(&Utc)
+                    .format(DATE_FORMAT)
+                    .to_string()
             ],
         )?;
 
@@ -337,7 +355,8 @@ impl Db {
                 numbers,
                 symbols,
                 punctuation,
-                created_at
+                unixepoch(created_at),
+                unixepoch(created_at, 'localtime')
               FROM results
              ORDER BY {} {}
              LIMIT {} OFFSET {}",
@@ -348,7 +367,8 @@ impl Db {
 
         let results: Result<Vec<LeaderboardResult>, rusqlite::Error> = statement
             .query_map([], |row| {
-                let created_at: DateTime<Local> = row.get(12)?;
+                let created_at = local_time(row.get(12)?, row.get(13)?)
+                    .ok_or(rusqlite::Error::IntegralValueOutOfRange(12, 0))?;
 
                 Ok(LeaderboardResult {
                     id: Some(row.get(0)?),
@@ -432,6 +452,48 @@ mod tests {
              VALUES (?, ?, ?, ?, 0, ?, 100, 0, 0, 0, 0, ?)",
             params![mode_kind, mode_value, language, wpm, accuracy, created_at_str],
         ).unwrap();
+    }
+
+    #[test]
+    fn test_local_time() {
+        let date = local_time(1_700_000_000, 1_700_000_000 - 5 * 3600).unwrap();
+        assert_eq!(date.to_rfc3339(), "2023-11-14T17:13:20-05:00");
+        assert!(local_time(0, i64::MAX).is_none());
+    }
+
+    /// Databases of previous versions have to stay readable
+    #[test]
+    fn test_dates_of_previous_versions() {
+        let mut db = create_test_db();
+        insert_test_result(&mut db, "Time", 60, "english", 80, 95);
+        for date in [
+            "2023-11-14 22:13:20.123456789+00:00",
+            "2023-11-14 22:13:20+00:00",
+            "2023-11-14T22:13:20.5+00:00",
+            "2023-11-14 22:13:20",
+        ] {
+            db.conn
+                .execute("UPDATE results SET created_at = ?", [date])
+                .unwrap();
+            let state = db.query_data(&LeaderboardQuery::default()).unwrap();
+            assert_eq!(state.data[0].created_at.timestamp(), 1_700_000_000);
+        }
+    }
+
+    #[test]
+    fn test_date_survives_the_database() {
+        let mut db = create_test_db();
+        let tracker = Tracker::new("a".to_string(), Mode::with_words(1));
+        let result = Db::build_result(&Config::default(), &tracker);
+        let created_at = result.created_at.timestamp();
+        db.write_result(result).unwrap();
+        let text: String = db
+            .conn
+            .query_row("SELECT created_at FROM results", [], |row| row.get(0))
+            .unwrap();
+        assert!(text.ends_with("+00:00"), "{text}");
+        let state = db.query_data(&LeaderboardQuery::default()).unwrap();
+        assert_eq!(state.data[0].created_at.timestamp(), created_at);
     }
 
     #[test]

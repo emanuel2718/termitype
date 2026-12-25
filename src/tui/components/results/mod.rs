@@ -1,5 +1,5 @@
+use crate::tui::screen::Frame;
 use crate::{app::App, theme::Theme, tui::layout::ResultsLayout, variants::ResultsVariant};
-use ratatui::Frame;
 
 pub mod bottom_bar;
 pub mod graph;

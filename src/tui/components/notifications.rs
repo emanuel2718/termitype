@@ -1,9 +1,9 @@
+use crate::tui::screen::Frame;
 use crate::{
     notifications::{Notification, NotificationPosition, get_active_notifications},
     theme::Theme,
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},

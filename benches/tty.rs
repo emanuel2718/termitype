@@ -1,0 +1,585 @@
+//! Black-box benchmark: runs real binaries inside a pseudo-terminal and measures what a person
+//! (and their battery) would notice. It knows nothing about termitype's internals, so any two
+//! builds can be compared, including ones from before this file existed:
+//!
+//! ```sh
+//! cargo bench --bench tty -- old=/path/to/old/termitype new=/path/to/new/termitype
+//! ```
+//!
+//! Without arguments it measures the current build. Runs of the binaries are interleaved, so
+//! background load hits all of them alike. Every run gets a throwaway config directory.
+
+#[cfg(unix)]
+fn main() {
+    unix::main();
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("the tty benchmark needs a unix pseudo-terminal");
+}
+
+#[cfg(unix)]
+mod unix {
+    use std::{
+        fs::File,
+        io::{Read, Write},
+        os::{
+            fd::{AsRawFd, FromRawFd},
+            unix::process::CommandExt,
+        },
+        path::Path,
+        process::{Child, Command, Stdio},
+        time::{Duration, Instant},
+    };
+
+    /// A key is answered once the terminal has been silent for this long.
+    const QUIET: Duration = Duration::from_millis(5);
+    const SIZES: [(u16, u16); 2] = [(80, 24), (200, 60)];
+
+    struct Tty {
+        child: Child,
+        master: File,
+        screen: vt100::Parser,
+        _home: Option<tempfile::TempDir>,
+    }
+
+    #[derive(Default, Clone, Copy)]
+    struct Burst {
+        first: Duration,
+        last: Duration,
+        bytes: usize,
+        reads: usize,
+    }
+
+    #[derive(Default, Clone, Copy, Debug)]
+    struct Usage {
+        cpu_ns: u64,
+        instructions: u64,
+        wakeups: u64,
+        syscalls: u64,
+        threads: u64,
+        footprint: u64,
+    }
+
+    impl Tty {
+        /// Runs with an empty home directory, like the first launch ever
+        fn spawn(bin: &str, args: &[&str], size: (u16, u16)) -> Self {
+            let home = tempfile::tempdir().unwrap();
+            let mut tty = Self::spawn_in(home.path(), bin, args, size);
+            tty._home = Some(home);
+            tty
+        }
+
+        fn spawn_in(home: &Path, bin: &str, args: &[&str], (cols, rows): (u16, u16)) -> Self {
+            let size = libc::winsize {
+                ws_row: rows,
+                ws_col: cols,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            };
+            let (mut master, mut slave) = (0, 0);
+            // SAFETY: the out-pointers are valid, and name/termios may be null.
+            let rc = unsafe {
+                libc::openpty(
+                    &mut master,
+                    &mut slave,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    (&raw const size).cast_mut(),
+                )
+            };
+            assert_eq!(rc, 0, "openpty failed");
+            // SAFETY: openpty returned two descriptors that nothing else owns.
+            let (master, slave) = unsafe { (File::from_raw_fd(master), File::from_raw_fd(slave)) };
+            // SAFETY: plain fcntl calls on a descriptor we own.
+            unsafe {
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFL, libc::O_NONBLOCK);
+                libc::fcntl(master.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            let mut cmd = Command::new(bin);
+            // Cargo sets variables that make the dynamic loader of macOS ten times slower, and what
+            // the user has set must not matter either.
+            cmd.env_clear()
+                .args(args)
+                .env("HOME", home)
+                .env("XDG_CONFIG_HOME", home)
+                .env("TERM", "xterm-256color")
+                .env("COLORTERM", "truecolor")
+                .env("LANG", "en_US.UTF-8")
+                .stdin(Stdio::from(slave.try_clone().unwrap()))
+                .stdout(Stdio::from(slave.try_clone().unwrap()))
+                .stderr(Stdio::from(slave));
+            // SAFETY: only async-signal-safe calls between fork and exec.
+            unsafe {
+                cmd.pre_exec(|| {
+                    libc::setsid();
+                    libc::ioctl(0, libc::TIOCSCTTY as _, 0);
+                    Ok(())
+                });
+            }
+            Self {
+                child: cmd.spawn().unwrap_or_else(|e| panic!("{bin}: {e}")),
+                master,
+                screen: vt100::Parser::new(rows, cols, 0),
+                _home: None,
+            }
+        }
+
+        /// Reads until `quiet` passes without output, giving up on a first byte after `patience`.
+        fn read_burst(&mut self, since: Instant, quiet: Duration, patience: Duration) -> Burst {
+            let mut burst = Burst::default();
+            let mut buf = [0u8; 65536];
+            loop {
+                let wait = if burst.reads == 0 { patience } else { quiet };
+                let mut fd = libc::pollfd {
+                    fd: self.master.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: one valid pollfd.
+                if unsafe { libc::poll(&mut fd, 1, wait.as_millis() as i32) } <= 0 {
+                    return burst;
+                }
+                match self.master.read(&mut buf) {
+                    Ok(0) | Err(_) => return burst,
+                    Ok(n) => {
+                        burst.last = since.elapsed();
+                        if burst.reads == 0 {
+                            burst.first = burst.last;
+                        }
+                        burst.reads += 1;
+                        burst.bytes += n;
+                        self.screen.process(&buf[..n]);
+                    }
+                }
+            }
+        }
+
+        fn settle(&mut self) -> Burst {
+            self.read_burst(
+                Instant::now(),
+                Duration::from_millis(120),
+                Duration::from_secs(3),
+            )
+        }
+
+        fn send(&mut self, bytes: &[u8]) {
+            self.master.write_all(bytes).unwrap();
+        }
+
+        /// The character under the cursor is the one the test expects next.
+        fn expected(&self) -> u8 {
+            let screen = self.screen.screen();
+            let (row, col) = screen.cursor_position();
+            screen
+                .cell(row, col)
+                .and_then(|c| c.contents().bytes().next())
+                .unwrap_or(b' ')
+        }
+
+        fn usage(&self) -> Usage {
+            usage(self.child.id())
+        }
+    }
+
+    impl Drop for Tty {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[allow(deprecated)] // libc points at another crate for the timebase calls
+    fn usage(pid: u32) -> Usage {
+        // SAFETY: both structs are plain data, filled by the kernel up to the size given.
+        unsafe {
+            let mut ru: libc::rusage_info_v4 = std::mem::zeroed();
+            libc::proc_pid_rusage(pid as i32, libc::RUSAGE_INFO_V4, (&raw mut ru).cast());
+            let mut ti: libc::proc_taskinfo = std::mem::zeroed();
+            libc::proc_pidinfo(
+                pid as i32,
+                libc::PROC_PIDTASKINFO,
+                0,
+                (&raw mut ti).cast(),
+                size_of::<libc::proc_taskinfo>() as i32,
+            );
+            let mut tb: libc::mach_timebase_info = std::mem::zeroed();
+            libc::mach_timebase_info(&mut tb);
+            Usage {
+                cpu_ns: (ru.ri_user_time + ru.ri_system_time) * u64::from(tb.numer)
+                    / u64::from(tb.denom),
+                instructions: ru.ri_instructions,
+                wakeups: ru.ri_pkg_idle_wkups + ru.ri_interrupt_wkups,
+                syscalls: (ti.pti_syscalls_unix + ti.pti_syscalls_mach) as u64,
+                threads: ti.pti_threadnum as u64,
+                footprint: ru.ri_phys_footprint,
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn usage(pid: u32) -> Usage {
+        let read =
+            |f: &str| std::fs::read_to_string(format!("/proc/{pid}/{f}")).unwrap_or_default();
+        let field = |text: &str, key: &str| -> u64 {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))
+                .and_then(|v| v.split_whitespace().next()?.parse().ok())
+                .unwrap_or(0)
+        };
+        let (status, smaps) = (read("status"), read("smaps_rollup"));
+        Usage {
+            cpu_ns: read("schedstat")
+                .split_whitespace()
+                .next()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            wakeups: field(&status, "voluntary_ctxt_switches:"),
+            threads: field(&status, "Threads:"),
+            footprint: field(&smaps, "Private_Dirty:") * 1024,
+            ..Usage::default()
+        }
+    }
+
+    fn percentile(samples: &mut [f64], p: f64) -> f64 {
+        samples.sort_by(f64::total_cmp);
+        samples[((samples.len() - 1) as f64 * p).round() as usize]
+    }
+
+    fn mean(samples: &[f64]) -> f64 {
+        samples.iter().sum::<f64>() / samples.len() as f64
+    }
+
+    const fn us(d: Duration) -> f64 {
+        d.as_nanos() as f64 / 1000.0
+    }
+
+    struct Row {
+        name: String,
+        unit: &'static str,
+        values: Vec<f64>,
+    }
+
+    fn row(rows: &mut Vec<Row>, name: String, unit: &'static str, i: usize, value: f64) {
+        match rows.iter_mut().find(|r| r.name == name) {
+            Some(r) => r.values.push(value),
+            None => {
+                assert_eq!(i, 0);
+                rows.push(Row {
+                    name,
+                    unit,
+                    values: vec![value],
+                });
+            }
+        }
+    }
+
+    /// Spawn to a complete first frame.
+    ///
+    /// Opening a terminal and starting a process in it takes a while on its own. `echo` shows how
+    /// long, because a launch can not be faster than that.
+    fn startup(bins: &[(String, String)], rows: &mut Vec<Row>) {
+        const ROUNDS: usize = 41;
+        let homes: Vec<_> = bins.iter().map(|_| tempfile::tempdir().unwrap()).collect();
+        let mut echo = Vec::new();
+        let mut first = vec![Vec::new(); bins.len()];
+        let mut later = vec![Vec::new(); bins.len()];
+        let mut cpu = vec![Vec::new(); bins.len()];
+        let launch = |home: Option<&Path>, bin: &str, args: &[&str]| {
+            let start = Instant::now();
+            let mut tty = match home {
+                Some(home) => Tty::spawn_in(home, bin, args, (120, 40)),
+                None => Tty::spawn(bin, args, (120, 40)),
+            };
+            let burst = tty.read_burst(start, Duration::from_millis(60), Duration::from_secs(5));
+            (us(burst.last) / 1000.0, tty.usage().cpu_ns as f64 / 1e6)
+        };
+        for round in 0..ROUNDS {
+            let floor = launch(None, "/bin/echo", &["x"]).0;
+            for (i, (_, bin)) in bins.iter().enumerate() {
+                let new_home = launch(None, bin, &[]).0;
+                let (known_home, launch_cpu) = launch(Some(homes[i].path()), bin, &[]);
+                // the first launch pays for the OS verifying a new binary
+                if round > 0 {
+                    first[i].push(new_home);
+                    later[i].push(known_home);
+                    cpu[i].push(launch_cpu);
+                }
+            }
+            echo.push(floor);
+        }
+        let floor = percentile(&mut echo, 0.5);
+        for i in 0..bins.len() {
+            let mut add = |name: &str, value| row(rows, name.into(), "ms", i, value);
+            add("startup, echo for comparison", floor);
+            add("startup, first launch", percentile(&mut first[i], 0.5));
+            add("startup, later launches", percentile(&mut later[i], 0.5));
+            add("startup, cpu", percentile(&mut cpu[i], 0.5));
+        }
+    }
+
+    /// Key press to finished repaint, one key at a time.
+    fn latency(bins: &[(String, String)], rows: &mut Vec<Row>) {
+        for size in SIZES {
+            for (label, args, wrong) in [
+                ("30s test", ["-t", "30"], false),
+                ("30s test, typos", ["-t", "30"], true),
+                ("5000 words", ["-c", "5000"], false),
+            ] {
+                let mut samples = vec![Vec::new(); bins.len()];
+                let mut firsts = vec![Vec::new(); bins.len()];
+                let mut bytes = vec![Vec::new(); bins.len()];
+                let mut writes = vec![Vec::new(); bins.len()];
+                let mut cpu = vec![Vec::new(); bins.len()];
+                for _ in 0..3 {
+                    for (i, (_, bin)) in bins.iter().enumerate() {
+                        let mut tty = Tty::spawn(bin, &args, size);
+                        tty.settle();
+                        // the first key starts the test and repaints the whole screen
+                        let key = tty.expected();
+                        tty.send(&[key]);
+                        tty.settle();
+                        let before = tty.usage();
+                        let keys = 300;
+                        for n in 0..keys {
+                            let mut key = tty.expected();
+                            if wrong && n % 6 == 3 && key != b' ' {
+                                key = if key == b'x' { b'y' } else { b'x' };
+                            }
+                            let sent = Instant::now();
+                            tty.send(&[key]);
+                            let b = tty.read_burst(sent, QUIET, Duration::from_millis(100));
+                            assert!(b.reads > 0, "{label}: key {n} was never echoed");
+                            samples[i].push(us(b.last));
+                            firsts[i].push(us(b.first));
+                            bytes[i].push(b.bytes as f64);
+                            writes[i].push(b.reads as f64);
+                        }
+                        let after = tty.usage();
+                        cpu[i].push((after.cpu_ns - before.cpu_ns) as f64 / 1000.0 / keys as f64);
+                    }
+                }
+                let id = format!("{}x{}, {label}", size.0, size.1);
+                for i in 0..bins.len() {
+                    let s = &mut samples[i];
+                    row(
+                        rows,
+                        format!("key to repaint p50, {id}"),
+                        "us",
+                        i,
+                        percentile(s, 0.5),
+                    );
+                    row(
+                        rows,
+                        format!("key to repaint p99, {id}"),
+                        "us",
+                        i,
+                        percentile(s, 0.99),
+                    );
+                    row(
+                        rows,
+                        format!("key to first byte p50, {id}"),
+                        "us",
+                        i,
+                        percentile(&mut firsts[i], 0.5),
+                    );
+                    row(rows, format!("cpu per key, {id}"), "us", i, mean(&cpu[i]));
+                    row(
+                        rows,
+                        format!("bytes per key p50, {id}"),
+                        "B",
+                        i,
+                        percentile(&mut bytes[i], 0.5),
+                    );
+                    row(
+                        rows,
+                        format!("bytes per key mean, {id}"),
+                        "B",
+                        i,
+                        mean(&bytes[i]),
+                    );
+                    row(
+                        rows,
+                        format!("terminal writes per key mean, {id}"),
+                        "",
+                        i,
+                        mean(&writes[i]),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Resource use over a stretch of time while `each` keeps the program busy (or does not).
+    fn sustained(
+        bins: &[(String, String)],
+        rows: &mut Vec<Row>,
+        label: &str,
+        args: &[&str],
+        period: Option<Duration>,
+    ) {
+        const SPAN: Duration = Duration::from_secs(8);
+        for (i, (_, bin)) in bins.iter().enumerate() {
+            let mut tty = Tty::spawn(bin, args, (120, 40));
+            tty.settle();
+            if period.is_some() {
+                let key = tty.expected();
+                tty.send(&[key]);
+            }
+            tty.settle();
+            let before = tty.usage();
+            let start = Instant::now();
+            while start.elapsed() < SPAN {
+                if let Some(period) = period {
+                    let key = tty.expected();
+                    let sent = Instant::now();
+                    tty.send(&[key]);
+                    tty.read_burst(sent, QUIET, period);
+                    std::thread::sleep(period.saturating_sub(sent.elapsed()));
+                } else {
+                    tty.read_burst(
+                        Instant::now(),
+                        Duration::from_millis(1),
+                        SPAN.saturating_sub(start.elapsed()),
+                    );
+                }
+            }
+            let secs = start.elapsed().as_secs_f64();
+            let after = tty.usage();
+            let per_sec = |a: u64, b: u64| (a - b) as f64 / secs;
+            row(
+                rows,
+                format!("{label}: cpu"),
+                "us/s",
+                i,
+                per_sec(after.cpu_ns, before.cpu_ns) / 1000.0,
+            );
+            row(
+                rows,
+                format!("{label}: instructions"),
+                "k/s",
+                i,
+                per_sec(after.instructions, before.instructions) / 1000.0,
+            );
+            row(
+                rows,
+                format!("{label}: wakeups"),
+                "/s",
+                i,
+                per_sec(after.wakeups, before.wakeups),
+            );
+            row(
+                rows,
+                format!("{label}: system calls"),
+                "/s",
+                i,
+                per_sec(after.syscalls, before.syscalls),
+            );
+            row(
+                rows,
+                format!("{label}: threads"),
+                "",
+                i,
+                after.threads as f64,
+            );
+            row(
+                rows,
+                format!("{label}: memory footprint"),
+                "KiB",
+                i,
+                after.footprint as f64 / 1024.0,
+            );
+        }
+    }
+
+    /// 1000 correct keys at once, like a paste or a stalled ssh link catching up.
+    fn flood(bins: &[(String, String)], rows: &mut Vec<Row>) {
+        let text = "the quick brown fox jumps over the lazy dog ".repeat(50);
+        for (i, (_, bin)) in bins.iter().enumerate() {
+            let mut runs = Vec::new();
+            for _ in 0..9 {
+                let mut tty = Tty::spawn(bin, &["-w", text.trim()], (120, 40));
+                tty.settle();
+                let sent = Instant::now();
+                tty.send(&text.as_bytes()[..1000]);
+                let b = tty.read_burst(sent, Duration::from_millis(40), Duration::from_secs(5));
+                runs.push(us(b.last) / 1000.0);
+            }
+            row(
+                rows,
+                "1000 keys at once, median".into(),
+                "ms",
+                i,
+                percentile(&mut runs, 0.5),
+            );
+        }
+    }
+
+    pub fn main() {
+        let mut bins: Vec<(String, String)> = std::env::args()
+            .skip(1)
+            .filter_map(|a| a.split_once('=').map(|(n, p)| (n.into(), p.into())))
+            .collect();
+        if bins.is_empty() {
+            bins.push(("current".into(), env!("CARGO_BIN_EXE_termitype").into()));
+        }
+        let only = std::env::var("TTY_BENCH_ONLY").unwrap_or_default();
+        let wants = |name: &str| only.is_empty() || only.split(',').any(|o| o == name);
+
+        let mut rows = Vec::new();
+        for (i, (_, bin)) in bins.iter().enumerate() {
+            let size = std::fs::metadata(bin).map(|m| m.len()).unwrap_or(0);
+            row(
+                &mut rows,
+                "binary size".into(),
+                "KiB",
+                i,
+                size as f64 / 1024.0,
+            );
+        }
+        if wants("startup") {
+            startup(&bins, &mut rows);
+        }
+        if wants("latency") {
+            latency(&bins, &mut rows);
+        }
+        if wants("sustained") {
+            sustained(&bins, &mut rows, "idle", &[], None);
+            let wpm120 = Some(Duration::from_millis(100));
+            sustained(&bins, &mut rows, "typing 120 wpm", &["-t", "60"], wpm120);
+            let wpm800 = Some(Duration::from_millis(15));
+            sustained(
+                &bins,
+                &mut rows,
+                "typing 800 wpm, 5000 words",
+                &["-c", "5000"],
+                wpm800,
+            );
+        }
+        if wants("flood") {
+            flood(&bins, &mut rows);
+        }
+
+        print!("{:<62}", "");
+        for (name, _) in &bins {
+            print!("{name:>12}");
+        }
+        println!("{:>10}", if bins.len() == 2 { "ratio" } else { "" });
+        for r in rows {
+            print!("{:<55}{:>7}", r.name, r.unit);
+            for v in &r.values {
+                print!("{v:>12.1}");
+            }
+            if let [a, b] = r.values[..] {
+                if b > 0.0 {
+                    print!("{:>9.1}x", a / b);
+                } else {
+                    print!("{:>10}", "-");
+                }
+            }
+            println!();
+        }
+    }
+}

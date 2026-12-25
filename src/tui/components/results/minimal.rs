@@ -10,7 +10,8 @@ use ratatui::{
     widgets::{Block, Padding, Paragraph},
 };
 
-use ratatui::{Frame, layout::Rect};
+use crate::tui::screen::Frame;
+use ratatui::layout::Rect;
 
 /// ResultsVariant::Minimal
 pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {

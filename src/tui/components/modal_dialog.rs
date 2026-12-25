@@ -1,10 +1,10 @@
+use crate::tui::screen::Frame;
 use crate::{
     modal::{Modal, ModalContext, ModalKind},
     theme::Theme,
     tui::helpers,
 };
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},

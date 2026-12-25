@@ -1,6 +1,6 @@
+use crate::tui::screen::Frame;
 use crate::{menu::Menu, theme::Theme};
 use ratatui::{
-    Frame,
     layout::{Alignment, Constraint, Direction, Layout, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span},

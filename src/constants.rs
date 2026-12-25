@@ -18,7 +18,8 @@ pub const DEFAULT_WORD_MODE_COUNT: usize = 50; // 50 words
 pub const MIN_CUSTOM_LINE_COUNT: usize = 1;
 pub const MAX_CUSTOM_LINE_COUNT: usize = 10;
 
-pub const MAX_EXTRA_WRONG_CHARS: usize = 19;
+/// Letters that can be typed past the end of a word
+pub const MAX_EXTRA_LETTERS: usize = 20;
 
 pub const STATE_FILE: &str = "state";
 

@@ -19,6 +19,7 @@ pub enum Action {
 
     Input(char),
     Backspace,
+    BackspaceWord,
 
     MenuNav(MenuMotion),
     MenuOpen(MenuContext),
@@ -74,6 +75,7 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::Redo => app.redo(),
         Action::Input(c) => app.handler.handle_input(&mut *app, c),
         Action::Backspace => app.handler.handle_backspace(&mut *app),
+        Action::BackspaceWord => app.handler.handle_backspace_word(&mut *app),
         Action::MenuNav(motion) => app.handler.handle_menu_navigate(&mut *app, motion),
         Action::MenuOpen(ctx) => app.handler.handle_menu_open(&mut *app, ctx),
         Action::MenuShortcut(shortcut) => app.handler.handle_menu_shortcut(&mut *app, shortcut),
