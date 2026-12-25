@@ -4,17 +4,28 @@ use crate::{
     theme::{self, Theme},
     tui::{
         components::{
-            command_bar, footer, leaderboard::LeaderboardOverlay, modal_dialog::ModalDialog,
-            mode_bar, notifications::NotificationComponent, pickers::Picker, results::Results,
-            size_warning, title, typing_area,
+            confetti, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
+            results, size_warning, title, typing_area,
         },
-        layout::{
-            AppLayout, LayoutBuilder, ResultsLayout, create_main_layout, create_results_layout,
-        },
+        helpers::{Hint, fill, render_hints},
+        layout::{self, create_main_layout, create_results_layout},
+        motion::{self, Animation, ease_out},
         screen::{Frame, Screen},
     },
 };
-use ratatui::{layout::Rect, style::Style, widgets::Block};
+use ratatui::layout::Rect;
+use std::time::{Duration, Instant};
+
+/// How much of everything else is left while a menu or something like that is open
+const BEHIND_OVERLAY: f64 = 0.72;
+
+const IDLE_HINTS: [Hint; 5] = [
+    Hint::new(&["tab", "enter"], "restart"),
+    Hint::new(&["esc"], "menu"),
+    Hint::new(&["←", "→"], "length"),
+    Hint::new(&["↑", "↓"], "mode"),
+    Hint::new(&["ctrl", "c"], "quit"),
+];
 
 /// Identifies what is on the screen apart from the text to type. As long as it stays the same,
 /// updating the typing area is all it takes to get from one frame to the next.
@@ -25,15 +36,66 @@ struct Scene {
     theme_revision: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Idle,
+    Typing,
+    Results,
+}
+
+/// What the last frame was about, to notice when that changes
+#[derive(Debug, Clone, Copy)]
+struct Moment {
+    stage: Stage,
+    test_id: u64,
+    theme_revision: u64,
+    is_record_beaten: bool,
+}
+
+/// How far the animations are. Everything is at its end if nothing moves
+struct View {
+    /// How much there is to see of what is around the text
+    surroundings: f64,
+    /// How much there is to see of the text
+    text: f64,
+    /// How far the results are
+    reveal: f64,
+    confetti: Option<f64>,
+}
+
 /// Remembers the scene of the last frame, if there was nothing but typing in it
 #[derive(Debug, Default)]
 pub struct Renderer {
     scene: Option<Scene>,
+    is_animated: bool,
+    last: Option<Moment>,
+    /// The theme of the last complete frame, somewhere between two themes if that is animated
+    shown_theme: Option<Theme>,
+    /// The theme that is being replaced
+    old_theme: Option<Theme>,
+    next_frame_at: Option<Instant>,
+    recolor: Animation,
+    focus: Animation,
+    appear: Animation,
+    reveal: Animation,
+    celebrate: Animation,
 }
 
 impl Renderer {
+    /// The default is not animated
+    pub fn new(is_animated: bool) -> Self {
+        Self {
+            is_animated,
+            ..Self::default()
+        }
+    }
+
     /// Brings the screen up to date
     pub fn render(&mut self, screen: &mut Screen, app: &mut App) {
+        self.render_at(screen, app, Instant::now());
+    }
+
+    pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
         let theme = theme::current_theme();
         let is_only_typing = app.tracker.is_typing()
             && app.modal.is_none()
@@ -42,6 +104,7 @@ impl Renderer {
             && !notifications::has_any();
 
         if is_only_typing
+            && !self.is_frame_due(now)
             && let Some(scene) = self.scene
             && scene.screen_area == screen.area()
             && scene.theme_revision == theme.revision()
@@ -51,165 +114,212 @@ impl Renderer {
             return;
         }
 
-        screen.draw(|frame| draw_ui(frame, app, &theme));
+        self.notice_changes(app, &theme, now);
+        let recolored = ease_out(self.recolor.progress(now));
+        let shown_theme = match &self.old_theme {
+            Some(old) if recolored < 1.0 => old.blend(&theme, recolored),
+            _ => theme.as_ref().clone(),
+        };
+        let view = self.view(now);
+        screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
+        screen.set_terminal_colors(shown_theme.main(), shown_theme.bg());
+        self.shown_theme = Some(shown_theme);
+
+        let is_moving = [
+            &self.recolor,
+            &self.focus,
+            &self.appear,
+            &self.reveal,
+            &self.celebrate,
+        ]
+        .into_iter()
+        .any(Animation::is_running);
+        self.next_frame_at = is_moving.then(|| now + motion::FRAME_INTERVAL);
 
         let area = screen.area();
-        self.scene = (is_only_typing && !LayoutBuilder::is_too_smol(area)).then(|| Scene {
+        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| Scene {
             screen_area: area,
-            typing_area: create_main_layout(area).center_area,
+            typing_area: create_main_layout(area, app.config.current_line_count()).text,
             theme_revision: theme.revision(),
         });
     }
+
+    /// Whether it is time to go on with an animation
+    pub fn is_frame_due(&self, now: Instant) -> bool {
+        self.next_frame_at.is_some_and(|at| at <= now)
+    }
+
+    /// None if nothing is moving
+    pub fn time_to_next_frame(&self, now: Instant) -> Option<Duration> {
+        Some(self.next_frame_at?.saturating_duration_since(now))
+    }
+
+    /// Starts the animations that go with what happened since the last frame
+    fn notice_changes(&mut self, app: &App, theme: &Theme, now: Instant) {
+        let moment = Moment {
+            stage: if app.tracker.is_complete() {
+                Stage::Results
+            } else if app.tracker.is_idle() {
+                Stage::Idle
+            } else {
+                Stage::Typing
+            },
+            test_id: app.test_id(),
+            theme_revision: theme.revision(),
+            is_record_beaten: app.record.is_some_and(|record| record.is_beaten()),
+        };
+        // there is no reason to wait for the very first frame
+        let Some(last) = self.last.replace(moment) else {
+            return;
+        };
+        if !self.is_animated || app.config.should_hide_animations() {
+            for animation in [
+                &mut self.recolor,
+                &mut self.focus,
+                &mut self.appear,
+                &mut self.reveal,
+                &mut self.celebrate,
+            ] {
+                animation.stop();
+            }
+            return;
+        }
+
+        if last.theme_revision != moment.theme_revision {
+            self.old_theme = self.shown_theme.take();
+            self.recolor.start(now, motion::RECOLOR);
+        }
+        if last.stage != moment.stage || last.test_id != moment.test_id {
+            self.reveal.stop();
+            self.celebrate.stop();
+            match moment.stage {
+                Stage::Idle => {
+                    self.appear.start(now, motion::APPEAR);
+                    if last.stage != Stage::Idle {
+                        self.focus.start(now, motion::FOCUS);
+                    }
+                }
+                Stage::Typing => {
+                    self.appear.stop();
+                    self.focus.start(now, motion::FOCUS);
+                }
+                Stage::Results => {
+                    self.focus.stop();
+                    self.reveal.start(now, motion::REVEAL);
+                }
+            }
+        }
+        if moment.is_record_beaten && !last.is_record_beaten {
+            self.celebrate.start(now, motion::CELEBRATE);
+        }
+    }
+
+    fn view(&mut self, now: Instant) -> View {
+        let focused = ease_out(self.focus.progress(now));
+        let is_typing = self
+            .last
+            .is_some_and(|moment| moment.stage == Stage::Typing);
+        View {
+            surroundings: if is_typing { 1.0 - focused } else { focused },
+            text: ease_out(self.appear.progress(now)),
+            reveal: self.reveal.progress(now),
+            // the last frame has none, or the pieces would stay there in the color of the background
+            confetti: Some(self.celebrate.progress(now)).filter(|progress| *progress < 1.0),
+        }
+    }
 }
 
-pub fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme) {
+fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
     let area = frame.area();
-
-    // outer background
-    let bg_block = Block::default().style(Style::default().bg(theme.bg()));
-    frame.render_widget(bg_block, area);
+    fill(frame, area, theme.bg());
 
     // that's what she said
-    if LayoutBuilder::is_too_smol(area) {
-        if area.height >= 2 && area.width >= 1 {
-            let (warning, warning_width) =
-                size_warning::create_size_warning_element(theme, area.height, area.width);
-            let warning_height = 2;
-            let clamped_width = warning_width.min(area.width);
-            let x = (area.width - clamped_width) / 2;
-            let y = (area.height - warning_height) / 2;
-            let warning_rect = Rect::new(x, y, clamped_width, warning_height);
-            frame.render_widget(warning, warning_rect);
-        }
+    if layout::is_too_smol(area) {
+        render_size_warning(frame, theme);
         return;
     }
 
-    if app.tracker.is_complete() {
-        render_results_screen(frame, app, theme, create_results_layout(area));
+    let has_overlay = app.modal.is_some() || app.leaderboard.is_some() || app.menu.is_open();
+    let behind;
+    let screen_theme = if has_overlay {
+        behind = theme.faded(BEHIND_OVERLAY);
+        &behind
     } else {
-        let layout = create_main_layout(area);
-        if app.tracker.is_idle() {
-            render_idle_screen(frame, app, theme, layout);
-        } else {
-            render_typing_screen(frame, app, theme, layout);
+        theme
+    };
+    if app.tracker.is_complete() {
+        let layout = create_results_layout(area);
+        results::render(frame, app, screen_theme, layout, view.reveal);
+        if let Some(progress) = view.confetti
+            && !has_overlay
+        {
+            confetti::render(frame, theme, progress);
+        }
+    } else {
+        render_test_screen(frame, app, screen_theme, view, !has_overlay);
+    }
+
+    if let Some(modal) = &app.modal {
+        modal_dialog::render(frame, modal, theme, area);
+    } else if app.leaderboard.is_some() {
+        leaderboard::render(frame, app, theme, area);
+    } else if app.menu.is_open() {
+        picker::render(frame, app, theme, area);
+    }
+    if !app.config.should_hide_notifications() {
+        toasts::render(frame, theme, area);
+    }
+}
+
+/// Renders the text to type, and around it everything that is only there when nobody types:
+///
+///  ------------------------
+/// |  <title>       <theme> |
+/// |       <mode_bar>       |
+/// |                        |
+/// |       <language>       |
+/// |     <typing_area>      |
+/// |                        |
+/// |        <hints>         |
+///  ------------------------
+///
+/// If the screen is small then those go first.
+fn render_test_screen(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    view: &View,
+    has_cursor: bool,
+) {
+    let layout = create_main_layout(frame.area(), app.config.current_line_count());
+    if view.surroundings > 0.0 {
+        let theme = theme.faded(1.0 - view.surroundings);
+        if let Some(area) = layout.title {
+            title::render(frame, &theme, area);
+        }
+        if let Some(area) = layout.mode_bar {
+            mode_bar::render(frame, &app.config, &theme, area);
+        }
+        if let Some(area) = layout.hints {
+            let cap = theme.surface();
+            render_hints(frame, area, &theme, cap, &IDLE_HINTS);
         }
     }
-    // TODO: have a flag like `app.an_overlay_open` or something like that
-    try_render_overlays(frame, app, theme, area);
-}
 
-/// Render the idle screen. This renders when the user is not typing or actively seeing the Results screen
-/// The <lang>, <cmd_bar> and <footer> are known as the `extra` sections.
-/// What the above means is that if the screen size is small enough we hide those sections first.
-///
-/// The rough IDLE screen will look something like this:
-///
-///  ------------------------
-/// |  <title>               |
-/// |        <mode>          |
-/// |                        |
-/// |        <lang>          |
-/// |     <typing_area>      |
-/// |                        |
-/// |       <cmd_bar>        |
-/// |               <footer> |
-///  ------------------------
-///
-fn render_idle_screen(frame: &mut Frame, app: &mut App, theme: &Theme, layout: AppLayout) {
-    // title
-    if let Some(rect) = layout.title_area {
-        let title = title::create_title(app, theme);
-        frame.render_widget(title, rect);
-    }
-
-    // action bar
-    if let Some(rect) = layout.mode_bar_area {
-        let mode_line = mode_bar::create_mode_line(app, theme, rect.height, rect.width);
-        frame.render_widget(mode_line, rect);
-    }
-
-    // typing area
-    render_text(frame, app, theme, &layout);
-
-    // commands
-    if layout.show_command_bar {
-        let commands_area = command_bar::create_command_area(theme);
-        frame.render_widget(commands_area, layout.command_area);
-    }
-
-    // footer
-    if layout.show_footer {
-        let footer_element = footer::create_footer_element(theme);
-        frame.render_widget(footer_element, layout.footer_area);
-    }
-}
-
-/// Render the typing screen. This only renders when actively typing (`TypingStatus::InProgress`)
-/// The rough screen will look something like this:
-///
-///  ------------------------
-/// |  <title>               |
-/// |                        |
-/// |                        |
-/// |     <mode_bar>         |
-/// |     <typing_area>      |
-/// |                        |
-/// |                        |
-/// |                        |
-///  ------------------------
-///
-fn render_typing_screen(frame: &mut Frame, app: &mut App, theme: &Theme, layout: AppLayout) {
-    // title
-    if let Some(rect) = layout.title_area {
-        let title = title::create_title(app, theme);
-        frame.render_widget(title, rect);
-    }
-
-    // typing area
-    render_text(frame, app, theme, &layout);
-}
-
-fn render_text(frame: &mut Frame, app: &mut App, theme: &Theme, layout: &AppLayout) {
-    if app.menu.is_open() {
-        return;
-    }
-    let cursor = typing_area::render(frame, app, theme, layout.center_area);
-    let is_covered = app.modal.is_some() || app.leaderboard.is_some();
+    let cursor = typing_area::render(frame, app, &theme.faded(1.0 - view.text), layout.text);
     if let Some(cursor) = cursor
-        && !is_covered
+        && has_cursor
     {
         frame.set_cursor_position(cursor);
     }
 }
 
-/// Render the results screen. This render when the typing test is completed (`TypingStatus::Completed`)
-/// The way this looks varies depending on the current `ResultsVariant`.
-fn render_results_screen(frame: &mut Frame, app: &mut App, theme: &Theme, layout: ResultsLayout) {
-    Results::render(frame, app, theme, layout);
-}
-
-/// Tries to render any of the apps overlays
-fn try_render_overlays(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    let leaderboard_is_open = app.leaderboard.is_some();
-    // modal overlay
-    if let Some(ref modal) = app.modal {
-        ModalDialog::render(frame, modal, theme, area);
+fn render_size_warning(frame: &mut Frame, theme: &Theme) {
+    let area = frame.area();
+    if area.height < 2 || area.width < 1 {
         return;
     }
-
-    // leaderboard overlay
-    if leaderboard_is_open {
-        LeaderboardOverlay::render(frame, app, theme, area);
-        return;
-    }
-
-    // menu overlay
-    if !leaderboard_is_open && app.menu.is_open() {
-        Picker::render(frame, app, theme, area);
-    }
-
-    // notification overlay (if any or we are not hiding them)
-    if !app.config.should_hide_notifications() {
-        NotificationComponent::render(frame, theme, area);
-    }
+    let (warning, width) =
+        size_warning::create_size_warning_element(theme, area.height, area.width);
+    frame.render_widget(warning, layout::centered_rect(width, 2, area));
 }

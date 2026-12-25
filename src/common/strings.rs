@@ -46,9 +46,31 @@ pub fn fuzzy_match(text: &str, pattern: &str) -> bool {
     false
 }
 
+/// How well a text matches what somebody searches for. Lower is better, None is not at all.
+pub fn match_rank(text: &str, pattern: &str) -> Option<u8> {
+    let (text, pattern) = (text.to_lowercase(), pattern.to_lowercase());
+    if text == pattern {
+        return Some(0);
+    }
+    if text.starts_with(&pattern) {
+        return Some(1);
+    }
+    let is_word_start = |(at, _)| {
+        let before: Option<char> = text[..at].chars().next_back();
+        before.is_none_or(|chr| !chr.is_alphanumeric())
+    };
+    if text.match_indices(&pattern).any(is_word_start) {
+        return Some(2);
+    }
+    if text.contains(&pattern) {
+        return Some(3);
+    }
+    fuzzy_match(&text, &pattern).then_some(4)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{format_timestamp, fuzzy_match};
+    use super::{format_timestamp, fuzzy_match, match_rank};
     use std::time::{Duration, UNIX_EPOCH};
 
     #[test]
@@ -103,5 +125,21 @@ mod tests {
         assert!(fuzzy_match("gruvbox-dark", "gbd"));
         assert!(fuzzy_match("Solarized Light", "sl"));
         assert!(!fuzzy_match("nord", "nz"));
+    }
+
+    #[test]
+    fn better_matches_have_a_lower_rank() {
+        let texts = [
+            "Nord",
+            "Nord Light",
+            "One Nord",
+            "Winord",
+            "Neon Orchid",
+            "Gruvbox",
+        ];
+        let ranks = texts.map(|text| match_rank(text, "nord"));
+        let expected = [Some(0), Some(1), Some(2), Some(3), Some(4), None];
+        assert_eq!(ranks, expected);
+        assert_eq!(match_rank("ñandú", "ú"), Some(3));
     }
 }

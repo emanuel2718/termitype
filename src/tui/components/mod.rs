@@ -1,10 +1,11 @@
-pub mod command_bar;
-pub mod footer;
+pub mod chart;
+pub mod confetti;
+pub mod digits;
 pub mod leaderboard;
 pub mod modal_dialog;
 pub mod mode_bar;
 pub mod notifications;
-pub mod pickers;
+pub mod picker;
 pub mod results;
 pub mod size_warning;
 pub mod title;

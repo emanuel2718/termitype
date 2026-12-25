@@ -13,6 +13,8 @@ numbers compare `main` at `e73bae9` (before) to this version (after). Both were 
 | 200x60, 30 seconds, median | 2085 µs | 76 µs | 28x |
 | 80x24, 5000 words, median | 3862 µs | 73 µs | 53x |
 | 200x60, 5000 words, median | 3994 µs | 74 µs | 54x |
+| 200x60, first 20 keys, while the screen fades, median | 2033 µs | 104 µs | 20x |
+| 200x60, first 20 keys, while the screen fades, slowest 1% | 2564 µs | 756 µs | 3.4x |
 
 It no longer depends on the size of the terminal or the length of the test. About 50 µs of what is
 left are the pseudo-terminal itself: that is what a C program takes that does nothing but send each
@@ -22,15 +24,15 @@ key back. termitype's own code, from the decoded key to the finished output, tak
 | :--- | ---: | ---: | ---: |
 | Idle: CPU time per second | 614 µs | 0 | |
 | Idle: wakeups per second | 31 | 0 | |
-| Idle: memory | 3280 KiB | 1728 KiB | 1.9x |
+| Idle: memory | 3280 KiB | 1536 KiB | 2.1x |
 | Typing at 120 WPM: CPU time per second | 14.2 ms | 0.75 ms | 19x |
 | Typing at 120 WPM: instructions per second | 53.3 M | 0.38 M | 139x |
-| Typing at 120 WPM: memory | 3808 KiB | 1824 KiB | 2.1x |
+| Typing at 120 WPM: memory | 3808 KiB | 1632 KiB | 2.3x |
 | Typing at 800 WPM, 5000 words: CPU time per second | 269 ms | 3.8 ms | 71x |
-| Typing at 800 WPM, 5000 words: memory | 10960 KiB | 2560 KiB | 4.3x |
+| Typing at 800 WPM, 5000 words: memory | 10960 KiB | 2368 KiB | 4.6x |
 | Output for a correct letter | 75 bytes | 1 byte | 75x |
-| 1000 keys at once | 5.1 ms | 1.3 ms | 3.9x |
-| Binary | 3945 KiB | 1938 KiB | 2.0x |
+| 1000 keys at once | 5.5 ms | 1.2 ms | 4.7x |
+| Binary | 3945 KiB | 1874 KiB | 2.1x |
 | `termitype --version` | 2.7 ms | 1.5 ms | 1.8x |
 | Launch until the first screen | 19.8 ms | 10.3 ms | 1.9x |
 
@@ -68,6 +70,16 @@ letters changed, the view remembers where lines break, and only those cells are 
 and resets them after it. `src/tui/screen.rs` keeps track of both, so the echo of a correct letter
 is just the letter. Everything goes out in one write, and larger updates ask the terminal to
 [paint them at once](https://gist.github.com/christianparpart/d8a62cc1ab659194337d73e399004036).
+
+**Animations end.** Changes fade in and out at 60 frames per second for at most 0.2 seconds, the
+results take 0.65 and confetti 1.8. Then there are no frames any more, so an idle app still uses no
+CPU at all. A key never waits for an animation: its letter is sent at once, and the next frame
+carries on from there. See `src/tui/renderer.rs`.
+
+**Let the kernel watch.** On Omarchy termitype changes its colors along with the desktop. It neither
+asks for them again and again nor has a thread for that. The kernel reports a new theme with the
+signal that terminals send when their size changes, and the app wakes up from that anyway. See
+`src/desktop.rs`.
 
 **Prepare at compile time.** 438 themes and all word lists were parsed from text files at run time.
 `build.rs` turns them into tables that need no parsing, no allocation and less space.

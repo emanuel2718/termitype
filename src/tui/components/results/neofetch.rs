@@ -35,7 +35,7 @@ fn hostname() -> &'static str {
     })
 }
 
-pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let height = area.height;
     let width = area.width;
     let summary = app.tracker.summary();
@@ -59,11 +59,11 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         true => APP_NAME.to_string(),
         false => hostname().to_string(),
     };
-    let ascii_style = Style::default().fg(theme.warning());
-    let header_style = Style::default().fg(theme.success());
-    let label_style = Style::default().fg(theme.warning());
+    let ascii_style = Style::default().fg(theme.main());
+    let header_style = Style::default().fg(theme.main()).bold();
+    let label_style = Style::default().fg(theme.main());
     let value_style = Style::default().fg(theme.fg());
-    let dim_style = Style::default().fg(theme.muted());
+    let dim_style = Style::default().fg(theme.sub());
 
     let mode_str = if app.config.current_mode().is_time_mode() {
         format!("Time ({}s)", app.config.current_mode().value())
@@ -77,7 +77,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let wpm_str = format!("{:.0}", summary.wpm);
     let raw_wpm_str = format!("{:.0}", summary.raw_wpm());
     let duration_str = format!("{:.1}s", summary.elapsed_time.as_secs_f64());
-    let accuracy_str = format!("{:.0}%", summary.accuracy * 100.0);
+    let accuracy_str = format!("{:.0}%", (summary.accuracy * 100.0).floor());
     let consistency_str = format!("{:.0}%", summary.consistency);
     let keystrokes_str = format!("{} ({})", summary.correct_chars, total_keystrokes);
     let correct_str = format!("{}", summary.correct_chars);

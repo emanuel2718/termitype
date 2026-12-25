@@ -1,7 +1,11 @@
 use crate::{
-    common::colorscheme::{self, COLOR_COUNT},
+    common::{
+        color::{self, mix},
+        colorscheme::{self, COLOR_COUNT},
+    },
     config::Config,
     constants::DEFAULT_THEME,
+    desktop,
     error::AppError,
 };
 use anyhow::Result;
@@ -115,10 +119,58 @@ impl std::str::FromStr for ColorSupport {
     }
 }
 
+/// The part a color plays in the interface. All of them come from the colors of the theme, so that
+/// every one of the bundled themes gets the same hierarchy: one color to look at, text, and two
+/// steps of things that are there but do not ask for attention.
+#[derive(Debug, Clone, Copy)]
+struct Roles {
+    main: Color,
+    sub: Color,
+    faint: Color,
+    surface: Color,
+    extra: Color,
+}
+
+impl Roles {
+    /// Main colors have to be readable, which not every color of every theme is
+    const MIN_MAIN_CONTRAST: f64 = 3.0;
+    const MIN_SUB_CONTRAST: f64 = 3.0;
+
+    fn new(colors: &[Color; COLOR_COUNT]) -> Self {
+        let get = |color: ThemeColor| colors[color as usize];
+        let (bg, fg) = (get(ThemeColor::Background), get(ThemeColor::Foreground));
+        let main = [
+            ThemeColor::Highlight,
+            ThemeColor::Accent,
+            ThemeColor::Primary,
+            ThemeColor::Info,
+        ]
+        .map(get)
+        .into_iter()
+        .find(|color| color::contrast(*color, bg) >= Self::MIN_MAIN_CONTRAST)
+        .unwrap_or(fg);
+        let sub = [0.45, 0.52, 0.6, 0.7]
+            .map(|amount| mix(bg, fg, amount))
+            .into_iter()
+            .find(|color| color::contrast(*color, bg) >= Self::MIN_SUB_CONTRAST)
+            .unwrap_or(fg);
+        Self {
+            main,
+            sub,
+            faint: mix(bg, fg, 0.18),
+            surface: mix(bg, fg, 0.07),
+            extra: mix(get(ThemeColor::Error), bg, 0.4),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub id: Arc<str>,
     colors: [Color; COLOR_COUNT],
+    roles: Roles,
+    /// Leaves the background to the terminal, which may be transparent
+    is_see_through: bool,
     revision: u64,
 }
 
@@ -146,11 +198,22 @@ impl Theme {
         Ok(Self::from_rgb(name, &colors))
     }
 
-    fn from_rgb(name: impl Into<Arc<str>>, colors: &[[u8; 3]; COLOR_COUNT]) -> Self {
+    pub fn from_rgb(name: impl Into<Arc<str>>, colors: &[[u8; 3]; COLOR_COUNT]) -> Self {
+        let colors = colors.map(|[r, g, b]| Color::Rgb(r, g, b));
         Self {
             id: name.into(),
-            colors: colors.map(|[r, g, b]| Color::Rgb(r, g, b)),
+            roles: Roles::new(&colors),
+            colors,
+            is_see_through: false,
             revision: next_theme_revision(),
+        }
+    }
+
+    /// The same theme on top of the background of the terminal
+    pub fn see_through(self) -> Self {
+        Self {
+            is_see_through: true,
+            ..self
         }
     }
 
@@ -173,12 +236,80 @@ impl Theme {
                 Color::DarkGray,     // SelectionBg
                 Color::White,        // SelectionFg
             ],
+            roles: Roles {
+                main: Color::LightCyan,
+                sub: Color::DarkGray,
+                faint: Color::DarkGray,
+                surface: Color::Black,
+                extra: Color::LightRed,
+            },
+            is_see_through: false,
             revision: 0,
         }
     }
 
+    /// A step on the way from this theme to another one, or all of the way for an `amount` of 1
+    pub fn blend(&self, target: &Self, amount: f64) -> Self {
+        let mut colors = self.colors;
+        for (color, target) in colors.iter_mut().zip(target.colors) {
+            *color = mix(*color, target, amount);
+        }
+        Self {
+            id: target.id.clone(),
+            roles: self.roles.blend(&target.roles, amount),
+            colors,
+            is_see_through: target.is_see_through,
+            revision: next_theme_revision(),
+        }
+    }
+
+    /// The theme with everything but the background fading into it. Nothing is left at 1
+    pub fn faded(&self, amount: f64) -> Self {
+        if amount <= 0.0 {
+            return self.clone();
+        }
+        let bg = self.get(ThemeColor::Background);
+        let blank = Self {
+            colors: [bg; COLOR_COUNT],
+            roles: Roles {
+                main: bg,
+                sub: bg,
+                faint: bg,
+                surface: bg,
+                extra: bg,
+            },
+            ..self.clone()
+        };
+        self.blend(&blank, amount)
+    }
+
+    /// The color that is worth looking at. There should not be much of it
+    pub fn main(&self) -> Color {
+        self.roles.main
+    }
+    /// Text that can wait: labels, hints, and words that are not typed yet
+    pub fn sub(&self) -> Color {
+        self.roles.sub
+    }
+    /// Lines and borders
+    pub fn faint(&self) -> Color {
+        self.roles.faint
+    }
+    /// The background of things that lie on top of the background
+    pub fn surface(&self) -> Color {
+        self.roles.surface
+    }
+    /// Letters that do not belong to the text at all
+    pub fn extra(&self) -> Color {
+        self.roles.extra
+    }
+
     pub fn bg(&self) -> Color {
-        self.get(ThemeColor::Background)
+        if self.is_see_through {
+            Color::Reset
+        } else {
+            self.get(ThemeColor::Background)
+        }
     }
     pub fn fg(&self) -> Color {
         self.get(ThemeColor::Foreground)
@@ -221,7 +352,19 @@ impl Theme {
     }
 
     pub fn border(&self) -> Color {
-        self.muted()
+        self.faint()
+    }
+}
+
+impl Roles {
+    fn blend(&self, target: &Self, amount: f64) -> Self {
+        Self {
+            main: mix(self.main, target.main, amount),
+            sub: mix(self.sub, target.sub, amount),
+            faint: mix(self.faint, target.faint, amount),
+            surface: mix(self.surface, target.surface, amount),
+            extra: mix(self.extra, target.extra, amount),
+        }
     }
 }
 
@@ -247,7 +390,10 @@ impl ThemeManager {
     pub fn init_from_config(&self, config: &Config) -> Result<()> {
         let theme = config.current_theme();
         let theme_name = theme.as_deref().unwrap_or(DEFAULT_THEME);
-        let resolved = self.get_theme_or_fallback(theme_name);
+        // the settings may be from another computer, where there is a desktop to follow
+        let resolved = self
+            .get_theme(theme_name)
+            .unwrap_or_else(|_| self.get_theme_or_fallback(DEFAULT_THEME));
         *self.current_theme.write().unwrap() = Some(resolved);
         Ok(())
     }
@@ -267,6 +413,10 @@ impl ThemeManager {
     pub fn get_theme(&self, name: &str) -> Result<ThemeHandle> {
         if name == "Fallback" {
             return Ok(fallback_theme_handle());
+        }
+        // this one can be different every time
+        if name == desktop::THEME_NAME {
+            return desktop::load_theme().map(Arc::new);
         }
 
         // get with read lock first
@@ -346,7 +496,35 @@ impl ThemeManager {
     }
 
     pub fn available_themes(&self) -> Vec<String> {
-        crate::assets::list_themes()
+        let mut themes = crate::assets::list_themes();
+        if desktop::has_theme() {
+            themes.insert(0, desktop::THEME_NAME.to_string());
+        }
+        themes
+    }
+
+    /// Catches up with the desktop, if its theme is what we use
+    pub fn reload_desktop_theme(&self) {
+        let is_in_use = |slot: &RwLock<Option<ThemeHandle>>| {
+            let theme = slot.read().unwrap();
+            theme
+                .as_ref()
+                .is_some_and(|theme| theme.id() == desktop::THEME_NAME)
+        };
+        for slot in [&self.current_theme, &self.preview_theme] {
+            // While the desktop replaces the file there may be none, but then we get woken up again.
+            // If it is still the same theme then only the size of the terminal has changed.
+            if is_in_use(slot)
+                && let Ok(theme) = desktop::load_theme()
+                && slot
+                    .read()
+                    .unwrap()
+                    .as_ref()
+                    .is_none_or(|current| current.colors != theme.colors)
+            {
+                *slot.write().unwrap() = Some(Arc::new(theme));
+            }
+        }
     }
 
     pub fn color_support(&self) -> ColorSupport {
@@ -376,7 +554,9 @@ impl ThemeManager {
         }
         let theme = Arc::new(Theme {
             id: Arc::from("Random"),
+            roles: Roles::new(&colors),
             colors,
+            is_see_through: false,
             revision: next_theme_revision(),
         });
         *self.current_theme.write().unwrap() = Some(theme);
@@ -422,6 +602,10 @@ pub fn cancel_theme_preview() {
 
 pub fn available_themes() -> Vec<String> {
     theme_manager().available_themes()
+}
+
+pub fn reload_desktop_theme() {
+    theme_manager().reload_desktop_theme()
 }
 
 pub fn use_random_theme() -> Result<(), AppError> {
@@ -495,5 +679,45 @@ selection-foreground = #ffffff
     fn test_parse_incomplete_colorscheme() {
         let content = "background = #000000\nforeground = #ffffff";
         assert!(Theme::from_colorscheme("test", content).is_err());
+    }
+
+    #[test]
+    fn test_every_theme_is_readable() {
+        for name in crate::assets::list_themes() {
+            let theme = ThemeManager::new().get_theme(&name).unwrap();
+            let bg = theme.get(ThemeColor::Background);
+            // a theme can not do better than its own text
+            let limit = color::contrast(theme.fg(), bg);
+            for (role, color, wanted) in [("main", theme.main(), 3.0), ("sub", theme.sub(), 3.0)] {
+                let contrast = color::contrast(color, bg);
+                assert!(
+                    contrast >= f64::min(wanted, limit),
+                    "{name}: {role} has a contrast of {contrast:.1}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_blend() {
+        let manager = ThemeManager::new();
+        let from = manager.get_theme("tokyonight").unwrap();
+        let to = manager.get_theme("Catppuccin Latte").unwrap();
+        for color in ThemeColor::all() {
+            assert_eq!(from.blend(&to, 0.0).get(*color), from.get(*color));
+            assert_eq!(from.blend(&to, 1.0).get(*color), to.get(*color));
+        }
+        assert_eq!(from.blend(&to, 1.0).main(), to.main());
+        assert_eq!(from.faded(1.0).main(), from.bg());
+        assert_eq!(from.faded(1.0).bg(), from.bg());
+    }
+
+    #[test]
+    fn test_see_through_theme_leaves_the_background_alone() {
+        let theme = Theme::from_colorscheme("test", COLORSCHEME)
+            .unwrap()
+            .see_through();
+        assert_eq!(theme.bg(), Color::Reset);
+        assert_eq!(theme.get(ThemeColor::Background), Color::Rgb(0, 0, 0));
     }
 }

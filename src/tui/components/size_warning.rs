@@ -21,12 +21,12 @@ pub fn create_size_warning_element<'a>(
     let height_color = if height < 8 {
         theme.error()
     } else {
-        theme.success()
+        theme.fg()
     };
     let width_color = if width < 35 {
         theme.error()
     } else {
-        theme.success()
+        theme.fg()
     };
 
     let second_line = Line::from(vec![

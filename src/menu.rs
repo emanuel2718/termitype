@@ -1,7 +1,7 @@
 use crate::{
     actions::{self, Action},
     builders::menu_builder,
-    common::strings::fuzzy_match,
+    common::strings::match_rank,
     config::Config,
     error::AppError,
     theme,
@@ -116,6 +116,11 @@ impl MenuItem {
         self.description.as_ref().unwrap_or(&self.label).to_string()
     }
 
+    pub fn name(&self) -> &str {
+        &self.label
+    }
+
+    /// The name together with the key for it
     pub fn get_label(&self) -> String {
         if let Some(shortcut) = self.shortcut {
             format!("{} [{}]", self.label, shortcut)
@@ -194,34 +199,40 @@ impl MenuContent {
         if query.is_empty() {
             self.items.iter().collect()
         } else {
-            let query = query.to_lowercase();
-            self.items
+            let mut matches: Vec<(u8, &MenuItem)> = self
+                .items
                 .iter()
-                .filter(|item| {
-                    if item.is_disabled {
-                        return false;
-                    }
-                    let label_target = if self.is_cmd_palette {
-                        item.get_description()
-                    } else {
-                        item.get_label()
-                    };
-                    let label_matches = fuzzy_match(&label_target, &query);
-                    let tag_matches = fuzzy_match(&item.get_tag(), &query);
-                    let full_display_matches = if self.is_cmd_palette {
-                        let full_display = if let Some(tag) = &item.tag {
-                            format!("{tag}: {label_target}")
-                        } else {
-                            label_target.clone()
-                        };
-                        fuzzy_match(&full_display, &query)
-                    } else {
-                        false
-                    };
-                    label_matches || tag_matches || full_display_matches
-                })
-                .collect()
+                .filter(|item| !item.is_disabled)
+                .filter_map(|item| Some((self.rank(item, query)?, item)))
+                .collect();
+            // keeps the order of those that match equally well
+            matches.sort_by_key(|(rank, _)| *rank);
+            matches.into_iter().map(|(_, item)| item).collect()
         }
+    }
+
+    /// How well an item matches a search. The best ones have the lowest rank
+    fn rank(&self, item: &MenuItem, query: &str) -> Option<u8> {
+        // whoever searches for a name wants that, and not everything that has something to do with
+        // it. So anything else comes after the names.
+        const OTHER: u8 = 10;
+        let label = if self.is_cmd_palette {
+            item.get_description()
+        } else {
+            item.get_label()
+        };
+        let tag = item.get_tag();
+        let label_rank = match_rank(&label, query);
+        let tag_rank = match_rank(&tag, query).map(|rank| rank + OTHER);
+        let full_rank = if self.is_cmd_palette {
+            match_rank(&format!("{tag}: {label}"), query).map(|rank| rank + OTHER)
+        } else {
+            None
+        };
+        [label_rank, tag_rank, full_rank]
+            .into_iter()
+            .flatten()
+            .min()
     }
 
     pub fn find_by_shortcut(&self, shortcut: char) -> Option<(usize, &MenuItem)> {
@@ -495,8 +506,15 @@ impl Menu {
         let ui_height = self.ui_height;
         // when the search change try to keep current selection
         if let Some(menu) = self.current_menu_mut() {
-            if menu.is_cmd_palette && query.is_empty() {
+            if menu.is_cmd_palette {
+                // enter runs the best match, whatever that is by now
                 menu.reset_selection(ui_height);
+                let best = menu.items(&query).first().copied().cloned();
+                if let Some(idx) =
+                    best.and_then(|best| menu.items.iter().position(|item| *item == best))
+                {
+                    menu.set_current_index(idx);
+                }
             } else {
                 let items = menu.items(&query);
                 if items.is_empty() {

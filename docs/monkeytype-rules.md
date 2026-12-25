@@ -35,6 +35,15 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 | The live WPM changes once a second and starts at 0. | It showed 120 after one letter. |
 | A test does not count if it has less than 15 seconds or 10 words, if nothing was typed in the last 5 seconds, or if it is a repetition of the same words. | Such results went to the leaderboard. |
 
+## Looks
+
+| Rule | Before |
+| :--- | :--- |
+| While you type there is only the text, its progress and your speed. The rest comes back after the test. | Everything stayed on the screen. |
+| Text that you have not typed yet is dim, what you typed is bright, and mistakes are red. | Untyped text was the brightest thing on the screen, and typed text was green. |
+| The results show speed, raw speed and mistakes over time, and the characters as `correct/incorrect/extra/missed`. | Speed only |
+| They tell you if you beat your best result with the same settings, with confetti. | Missing |
+
 ## Words
 
 | Rule | Before |

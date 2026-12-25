@@ -3,9 +3,12 @@
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use ratatui::{layout::Position, style::Color};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::{
+    sync::{Mutex, MutexGuard, PoisonError},
+    time::Instant,
+};
 use termitype::{
-    app::App,
+    app::{App, Record},
     cli::Cli,
     config::{Config, Mode},
     theme,
@@ -38,8 +41,21 @@ impl Terminal {
         }
     }
 
+    fn animated(words: &str, size: (u16, u16)) -> Self {
+        let count = words.split_whitespace().count();
+        Self {
+            renderer: Renderer::new(true),
+            ..Self::new(Some(words), Mode::with_words(count), size)
+        }
+    }
+
     fn render(&mut self) {
-        self.renderer.render(&mut self.screen, &mut self.app);
+        self.render_at(Instant::now());
+    }
+
+    fn render_at(&mut self, now: Instant) {
+        self.renderer
+            .render_at(&mut self.screen, &mut self.app, now);
         self.update.clear();
         self.screen.flush(&mut self.update).unwrap();
         self.emulator.process(&self.update);
@@ -49,6 +65,20 @@ impl Terminal {
         for chr in text.chars() {
             self.app.type_char(chr);
         }
+    }
+
+    /// Lets time go by until nothing moves any more. Returns the number of frames that took.
+    fn finish_animations(&mut self) -> usize {
+        let mut now = Instant::now();
+        for frame in 0.. {
+            let Some(wait) = self.renderer.time_to_next_frame(now) else {
+                return frame;
+            };
+            now += wait;
+            self.render_at(now);
+            assert!(frame < 1000, "this never ends");
+        }
+        unreachable!()
     }
 
     /// Compares what the emulator shows to a frame that is drawn from scratch
@@ -78,8 +108,8 @@ impl Terminal {
                 if symbol != " " {
                     use ratatui::style::Modifier;
                     assert_eq!(shown.fgcolor(), to_vt100(cell.fg), "{place} {symbol}");
-                    let is_dim = cell.modifier.contains(Modifier::DIM);
-                    assert_eq!(shown.dim(), is_dim, "{place} {symbol}");
+                    let is_bold = cell.modifier.contains(Modifier::BOLD);
+                    assert_eq!(shown.bold(), is_bold, "{place} {symbol}");
                     let is_underlined = cell.modifier.contains(Modifier::UNDERLINED);
                     assert_eq!(shown.underline(), is_underlined, "{place} {symbol}");
                 }
@@ -292,4 +322,136 @@ fn a_timed_test_never_runs_out_of_words() {
     let tracker = &terminal.app.tracker;
     assert!(tracker.words.len() > first_words * 2);
     assert!(tracker.completed_words() > first_words || tracker.should_complete());
+}
+
+/// Whatever moved, in the end it has to look as if nothing ever did
+#[test]
+fn animations_end_where_they_should() {
+    let _theme = use_theme();
+    for size in [(100, 30), (80, 24), (50, 16), (35, 8)] {
+        let mut terminal = Terminal::animated("hello world", size);
+        terminal.render();
+        assert_eq!(
+            terminal.finish_animations(),
+            0,
+            "the first frame is complete"
+        );
+        terminal.assert_is_up_to_date("start");
+
+        terminal.type_str("hel");
+        terminal.render();
+        assert!(terminal.finish_animations() > 1);
+        terminal.assert_is_up_to_date("typing");
+
+        theme::set_as_preview_theme("Catppuccin Latte").unwrap();
+        terminal.render();
+        assert!(terminal.finish_animations() > 1);
+        terminal.assert_is_up_to_date("other theme");
+        theme::cancel_theme_preview();
+        terminal.render();
+        terminal.finish_animations();
+
+        terminal.type_str("lo world");
+        assert!(terminal.app.tracker.check_completion());
+        terminal.render();
+        terminal.app.record = Some(Record {
+            wpm: 90,
+            previous: Some(80),
+        });
+        terminal.render();
+        assert!(terminal.finish_animations() > 1);
+        terminal.assert_is_up_to_date("results");
+
+        terminal.app.restart().unwrap();
+        terminal.render();
+        assert!(terminal.finish_animations() > 1);
+        terminal.assert_is_up_to_date("new test");
+    }
+}
+
+/// Keys do not wait for the animation, and the animation does not get in their way
+#[test]
+fn typing_during_an_animation() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    terminal.render();
+    terminal.type_str("h");
+    let start = Instant::now();
+    terminal.render_at(start);
+    assert!(terminal.renderer.time_to_next_frame(start).is_some());
+    for letter in ["e", "l", "l"] {
+        terminal.type_str(letter);
+        terminal.render_at(start);
+        assert_eq!(terminal.update, letter.as_bytes());
+    }
+    terminal.finish_animations();
+    terminal.assert_is_up_to_date("after the animation");
+}
+
+/// An app that nobody uses must not do anything, no matter what is on the screen
+#[test]
+fn nothing_moves_without_a_reason() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    terminal.render();
+    for text in ["h", "ello worl", "d"] {
+        terminal.type_str(text);
+        terminal.app.tracker.check_completion();
+        terminal.render();
+        terminal.finish_animations();
+        assert_eq!(terminal.renderer.time_to_next_frame(Instant::now()), None);
+        terminal.render();
+        assert_eq!(terminal.update, b"");
+    }
+}
+
+/// Every screen has to cope with every size
+#[test]
+fn everything_fits_on_every_screen() {
+    use termitype::{
+        actions::{Action, handle_action},
+        menu::MenuContext,
+        modal::ModalContext,
+        variants::ResultsVariant,
+    };
+    let _theme = use_theme();
+    let screens: [&[Action]; 9] = [
+        &[],
+        &[Action::MenuOpen(MenuContext::Root)],
+        &[Action::MenuOpen(MenuContext::Themes)],
+        &[Action::MenuOpen(MenuContext::Cursor)],
+        &[Action::MenuOpen(MenuContext::Ascii)],
+        &[Action::MenuOpen(MenuContext::About)],
+        &[
+            Action::CommandPaletteOpen,
+            Action::MenuUpdateSearch("a search that is longer than the box is wide".repeat(2)),
+        ],
+        &[Action::ModalOpen(ModalContext::CustomTime)],
+        &[Action::ModalOpen(ModalContext::ExitConfirmation)],
+    ];
+    let variants = [
+        ResultsVariant::Graph,
+        ResultsVariant::Neofetch,
+        ResultsVariant::Minimal,
+    ];
+    for width in [1, 34, 35, 36, 45, 59, 60, 64, 79, 80, 100, 101, 250] {
+        for height in [1, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 30, 70] {
+            for actions in screens {
+                let words = "hello world";
+                let mut terminal = Terminal::new(Some(words), Mode::with_words(2), (width, height));
+                for action in actions {
+                    handle_action(&mut terminal.app, action.clone()).unwrap();
+                }
+                terminal.render();
+            }
+            for variant in variants {
+                let mut terminal =
+                    Terminal::new(Some("hello"), Mode::with_words(1), (width, height));
+                terminal.app.config.change_results_variant(variant);
+                terminal.type_str("hello");
+                assert!(terminal.app.tracker.check_completion());
+                terminal.render();
+            }
+        }
+    }
 }

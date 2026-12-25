@@ -301,6 +301,25 @@ impl Db {
         Ok(id)
     }
 
+    /// The highest speed so far in tests with the same settings as this one
+    pub fn best_wpm(&self, result: &LeaderboardResult) -> AppResult<Option<u16>> {
+        let best: Option<f64> = self.conn.query_row(
+            "SELECT MAX(wpm) FROM results
+             WHERE mode_kind = ?1 AND mode_value = ?2 AND language = ?3
+               AND numbers = ?4 AND punctuation = ?5 AND symbols = ?6",
+            params![
+                result.mode_kind,
+                result.mode_value,
+                result.language,
+                result.numbers,
+                result.punctuation,
+                result.symbols,
+            ],
+            |row| row.get(0),
+        )?;
+        Ok(best.map(|wpm| wpm.round() as u16))
+    }
+
     pub fn reset(&self) -> AppResult<usize> {
         let affected_rows = self.conn.execute("DELETE FROM results", [])?;
         log_info!("DB: reset database, deleted {affected_rows} results");
@@ -452,6 +471,33 @@ mod tests {
              VALUES (?, ?, ?, ?, 0, ?, 100, 0, 0, 0, 0, ?)",
             params![mode_kind, mode_value, language, wpm, accuracy, created_at_str],
         ).unwrap();
+    }
+
+    #[test]
+    fn test_best_wpm_has_the_same_settings() {
+        let mut db = create_test_db();
+        let mut result = Db::build_result(
+            &Config::default(),
+            &Tracker::new("a".to_string(), Mode::with_time(30)),
+        );
+        assert_eq!(db.best_wpm(&result).unwrap(), None);
+        for wpm in [80, 92, 85] {
+            result.wpm = wpm;
+            db.write_result(result.clone()).unwrap();
+        }
+        assert_eq!(db.best_wpm(&result).unwrap(), Some(92));
+        for change in [
+            |result: &mut LeaderboardResult| result.mode_value = 60,
+            |result: &mut LeaderboardResult| result.mode_kind = "Words".to_string(),
+            |result: &mut LeaderboardResult| result.language = "spanish".to_string(),
+            |result: &mut LeaderboardResult| result.numbers = true,
+            |result: &mut LeaderboardResult| result.symbols = true,
+            |result: &mut LeaderboardResult| result.punctuation = true,
+        ] {
+            let mut other = result.clone();
+            change(&mut other);
+            assert_eq!(db.best_wpm(&other).unwrap(), None);
+        }
     }
 
     #[test]

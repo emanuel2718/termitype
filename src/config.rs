@@ -6,6 +6,7 @@ use crate::{
         DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_LINE_COUNT, DEFAULT_THEME,
         DEFAULT_TIME_MODE_DURATION_IN_SECS, DEFAULT_WORD_MODE_COUNT,
     },
+    desktop,
     error::AppError,
     persistence::Persistence,
     theme::Theme,
@@ -25,6 +26,7 @@ pub enum Setting {
     ShowNotifications,
     ShowHostname,
     SaveResults,
+    Animations,
 }
 
 impl Setting {
@@ -225,10 +227,39 @@ pub struct ConfigState {
     pub hide_hostname: bool,
     #[serde(default)]
     pub no_save: bool,
+    #[serde(default)]
+    pub hide_animations: bool,
 }
 
 const fn default_line_count() -> u8 {
     DEFAULT_LINE_COUNT
+}
+
+/// The one of the desktop, so that termitype fits in right from the start
+fn default_theme() -> &'static str {
+    if desktop::has_theme() {
+        desktop::THEME_NAME
+    } else {
+        DEFAULT_THEME
+    }
+}
+
+/// The theme with this name. The names of themes come from many places and look like it, so
+/// `rose-pine-dawn` finds `Rose Pine Dawn` too.
+fn find_theme(name: &str) -> Option<String> {
+    let simplify = |name: &str| -> String {
+        name.chars()
+            .filter(|chr| chr.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let themes = crate::theme::available_themes();
+    let is_similar = |theme: &&String| simplify(theme) == simplify(name);
+    themes
+        .iter()
+        .find(|theme| *theme == name)
+        .or_else(|| themes.iter().find(is_similar))
+        .cloned()
 }
 
 impl Default for ConfigState {
@@ -241,7 +272,7 @@ impl Default for ConfigState {
             punctuation: false,
             lines: DEFAULT_LINE_COUNT,
             language: Some(DEFAULT_LANGUAGE.to_string()),
-            theme: Some(DEFAULT_THEME.to_string()),
+            theme: Some(default_theme().to_string()),
             ascii: Some(ascii::get_default_art_by_os().to_string()),
             cursor_variant: CursorVariant::default(),
             picker_variant: PickerVariant::default(),
@@ -250,6 +281,7 @@ impl Default for ConfigState {
             hide_notifications: false,
             hide_hostname: true,
             no_save: false,
+            hide_animations: false,
         }
     }
 }
@@ -270,7 +302,7 @@ impl Config {
             persistence,
         };
         if config.state.theme.is_none() {
-            config.state.theme = Some(DEFAULT_THEME.to_string());
+            config.state.theme = Some(default_theme().to_string());
         }
         config.apply_cli_args(cli);
         // the state file may be from a version with other languages
@@ -317,8 +349,8 @@ impl Config {
         }
 
         if let Some(theme_str) = &cli.theme {
-            if crate::assets::get_theme(theme_str).is_some() {
-                self.state.theme = Some(theme_str.clone())
+            if let Some(name) = find_theme(theme_str) {
+                self.state.theme = Some(name)
             } else if !self.state.hide_notifications && !cli.hide_notifications {
                 crate::notify_warning!(format!(
                     "Theme '{}' not found. Keeping current theme '{}'",
@@ -379,6 +411,10 @@ impl Config {
 
         if cli.no_save {
             self.state.no_save = true;
+        }
+
+        if cli.no_animations {
+            self.state.hide_animations = true;
         }
 
         if let Some(lines) = cli.visible_lines {
@@ -488,6 +524,10 @@ impl Config {
         self.state.hide_hostname
     }
 
+    pub fn should_hide_animations(&self) -> bool {
+        self.state.hide_animations
+    }
+
     pub fn can_save_results(&self) -> bool {
         !self.state.no_save
     }
@@ -501,6 +541,7 @@ impl Config {
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
             Setting::SaveResults => !self.state.no_save,
+            Setting::Animations => !self.state.hide_animations,
         }
     }
 
@@ -514,6 +555,7 @@ impl Config {
             Setting::ShowNotifications => self.state.hide_notifications = !self.state.hide_notifications,
             Setting::ShowHostname => self.state.hide_hostname = !self.state.hide_hostname,
             Setting::SaveResults => self.state.no_save = !self.state.no_save,
+            Setting::Animations => self.state.hide_animations = !self.state.hide_animations,
         };
         Ok(())
     }
@@ -548,6 +590,15 @@ mod tests {
 
         let default_words_mode = Mode::with_default_words();
         assert_eq!(default_words_mode.count(), Some(DEFAULT_WORD_MODE_COUNT))
+    }
+
+    #[test]
+    fn test_theme_names_are_forgiving() {
+        for name in ["Catppuccin Latte", "catppuccin-latte", "CatppuccinLatte"] {
+            assert_eq!(find_theme(name).as_deref(), Some("Catppuccin Latte"));
+        }
+        assert_eq!(find_theme("tokyonight").as_deref(), Some("tokyonight"));
+        assert_eq!(find_theme("no such theme"), None);
     }
 
     #[test]
@@ -694,5 +745,6 @@ mod tests {
         assert!(!Setting::ShowNotifications.should_trigger_restart());
         assert!(!Setting::ShowHostname.should_trigger_restart());
         assert!(!Setting::SaveResults.should_trigger_restart());
+        assert!(!Setting::Animations.should_trigger_restart());
     }
 }

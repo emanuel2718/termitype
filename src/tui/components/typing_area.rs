@@ -8,7 +8,10 @@ use crate::{
     config::Mode,
     theme::Theme,
     tracker::{Token, Tracker},
-    tui::screen::{Canvas, Frame, Ink},
+    tui::{
+        layout::{HEADER_HEIGHT, top_padding},
+        screen::{Canvas, Frame, Ink},
+    },
 };
 use ratatui::{
     layout::{Position, Rect},
@@ -16,9 +19,6 @@ use ratatui::{
 };
 use std::{io::Write, ops::Range};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-/// The line with the progress and the empty line below it
-const HEADER_HEIGHT: u16 = 2;
 
 const EVERYTHING: Range<usize> = 0..usize::MAX;
 
@@ -237,11 +237,6 @@ pub fn render_changes(
     cursor
 }
 
-/// Space above the text that centers it, a little bit higher than the middle
-fn top_padding(content_height: u16, height: u16) -> u16 {
-    (height.saturating_sub(content_height) / 2).saturating_sub(1)
-}
-
 /// Renders those of the `wanted` tokens that are on the line
 fn render_line(
     canvas: &mut impl Canvas,
@@ -259,7 +254,8 @@ fn render_line(
     let mut word = tracker.word_at(start);
     let mut is_word_wrong = tracker.is_word_wrong(word);
 
-    let pending = Ink::new(theme.fg()).dim();
+    // the same as in monkeytype: what is typed lights up, and only mistakes have a color
+    let pending = Ink::new(theme.sub());
     let mut x = area.x;
     for (idx, token) in (start..wanted.end).zip(tokens) {
         if token.target == ' ' {
@@ -271,11 +267,11 @@ fn render_line(
             let mut ink = if token.is_skipped || idx >= tracker.current_pos {
                 pending
             } else if token.is_extra_token() {
-                Ink::new(theme.error()).dim()
+                Ink::new(theme.extra())
             } else if token.is_wrong {
                 Ink::new(theme.error())
             } else {
-                Ink::new(theme.success())
+                Ink::new(theme.fg())
             };
             if is_word_wrong && token.target != ' ' {
                 ink = ink.underlined(theme.error());
@@ -317,11 +313,11 @@ fn render_header(
     if area.is_empty() {
         return shown_until;
     }
-    let end = if app.tracker.is_typing() {
+    let end = if app.tracker.in_progress() {
         render_progress(canvas, app, theme, area)
     } else {
-        let language = app.config.current_language();
-        let ink = Ink::new(theme.fg()).dim();
+        let language = app.config.current_language().to_lowercase();
+        let ink = Ink::new(theme.sub());
         let left = (area.width / 2).saturating_sub(language.width() as u16 / 2);
         put_str(canvas, area.x + left, area, &language, ink)
     };
@@ -346,12 +342,24 @@ fn render_progress(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rec
             tracker.words.len()
         ),
     };
-    if !app.config.should_hide_live_wpm() {
-        let _ = write!(rest, "  {:.0}", tracker.wpm());
-    }
     let length = 64 - rest.len();
-    let text = str::from_utf8(&text[..length]).unwrap_or_default();
-    put_str(canvas, area.x, area, text, Ink::new(theme.highlight()))
+    let progress = str::from_utf8(&text[..length]).unwrap_or_default();
+    let x = put_str(
+        canvas,
+        area.x,
+        area,
+        progress,
+        Ink::new(theme.main()).bold(),
+    );
+    if app.config.should_hide_live_wpm() {
+        return x;
+    }
+
+    let mut rest = &mut text[..];
+    let _ = write!(rest, "  {:.0}", tracker.wpm());
+    let length = 64 - rest.len();
+    let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
+    put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
 }
 
 /// Returns the column after the text

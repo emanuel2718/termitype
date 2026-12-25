@@ -97,6 +97,10 @@ fn build_global_keymap() -> KeyMap {
 
 fn build_idle_keymap() -> KeyMap {
     KeyMap::new()
+        .bind(KeyCode::Left, Action::CyclePreviousLength)
+        .bind(KeyCode::Right, Action::CycleNextLength)
+        .bind(KeyCode::Up, Action::SwitchMode)
+        .bind(KeyCode::Down, Action::SwitchMode)
         .bind(KeyCode::Esc, Action::MenuOpen(MenuContext::Root))
         .bind_with_mod(CTRL, KeyCode::Char('p'), Action::CommandPaletteOpen)
 }

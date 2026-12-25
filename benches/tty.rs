@@ -494,6 +494,49 @@ mod unix {
         }
     }
 
+    /// The first keys of a test, when the screen may still be busy with something else. The cursor
+    /// only moves once the letter is there, whatever else is sent in the meantime.
+    fn first_keys(bins: &[(String, String)], rows: &mut Vec<Row>) {
+        const KEYS: usize = 20;
+        let text = "the quick brown fox jumps over the lazy dog";
+        for size in SIZES {
+            let mut samples = vec![Vec::new(); bins.len()];
+            for _ in 0..15 {
+                for (i, (_, bin)) in bins.iter().enumerate() {
+                    let mut tty = Tty::spawn(bin, &["-w", text], size);
+                    tty.settle();
+                    for key in &text.as_bytes()[..KEYS] {
+                        let place = tty.screen.screen().cursor_position();
+                        let sent = Instant::now();
+                        tty.send(&[*key]);
+                        let mut last = Duration::ZERO;
+                        while tty.screen.screen().cursor_position() == place {
+                            let burst =
+                                tty.read_burst(sent, Duration::ZERO, Duration::from_millis(500));
+                            assert!(burst.reads > 0, "a key was never echoed");
+                            last = burst.last;
+                        }
+                        samples[i].push(us(last));
+                        // goes through all moments between two frames
+                        let pause = Duration::from_micros(9_700);
+                        tty.read_burst(Instant::now(), pause, pause);
+                    }
+                }
+            }
+            for (name, p) in [("p50", 0.5), ("p99", 0.99)] {
+                for (i, samples) in samples.iter_mut().enumerate() {
+                    row(
+                        rows,
+                        format!("first {KEYS} keys, {name}, {}x{}", size.0, size.1),
+                        "us",
+                        i,
+                        percentile(samples, p),
+                    );
+                }
+            }
+        }
+    }
+
     /// 1000 correct keys at once, like a paste or a stalled ssh link catching up.
     fn flood(bins: &[(String, String)], rows: &mut Vec<Row>) {
         let text = "the quick brown fox jumps over the lazy dog ".repeat(50);
@@ -502,8 +545,11 @@ mod unix {
             for _ in 0..9 {
                 let mut tty = Tty::spawn(bin, &["-w", text.trim()], (120, 40));
                 tty.settle();
+                // what moves when a test starts would hide when the letters are there
+                tty.send(&text.as_bytes()[..1]);
+                tty.settle();
                 let sent = Instant::now();
-                tty.send(&text.as_bytes()[..1000]);
+                tty.send(&text.as_bytes()[1..=1000]);
                 let b = tty.read_burst(sent, Duration::from_millis(40), Duration::from_secs(5));
                 runs.push(us(b.last) / 1000.0);
             }
@@ -559,6 +605,7 @@ mod unix {
             );
         }
         if wants("flood") {
+            first_keys(&bins, &mut rows);
             flood(&bins, &mut rows);
         }
 

@@ -1,24 +1,50 @@
-use crate::tui::screen::Frame;
-use crate::{app::App, theme::Theme, tui::layout::ResultsLayout, variants::ResultsVariant};
+use crate::{
+    app::App,
+    theme::Theme,
+    tui::{
+        components::title,
+        helpers::{Hint, render_hints},
+        layout::ResultsLayout,
+        screen::Frame,
+    },
+    variants::ResultsVariant,
+};
 
-pub mod bottom_bar;
 pub mod graph;
 pub mod minimal;
 pub mod neofetch;
 
-pub struct Results;
-
-impl Results {
-    pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, layout: ResultsLayout) {
-        let current_variant = app.config.current_results_variant();
-        let area = layout.results_area;
-
-        match current_variant {
-            ResultsVariant::Minimal => minimal::render(frame, app, theme, area),
-            ResultsVariant::Graph => graph::render(frame, app, theme, area),
-            ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area),
-        }
-
-        bottom_bar::render_bar(frame, theme, current_variant, layout.footer_area);
+/// Renders the results as they are `reveal` of the way through their animation
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, layout: ResultsLayout, reveal: f64) {
+    let variant = app.config.current_results_variant();
+    if let Some(area) = layout.title {
+        title::render(frame, theme, area);
     }
+    match variant {
+        ResultsVariant::Minimal => minimal::render(frame, app, theme, layout.results, reveal),
+        ResultsVariant::Graph => graph::render(frame, app, theme, layout.results, reveal),
+        ResultsVariant::Neofetch => neofetch::render(frame, app, theme, layout.results),
+    }
+
+    let mut hints = vec![
+        Hint::new(&["tab", "enter"], "next"),
+        Hint::new(&["R"], "repeat"),
+        Hint::new(&["esc"], "menu"),
+        Hint {
+            is_active: variant == ResultsVariant::Graph,
+            ..Hint::new(&["g"], "graph")
+        },
+        Hint {
+            is_active: variant == ResultsVariant::Neofetch,
+            ..Hint::new(&["n"], "neofetch")
+        },
+        Hint {
+            is_active: variant == ResultsVariant::Minimal,
+            ..Hint::new(&["m"], "minimal")
+        },
+    ];
+    if variant == ResultsVariant::Neofetch {
+        hints.insert(3, Hint::new(&["↑", "↓"], "art"));
+    }
+    render_hints(frame, layout.hints, theme, theme.surface(), &hints);
 }

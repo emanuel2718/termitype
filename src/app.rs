@@ -4,6 +4,7 @@ use crate::{
     config::{Config, Mode},
     constants::db_file,
     db::{Db, LeaderboardResult},
+    desktop,
     error::AppError,
     handler::AppHandler,
     input::{Input, InputContext},
@@ -44,7 +45,8 @@ pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
 
     let mut input = Input::new();
     let mut app = App::new(config);
-    let mut renderer = Renderer::default();
+    let mut renderer = Renderer::new(!config.should_hide_animations());
+    let mut desktop = desktop::Watch::new();
     let (width, height) = terminal::size()?;
     let mut screen = Screen::new(width, height);
 
@@ -84,7 +86,13 @@ pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
             screen.resize(width, height);
             needs_redraw = true;
         }
+        if std::mem::take(&mut app.should_check_desktop) {
+            desktop.acknowledge();
+            theme::reload_desktop_theme();
+            needs_redraw = true;
+        }
         needs_redraw |= app.did_notifications_change();
+        needs_redraw |= renderer.is_frame_due(Instant::now());
 
         if needs_redraw {
             renderer.render(&mut screen, &mut app);
@@ -92,10 +100,16 @@ pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
         }
 
         // the results are on screen already, and keys are ignored for a moment after a test
-        app.save_pending_result();
+        if app.save_pending_result() {
+            renderer.render(&mut screen, &mut app);
+            screen.flush(terminal)?;
+        }
 
         if !has_event && !app.should_quit {
-            has_event = event::poll(app.time_to_next_change().unwrap_or(FOREVER))?;
+            let until_change = app.time_to_next_change();
+            let until_frame = renderer.time_to_next_frame(Instant::now());
+            let timeout = [until_change, until_frame].into_iter().flatten().min();
+            has_event = event::poll(timeout.unwrap_or(FOREVER))?;
         }
     }
     Ok(())
@@ -110,7 +124,9 @@ fn handle_event(input: &mut Input, app: &mut App, event: Event) -> Result<bool, 
         }
         Event::Resize(width, height) => {
             app.pending_resize = Some((width, height));
-            Ok(true)
+            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
+            app.should_check_desktop = true;
+            Ok(false)
         }
         _ => Ok(false),
     }
@@ -140,6 +156,20 @@ fn handle_key_event(
     Ok(true)
 }
 
+/// Compares a result to the best one before it with the same settings
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Record {
+    pub wpm: u16,
+    /// None for the first result with these settings
+    pub previous: Option<u16>,
+}
+
+impl Record {
+    pub fn is_beaten(&self) -> bool {
+        self.previous.is_some_and(|previous| self.wpm > previous)
+    }
+}
+
 pub struct App {
     /// Opened when it is needed for the first time, see `open_db`
     pub db: Option<Db>,
@@ -154,8 +184,13 @@ pub struct App {
     should_quit: bool,
     /// The current test is not the first one with this text
     is_repeated: bool,
+    /// How the last result compares to the ones before it. None if it does not count
+    pub record: Option<Record>,
+    /// Changes with every new test
+    test_id: u64,
     pending_result: Option<LeaderboardResult>,
     pending_resize: Option<(u16, u16)>,
+    should_check_desktop: bool,
     /// Number of notifications on screen
     shown_notifications: usize,
 }
@@ -183,8 +218,11 @@ impl App {
             typing_view: TypingView::default(),
             should_quit: false,
             is_repeated: false,
+            record: None,
+            test_id: 0,
             pending_result: None,
             pending_resize: None,
+            should_check_desktop: false,
             shown_notifications: notifications::count(),
         }
     }
@@ -255,8 +293,7 @@ impl App {
 
     pub fn redo(&mut self) -> Result<(), AppError> {
         self.is_repeated = true;
-        self.tracker
-            .reset(self.lexicon.words.clone(), self.config.current_mode());
+        self.start_over();
         Ok(())
     }
 
@@ -269,9 +306,19 @@ impl App {
         // }
         self.is_repeated = false;
         self.lexicon.regenerate(&self.config)?;
+        self.start_over();
+        Ok(())
+    }
+
+    fn start_over(&mut self) {
         self.tracker
             .reset(self.lexicon.words.clone(), self.config.current_mode());
-        Ok(())
+        self.record = None;
+        self.test_id += 1;
+    }
+
+    pub const fn test_id(&self) -> u64 {
+        self.test_id
     }
 
     /// Decides whether the result of the completed test gets saved
@@ -296,16 +343,26 @@ impl App {
         self.pending_result = Some(Db::build_result(&self.config, &self.tracker));
     }
 
-    pub fn save_pending_result(&mut self) {
+    /// Returns true if there was one, because then there is something new to show about it
+    pub fn save_pending_result(&mut self) -> bool {
         let Some(result) = self.pending_result.take() else {
-            return;
+            return false;
         };
-        if let Some(db) = self.open_db()
-            && let Err(err) = db.write_result(result)
-        {
-            log_error!("DB: Failed trying to save results with error: {err}");
-            notify_error!("Could not save results")
+        let Some(db) = self.open_db() else {
+            return true;
+        };
+        let wpm = result.wpm;
+        let previous = db.best_wpm(&result);
+        match db.write_result(result) {
+            Ok(_) => {
+                self.record = previous.ok().map(|previous| Record { wpm, previous });
+            }
+            Err(err) => {
+                log_error!("DB: Failed trying to save results with error: {err}");
+                notify_error!("Could not save results")
+            }
         }
+        true
     }
 
     fn is_too_short(&self) -> bool {
@@ -409,6 +466,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::{config::Config, tracker::TypingStatus};
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn test_command_palette_open_pause_resume() {
@@ -454,5 +512,39 @@ mod tests {
         assert_eq!(app.tracker.status, TypingStatus::Resuming);
         app.tracker.type_char('i').unwrap();
         assert_eq!(app.tracker.status, TypingStatus::InProgress);
+    }
+
+    #[test]
+    fn test_arrows_choose_the_test_until_it_starts() {
+        let mut input = Input::new();
+        let mut app = App::new(&Config::default());
+        app.config.change_mode(Mode::with_time(30)).unwrap();
+        app.restart().unwrap();
+        for (key, expected) in [
+            (KeyCode::Right, Mode::with_time(60)),
+            (KeyCode::Right, Mode::with_time(120)),
+            (KeyCode::Right, Mode::with_time(15)),
+            (KeyCode::Left, Mode::with_time(120)),
+            (KeyCode::Up, Mode::with_default_words()),
+            (KeyCode::Down, Mode::with_default_time()),
+            // a key of the test starts it, and from then on arrows must not throw it away
+            (KeyCode::Char('a'), Mode::with_default_time()),
+            (KeyCode::Right, Mode::with_default_time()),
+            (KeyCode::Up, Mode::with_default_time()),
+        ] {
+            let event = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
+            handle_event(&mut input, &mut app, event).unwrap();
+            assert_eq!(app.config.current_mode(), expected, "{key}");
+        }
+        assert!(app.tracker.is_typing());
+    }
+
+    #[test]
+    fn test_record() {
+        let record = |wpm, previous| Record { wpm, previous };
+        assert!(record(90, Some(89)).is_beaten());
+        assert!(!record(90, Some(90)).is_beaten());
+        // there is nothing to beat yet
+        assert!(!record(90, None).is_beaten());
     }
 }

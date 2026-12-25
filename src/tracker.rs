@@ -142,8 +142,12 @@ pub struct Tracker {
     wpm_history: WpmSnapshots,
     /// Typing speed within each second, mistakes included. Consistency is derived from it
     wpm_snapshots: WpmSnapshots,
+    /// Wrong key presses within each second
+    error_history: Vec<usize>,
     /// Key presses since the last snapshot
     keys_this_second: usize,
+    /// Those of them that were wrong
+    errors_this_second: usize,
     /// The last word was committed
     finished: bool,
     changes: Changes,
@@ -196,7 +200,9 @@ impl Tracker {
             typed_chars: 0,
             wpm_history: WpmSnapshots::new(),
             wpm_snapshots: WpmSnapshots::new(),
+            error_history: Vec::new(),
             keys_this_second: 0,
+            errors_this_second: 0,
             finished: false,
             changes: Changes {
                 layout_from: Some(0),
@@ -444,6 +450,7 @@ impl Tracker {
             self.correct_keys += 1;
         } else {
             self.incorrect_keys += 1;
+            self.errors_this_second += 1;
         }
     }
 
@@ -700,6 +707,9 @@ impl Tracker {
             raw_wpm: self.metrics.raw_wpm,
             wps: self.wps(),
             snapshots: self.wpm_history.clone(),
+            raw_snapshots: self.wpm_snapshots.clone(),
+            error_snapshots: self.error_history.clone(),
+            chars: self.char_counts(),
             accuracy: self.metrics.accuracy,
             consistency: self.metrics.consistency,
             total_chars: self.text.chars().count(),
@@ -713,6 +723,25 @@ impl Tracker {
             progress: self.progress(),
             is_completed: self.is_complete(),
         }
+    }
+
+    /// What became of the letters of the text
+    fn char_counts(&self) -> CharCounts {
+        let mut counts = CharCounts {
+            correct: self.correct_word_chars(),
+            ..CharCounts::default()
+        };
+        for token in &self.tokens[..self.current_pos] {
+            // the space after a word that was left too early is not one of its letters
+            if token.is_extra_token() {
+                counts.extra += 1;
+            } else if token.is_skipped {
+                counts.missed += usize::from(token.target != ' ');
+            } else if token.is_wrong {
+                counts.incorrect += 1;
+            }
+        }
+        counts
     }
 
     pub fn completed_words(&self) -> usize {
@@ -798,6 +827,8 @@ impl Tracker {
         let remainder = elapsed.fract();
         if remainder >= 0.5 {
             self.push_snapshot(elapsed, remainder);
+        } else if let Some(errors) = self.error_history.last_mut() {
+            *errors += self.errors_this_second;
         }
     }
 
@@ -806,7 +837,9 @@ impl Tracker {
             .push(to_wpm(self.correct_word_chars(), at_secs).round());
         self.wpm_snapshots
             .push(to_wpm(self.keys_this_second, length_secs).round());
+        self.error_history.push(self.errors_this_second);
         self.keys_this_second = 0;
+        self.errors_this_second = 0;
     }
 
     pub fn update_metrics(&mut self) {
@@ -864,13 +897,29 @@ struct Metrics {
     consistency: f64,
 }
 
-#[derive(Debug, Clone)]
+/// Letters at the end of the test, after all corrections
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CharCounts {
+    /// Those that count for the WPM, which are the ones of correct words, spaces included
+    pub correct: usize,
+    pub incorrect: usize,
+    pub extra: usize,
+    pub missed: usize,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct Summary {
     pub wpm: f64,
     /// Speed of everything in the text, right or wrong
     pub raw_wpm: f64,
     pub wps: f64,
+    /// Speed since the start of the test, at the end of every second
     pub snapshots: WpmSnapshots,
+    /// Speed within each second, mistakes included
+    pub raw_snapshots: WpmSnapshots,
+    /// Wrong key presses within each second
+    pub error_snapshots: Vec<usize>,
+    pub chars: CharCounts,
     pub accuracy: f64,
     pub consistency: f64,
     pub total_chars: usize,
@@ -2170,5 +2219,38 @@ mod tests {
         type_str(&mut tracker, "wo three four");
         assert!(tracker.check_completion());
         assert_eq!(tracker.summary().total_errors, 0);
+    }
+
+    #[test]
+    fn test_char_counts() {
+        let counts = |target, input| typed(target, input).summary().chars;
+        let expected = |correct, incorrect, extra, missed| CharCounts {
+            correct,
+            incorrect,
+            extra,
+            missed,
+        };
+        assert_eq!(counts("one two", "one two"), expected(7, 0, 0, 0));
+        assert_eq!(counts("one two", "oxe two"), expected(3, 1, 0, 0));
+        assert_eq!(counts("one two", "onexx two"), expected(3, 0, 2, 0));
+        assert_eq!(counts("one two", "o two"), expected(3, 0, 0, 2));
+        // what was corrected does not count
+        assert_eq!(counts("one two", "ox<ne two"), expected(7, 0, 0, 0));
+    }
+
+    #[test]
+    fn test_errors_of_each_second() {
+        let mut tracker = Tracker::new("aaaaaaaa".to_string(), Mode::with_words(1));
+        type_str(&mut tracker, "axx<<");
+        age(&mut tracker, 1.0);
+        tracker.try_metrics_update();
+        type_str(&mut tracker, "aa");
+        age(&mut tracker, 1.0);
+        tracker.try_metrics_update();
+        assert_eq!(tracker.error_history, [2, 0]);
+        // a rest that is too short for a second of its own must not lose its errors
+        type_str(&mut tracker, "x<aaaaa");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().error_snapshots, [2, 1]);
     }
 }

@@ -9,6 +9,7 @@ use crate::{
     menu::{MenuContext, MenuMotion},
     modal::{Modal, ModalContext},
     notify_info, theme,
+    tui::components::mode_bar,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 
@@ -23,13 +24,12 @@ impl AppHandler {
 
     pub fn handle_change_theme(self, _app: &mut App, theme_name: String) -> Result<(), AppError> {
         theme::set_as_current_theme(&theme_name)?;
-        notify_info!(format!("Theme change: {theme_name}"));
         Ok(())
     }
 
     pub fn handle_randomize_theme(self, _app: &mut App) -> Result<(), AppError> {
         theme::use_random_theme()?;
-        notify_info!(format!("Theme change: {}", theme::current_theme().id()));
+        notify_info!(theme::current_theme().id().to_string());
         Ok(())
     }
 
@@ -285,6 +285,32 @@ impl AppHandler {
         Ok(())
     }
 
+    pub fn handle_switch_mode(self, app: &mut App) -> Result<(), AppError> {
+        let mode = match app.config.current_mode() {
+            Mode::Time(_) => Mode::with_default_words(),
+            Mode::Words(_) => Mode::with_default_time(),
+        };
+        app.config.change_mode(mode)?;
+        app.restart()
+    }
+
+    /// Goes to the next or the previous one of the usual lengths of a test, and around at the end
+    pub fn handle_cycle_length(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
+        let mode = app.config.current_mode();
+        let lengths: Vec<usize> = mode_bar::values(mode).collect();
+        let current = lengths
+            .iter()
+            .position(|length| *length == mode.value())
+            .unwrap_or_default();
+        let step = if is_forward { 1 } else { lengths.len() - 1 };
+        let length = lengths[(current + step) % lengths.len()];
+        app.config.change_mode(match mode {
+            Mode::Time(_) => Mode::with_time(length),
+            Mode::Words(_) => Mode::with_words(length),
+        })?;
+        app.restart()
+    }
+
     pub fn handle_set_language(self, app: &mut App, lang: String) -> Result<(), AppError> {
         app.config.change_language(lang);
         app.restart()?;
@@ -297,8 +323,7 @@ impl AppHandler {
         if app.config.current_results_variant() != ResultsVariant::Neofetch {
             app.config.change_results_variant(ResultsVariant::Neofetch);
         }
-        app.config.change_ascii_art(art.clone());
-        notify_info!(format!("Art change: {art}"));
+        app.config.change_ascii_art(art);
         Ok(())
     }
 

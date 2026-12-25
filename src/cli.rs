@@ -93,6 +93,10 @@ pub struct Cli {
     #[arg(long = "no-save")]
     pub no_save: bool,
 
+    /// Show every change at once instead of animating it
+    #[arg(long = "no-animations")]
+    pub no_animations: bool,
+
     /// Resets everything back to default state
     #[arg(long = "reset")]
     pub reset: bool,

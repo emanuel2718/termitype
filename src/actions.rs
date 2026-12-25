@@ -65,6 +65,11 @@ pub enum Action {
     RandomizeTheme,
     CyclePreviousArt,
     CycleNextArt,
+
+    /// Between a number of words and a time
+    SwitchMode,
+    CyclePreviousLength,
+    CycleNextLength,
 }
 
 pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
@@ -113,6 +118,9 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::RandomizeTheme => app.handler.handle_randomize_theme(&mut *app),
         Action::CycleNextArt => app.handler.handle_cycle_prev_art(&mut *app),
         Action::CyclePreviousArt => app.handler.handle_cycle_next_art(&mut *app),
+        Action::SwitchMode => app.handler.handle_switch_mode(&mut *app),
+        Action::CyclePreviousLength => app.handler.handle_cycle_length(&mut *app, false),
+        Action::CycleNextLength => app.handler.handle_cycle_length(&mut *app, true),
         _ => Ok(()),
     }
 }

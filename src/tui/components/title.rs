@@ -1,25 +1,25 @@
-use crate::{app::App, constants::APP_NAME, theme::Theme};
-use ratatui::{
-    layout::Alignment,
-    prelude::Stylize,
-    style::{Modifier, Style},
-    widgets::{Block, Padding, Paragraph},
+use crate::{
+    constants::APP_NAME,
+    theme::Theme,
+    tui::{
+        helpers::{put, put_right},
+        screen::Frame,
+    },
 };
+use ratatui::{layout::Rect, style::Style};
 
-pub fn create_title<'a>(app: &App, theme: &Theme) -> Paragraph<'a> {
-    let is_typing = app.tracker.is_typing();
-    Paragraph::new(APP_NAME)
-        .style(Style::default().fg(theme.highlight()))
-        .add_modifier(if is_typing {
-            Modifier::DIM
-        } else {
-            Modifier::empty()
-        })
-        .alignment(Alignment::Left)
-        .block(Block::default().padding(Padding {
-            left: 4,
-            right: 0,
-            top: 0,
-            bottom: 0,
-        }))
+/// The name of the app on the left, the name of the theme on the right
+pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) {
+    let (start, end) = APP_NAME.split_at("termi".len());
+    let bold = Style::new().bold();
+    let x = put(
+        frame,
+        area.x,
+        area.y,
+        area.right(),
+        start,
+        bold.fg(theme.main()),
+    );
+    let x = put(frame, x, area.y, area.right(), end, bold.fg(theme.fg()));
+    put_right(frame, x + 2, area.y, area.right(), theme.id(), theme.sub());
 }

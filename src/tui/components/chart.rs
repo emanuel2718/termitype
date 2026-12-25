@@ -1,0 +1,327 @@
+//! The speed over the time of the test, drawn with braille dots
+
+use crate::{
+    common::color::mix,
+    theme::{Theme, ThemeColor},
+    tracker::Summary,
+    tui::{
+        helpers::{put, put_right, width},
+        screen::{Canvas, Frame, Ink},
+    },
+};
+use ratatui::layout::Rect;
+
+/// Columns on the left, for the numbers and a space
+const LABEL_WIDTH: u16 = 4;
+/// Dots in a cell
+const DOTS: (usize, usize) = (2, 4);
+
+/// Those in the upper half of a cell
+const UPPER_DOTS: u8 = 0x1B;
+
+/// The result to beat
+#[derive(Debug, Clone, Copy)]
+pub struct Mark {
+    pub wpm: f64,
+    pub label: &'static str,
+}
+
+/// Renders the first part of the chart, up to `reveal` of its width
+pub fn render(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    summary: &Summary,
+    mark: Option<Mark>,
+    reveal: f64,
+) {
+    // legend, plot, mistakes, seconds
+    if area.height < 6 || area.width < 20 {
+        return;
+    }
+    let plot = Rect {
+        x: area.x + LABEL_WIDTH,
+        y: area.y + 1,
+        width: area.width - LABEL_WIDTH,
+        height: area.height - 3,
+    };
+    render_legend(frame, theme, Rect { height: 1, ..plot });
+
+    let wpm: Vec<f64> = summary.snapshots.iter().copied().collect();
+    let raw: Vec<f64> = summary.raw_snapshots.iter().copied().collect();
+    let highest = [summary.snapshots.max(), summary.raw_snapshots.max()]
+        .into_iter()
+        .chain(mark.map(|mark| mark.wpm))
+        .fold(10.0, f64::max);
+    let step = grid_step(highest);
+    let top = (highest / step).ceil() * step;
+
+    render_grid(frame, theme, plot, top, step);
+    if let Some(mark) = mark {
+        render_mark(frame, theme, plot, top, mark);
+    }
+
+    let visible = (f64::from(plot.width) * reveal).round() as u16;
+    let raw_line = Curve::new(&raw).draw(plot, top, 1);
+    let wpm_line = Curve::new(&wpm).draw(plot, top, 2);
+    let bg = theme.get(ThemeColor::Background);
+    for column in 0..visible {
+        let x = plot.x + column;
+        let mut is_below = false;
+        for row in 0..plot.height {
+            let y = plot.y + row;
+            let idx = usize::from(row) * usize::from(plot.width) + usize::from(column);
+            let (dots, color) = match (wpm_line[idx], raw_line[idx]) {
+                (0, dots) => (dots, theme.sub()),
+                (dots, _) => (dots, theme.main()),
+            };
+            // the cell with the line belongs to the area too if the line is in its upper half
+            let is_line_high = wpm_line[idx] & UPPER_DOTS != 0;
+            if is_below && wpm_line[idx] == 0 || is_line_high {
+                // gets lost towards the bottom
+                let height = 1.0 - f64::from(row) / f64::from(plot.height);
+                let tint = mix(bg, theme.main(), 0.03 + 0.2 * height);
+                frame.buffer_mut()[(x, y)].bg = tint;
+            }
+            is_below |= wpm_line[idx] != 0;
+            if dots != 0 {
+                frame.put(x, y, braille(dots), Ink::new(color));
+            }
+        }
+    }
+
+    render_errors(frame, theme, plot, &summary.error_snapshots, visible);
+    render_seconds(frame, theme, plot, summary);
+}
+
+fn render_legend(frame: &mut Frame, theme: &Theme, area: Rect) {
+    let entries = [
+        ("━", theme.main(), "wpm"),
+        ("━", theme.sub(), "raw"),
+        ("×", theme.error(), "errors"),
+    ];
+    let mut end = area.right();
+    for (symbol, color, label) in entries.into_iter().rev() {
+        let start = put_right(frame, area.x, area.y, end, label, theme.sub());
+        end = put_right(frame, area.x, area.y, start - 1, symbol, color).saturating_sub(3);
+    }
+}
+
+/// Distance between two lines of the grid, such that there are not more than five of them
+fn grid_step(highest: f64) -> f64 {
+    let steps = [5.0, 10.0, 20.0, 25.0, 50.0, 100.0, 200.0, 500.0];
+    steps
+        .into_iter()
+        .find(|step| highest / step <= 5.0)
+        .unwrap_or(1000.0)
+}
+
+fn row_of(value: f64, top: f64, plot: Rect) -> u16 {
+    let rows = f64::from(plot.height) - 1.0;
+    plot.y + ((1.0 - value / top).clamp(0.0, 1.0) * rows).round() as u16
+}
+
+fn render_grid(frame: &mut Frame, theme: &Theme, plot: Rect, top: f64, step: f64) {
+    let lines = (top / step) as u16;
+    for line in 0..=lines {
+        // only the first and the last one if the others would be too close
+        if plot.height <= 2 * lines && line != 0 && line != lines {
+            continue;
+        }
+        let value = f64::from(line) * step;
+        let y = row_of(value, top, plot);
+        let label = format!("{value:.0}");
+        put_right(
+            frame,
+            plot.x - LABEL_WIDTH,
+            y,
+            plot.x - 1,
+            &label,
+            theme.sub(),
+        );
+        for x in plot.left()..plot.right() {
+            frame.put(x, y, '┈', Ink::new(theme.faint()));
+        }
+    }
+}
+
+fn render_mark(frame: &mut Frame, theme: &Theme, plot: Rect, top: f64, mark: Mark) {
+    let y = row_of(mark.wpm, top, plot);
+    let color = mix(theme.sub(), theme.main(), 0.35);
+    for x in plot.left()..plot.right() {
+        frame.put(x, y, '╌', Ink::new(color));
+    }
+    let label = format!(" {} {:.0} ", mark.label, mark.wpm);
+    let x = plot.right().saturating_sub(width(&label) + 1).max(plot.x);
+    put(frame, x, y, plot.right(), &label, color);
+}
+
+/// Column of the snapshot with the given index
+fn column_of(idx: usize, count: usize, plot: Rect) -> u16 {
+    let share = idx as f64 / (count - 1).max(1) as f64;
+    plot.x + (share * f64::from(plot.width - 1)).round() as u16
+}
+
+fn render_errors(frame: &mut Frame, theme: &Theme, plot: Rect, errors: &[usize], visible: u16) {
+    for (idx, _) in errors.iter().enumerate().filter(|(_, errors)| **errors > 0) {
+        let x = column_of(idx, errors.len(), plot);
+        if x < plot.x + visible {
+            frame.put(x, plot.bottom(), '×', Ink::new(theme.error()));
+        }
+    }
+}
+
+fn render_seconds(frame: &mut Frame, theme: &Theme, plot: Rect, summary: &Summary) {
+    let count = summary.snapshots.len();
+    if count < 2 {
+        return;
+    }
+    let steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
+    let step = steps
+        .into_iter()
+        .find(|step| count / step <= 8)
+        .unwrap_or(1800);
+    for second in (1..=count).filter(|second| second % step == 0 || *second == 1 && step > 2) {
+        let label = second.to_string();
+        let x = column_of(second - 1, count, plot);
+        let x = x
+            .saturating_sub(width(&label) / 2)
+            .min(plot.right() - width(&label));
+        put(
+            frame,
+            x,
+            plot.bottom() + 1,
+            plot.right(),
+            &label,
+            theme.sub(),
+        );
+    }
+}
+
+/// A smooth line through all of the values that never goes higher or lower than they do
+struct Curve<'a> {
+    values: &'a [f64],
+    slopes: Vec<f64>,
+}
+
+impl<'a> Curve<'a> {
+    /// See <https://en.wikipedia.org/wiki/Monotone_cubic_interpolation>
+    fn new(values: &'a [f64]) -> Self {
+        let deltas: Vec<f64> = values.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        let slopes = (0..values.len())
+            .map(|idx| {
+                let before = idx.checked_sub(1).and_then(|idx| deltas.get(idx));
+                match (before, deltas.get(idx)) {
+                    (Some(before), Some(after)) if before * after > 0.0 => {
+                        // the harmonic mean is never too steep
+                        2.0 * before * after / (before + after)
+                    }
+                    (Some(_), Some(_)) => 0.0,
+                    (Some(delta), None) | (None, Some(delta)) => *delta,
+                    (None, None) => 0.0,
+                }
+            })
+            .collect();
+        Self { values, slopes }
+    }
+
+    /// The value at a position from 0 to 1
+    fn at(&self, position: f64) -> f64 {
+        let position = position * (self.values.len() - 1) as f64;
+        let idx = (position as usize).min(self.values.len().saturating_sub(2));
+        let Some(end) = self.values.get(idx + 1) else {
+            return self.values[0];
+        };
+        let t = position - idx as f64;
+        let (t2, t3) = (t * t, t * t * t);
+        (2.0 * t3 - 3.0 * t2 + 1.0) * self.values[idx]
+            + (t3 - 2.0 * t2 + t) * self.slopes[idx]
+            + (3.0 * t2 - 2.0 * t3) * end
+            + (t3 - t2) * self.slopes[idx + 1]
+    }
+
+    /// The dots of each cell, row by row
+    fn draw(&self, plot: Rect, top: f64, thickness: usize) -> Vec<u8> {
+        let (width, height) = (usize::from(plot.width), usize::from(plot.height));
+        let mut cells = vec![0; width * height];
+        if self.values.is_empty() {
+            return cells;
+        }
+        let (columns, rows) = (width * DOTS.0, height * DOTS.1);
+        let mut last_row = None;
+        for column in 0..columns {
+            let value = self.at(column as f64 / (columns - 1) as f64);
+            let row = ((1.0 - value / top).clamp(0.0, 1.0) * (rows - 1) as f64).round() as usize;
+            // no gaps where it is steep
+            let from = last_row.map_or(row, |last: usize| match last.cmp(&row) {
+                std::cmp::Ordering::Less => last + 1,
+                std::cmp::Ordering::Equal => row,
+                std::cmp::Ordering::Greater => last - 1,
+            });
+            for row in from.min(row)..(from.max(row) + thickness).min(rows) {
+                cells[row / DOTS.1 * width + column / DOTS.0] |= dot(column % DOTS.0, row % DOTS.1);
+            }
+            last_row = Some(row);
+        }
+        cells
+    }
+}
+
+const fn dot(column: usize, row: usize) -> u8 {
+    match (column, row) {
+        (0, 3) => 0x40,
+        (_, 3) => 0x80,
+        (column, row) => 1 << (column * 3 + row),
+    }
+}
+
+fn braille(dots: u8) -> char {
+    char::from_u32(0x2800 + u32::from(dots)).unwrap_or(' ')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_curve_goes_through_the_values_and_not_beyond() {
+        let values = [10.0, 80.0, 80.0, 20.0, 90.0];
+        let curve = Curve::new(&values);
+        for (idx, value) in values.iter().enumerate() {
+            assert!((curve.at(idx as f64 / 4.0) - value).abs() < 1e-9);
+        }
+        for step in 0..=1000 {
+            let value = curve.at(f64::from(step) / 1000.0);
+            assert!((10.0..=90.0).contains(&value), "{value}");
+        }
+    }
+
+    #[test]
+    fn test_curve_of_few_values() {
+        let plot = Rect::new(0, 0, 10, 4);
+        assert!(
+            Curve::new(&[])
+                .draw(plot, 100.0, 1)
+                .iter()
+                .all(|dots| *dots == 0)
+        );
+        let line = Curve::new(&[50.0]).draw(plot, 100.0, 1);
+        assert_eq!(line.iter().filter(|dots| **dots != 0).count(), 10);
+    }
+
+    #[test]
+    fn test_line_has_no_gaps() {
+        let plot = Rect::new(0, 0, 10, 10);
+        let line = Curve::new(&[0.0, 100.0]).draw(plot, 100.0, 1);
+        for row in line.chunks(10) {
+            assert!(row.iter().any(|dots| *dots != 0));
+        }
+    }
+
+    #[test]
+    fn test_grid_step() {
+        assert_eq!(grid_step(10.0), 5.0);
+        assert_eq!(grid_step(87.0), 20.0);
+        assert_eq!(grid_step(130.0), 50.0);
+    }
+}

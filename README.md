@@ -106,6 +106,8 @@ termitype --help
 | `<C-BS>/<C-w>` | `Typing`  | Delete the word (also `<M-BS>`)     |
 | `<S-N>`        | `Results` | Restart                             |
 | `<S-R>`        | `Results` | Redo last test                      |
+| `<Left/Right>` | `Idle`    | Shorter or longer test              |
+| `<Up/Down>`    | `Idle`    | Switch between time and words       |
 | `q`            | `Results` | Quit Application                    |
 | `m`            | `Results` | Switch to `Minimal` Variant         |
 | `n`            | `Results` | Switch to `Neofetch` Variant        |
@@ -141,6 +143,7 @@ termitype --help
 | `--hide-notifications`       | Hide notifications                                                                              |
 | `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
 | `--no-save`                  | Do not save tests results                                                                       |
+| `--no-animations`            | Show every change at once instead of animating it                                               |
 | `--reset`                    | Resets everything back to default state                                                         |
 
 ### Examples
@@ -208,6 +211,8 @@ typing test, and where they differ from Monkeytype, are in
 ## Themes
 
 Termitype includes a curated collection of themes sourced from the [iTerm2 Ghostty Color Schemes Repo](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/master/ghostty) repository. Themes can be previewed and changed in real-time.
+
+On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the default for new users. It has the colors of your desktop, leaves the background to your terminal, and follows along when you pick another theme, even in the middle of a test.
 
 ## Contributing
 

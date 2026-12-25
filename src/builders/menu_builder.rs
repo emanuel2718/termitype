@@ -135,7 +135,7 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
 
 #[rustfmt::skip]
 fn build_root_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Main Menu", MenuContext::Root)
+    MenuBuilder::new("Menu", MenuContext::Root)
         .submenu("Time", MenuContext::Time).shortcut('t').description("Set test duration")
         .submenu("Words", MenuContext::Words).shortcut('w').description("Set word count")
         .submenu("Language", MenuContext::Language).shortcut('L').description("Select language")
@@ -158,6 +158,7 @@ fn build_options_menu(_config: &Config) -> MenuContent {
         .action("Use punctuation", Action::Toggle(Setting::Punctuation)).shortcut('p').description("Punctuation").tag("option")
         .action("Show live WPM", Action::Toggle(Setting::LiveWPM)).shortcut('w').description("Live WPM").tag("option")
         .action("Show notifications", Action::Toggle(Setting::ShowNotifications)).shortcut('N').description("Notifications").tag("option")
+        .action("Show animations", Action::Toggle(Setting::Animations)).shortcut('a').description("Animations").tag("option")
         .action("Show hostname (Neofetch results)", Action::Toggle(Setting::ShowHostname)).shortcut('h').description("Hostname (neofetch)").tag("option")
         .action("Save results", Action::Toggle(Setting::SaveResults)).shortcut('r').description("Save Results").tag("option")
         .build()
@@ -176,6 +177,8 @@ fn build_cmd_palette_options_menu(_config: &Config) -> MenuContent {
         .action("Disable Live WPM", Action::Disable(Setting::LiveWPM)).description("Disable Live WPM").tag("option")
         .action("Enable Notifications", Action::Enable(Setting::ShowNotifications)).description("Enable Notifications").tag("option")
         .action("Disable Notifications", Action::Disable(Setting::ShowNotifications)).description("Disable Notifications").tag("option")
+        .action("Enable Animations", Action::Enable(Setting::Animations)).description("Enable Animations").tag("option")
+        .action("Disable Animations", Action::Disable(Setting::Animations)).description("Disable Animations").tag("option")
         .action("Show Hostname", Action::Enable(Setting::ShowHostname)).description("Show Hostname").tag("option")
         .action("Hide Hostname", Action::Disable(Setting::ShowHostname)).description("Hide Hostname").tag("option")
         .action("Enable Result Saving", Action::Enable(Setting::SaveResults)).description("Enable Result Saving").tag("option")

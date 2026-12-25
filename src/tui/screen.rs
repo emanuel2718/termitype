@@ -82,9 +82,9 @@ impl Ink {
         }
     }
 
-    pub const fn dim(self) -> Self {
+    pub const fn bold(self) -> Self {
         Self {
-            modifier: self.modifier.union(Modifier::DIM),
+            modifier: self.modifier.union(Modifier::BOLD),
             ..self
         }
     }
@@ -168,6 +168,9 @@ pub struct Screen {
     back: Buffer,
     encoder: Encoder,
     cursor: Option<Position>,
+    /// None if they are whatever the terminal uses
+    cursor_color: Option<Color>,
+    background: Option<Color>,
 }
 
 impl Screen {
@@ -178,6 +181,8 @@ impl Screen {
             back: Buffer::empty(area),
             encoder: Encoder::new(),
             cursor: None,
+            cursor_color: None,
+            background: None,
         };
         screen.clear();
         screen
@@ -228,6 +233,31 @@ impl Screen {
     pub fn patch(&mut self, render: impl FnOnce(&mut Patch) -> Option<Position>) {
         let cursor = render(&mut Patch { screen: self });
         self.place_cursor(cursor);
+    }
+
+    /// Changes the colors of the cursor and of the space between the text and the edge of the
+    /// window, which no cell can reach. Colors other than RGB stand for those of the terminal.
+    /// Terminals that can not do this ignore it.
+    pub fn set_terminal_colors(&mut self, cursor: Color, background: Color) {
+        if !self.encoder.has_colors {
+            return;
+        }
+        for (shown, color, code) in [
+            (&mut self.cursor_color, cursor, 12),
+            (&mut self.background, background, 11),
+        ] {
+            let color = Some(color).filter(|color| matches!(color, Color::Rgb(..)));
+            if *shown == color {
+                continue;
+            }
+            *shown = color;
+            match color {
+                Some(Color::Rgb(r, g, b)) => self
+                    .encoder
+                    .push(format_args!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x1b\\")),
+                _ => self.encoder.push(format_args!("\x1b]1{code}\x1b\\")),
+            }
+        }
     }
 
     fn send_differences(&mut self) {

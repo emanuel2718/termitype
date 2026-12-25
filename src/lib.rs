@@ -3,7 +3,7 @@ use clap::Parser;
 use crossterm::{
     cursor::{SetCursorStyle, Show},
     execute,
-    style::ResetColor,
+    style::{Print, ResetColor},
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use std::io::{self, Write};
@@ -18,6 +18,7 @@ pub mod common;
 pub mod config;
 pub mod constants;
 pub mod db;
+pub mod desktop;
 pub mod error;
 pub mod handler;
 pub mod input;
@@ -57,6 +58,9 @@ pub fn start() -> anyhow::Result<()> {
     app::run(&mut io::stdout().lock(), &config)
 }
 
+/// Undoes `Screen::set_terminal_colors`
+const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]112\x1b\\";
+
 /// Prepares the terminal for the app and restores it at the end, no matter how that comes about
 struct TerminalGuard;
 
@@ -86,6 +90,7 @@ impl TerminalGuard {
             ResetColor,
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,
+            Print(RESET_COLORS),
             Show
         );
         let _ = io::stdout().flush();
