@@ -1,3 +1,4 @@
+pub mod caret;
 pub mod components;
 pub mod helpers;
 pub mod layout;

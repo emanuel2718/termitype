@@ -10,15 +10,23 @@
 //! - [`Screen::patch`] puts single characters where they belong. This is what typing uses. The echo
 //!   of a correct letter is the letter: the colors are already right, and so is the cursor.
 //!
+//! And there is a way to change it before there is a reason to: [`Screen::prepare_echo`] works out
+//! what to send if the next key is the right one, so that it can be sent as soon as it is pressed.
+//!
 //! Either way nothing is sent before [`Screen::flush`], which does so with a single write.
 
+use super::caret::{Caret, Placement};
+use crate::variants::CursorVariant;
 use ratatui::{
     buffer::{Buffer, Cell},
     layout::{Position, Rect},
     style::{Color, Modifier},
     widgets::{StatefulWidget, Widget},
 };
-use std::io::{self, Write};
+use std::{
+    io::{self, Write},
+    time::{Duration, Instant},
+};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Updates larger than this ask the terminal to hold back painting until all of it arrived
@@ -200,9 +208,25 @@ pub struct Screen {
     back: Buffer,
     encoder: Encoder,
     cursor: Option<Position>,
+    /// Whether the terminal shows its own cursor
+    is_cursor_shown: bool,
+    /// The one that we draw, if the terminal can do that
+    caret: Option<Caret>,
+    /// Whether it can take the place of the cursor
+    is_caret_fine: bool,
     /// None if they are whatever the terminal uses
     cursor_color: Option<Color>,
     background: Option<Color>,
+    echo: Echo,
+}
+
+/// The answer to a key that nobody pressed yet
+#[derive(Default)]
+struct Echo {
+    /// None if there is no key that we have an answer to
+    letter: Option<(char, Ink)>,
+    /// What to send
+    bytes: Vec<u8>,
 }
 
 impl Screen {
@@ -213,8 +237,12 @@ impl Screen {
             back: Buffer::empty(area),
             encoder: Encoder::new(),
             cursor: None,
+            is_cursor_shown: false,
+            caret: None,
+            is_caret_fine: false,
             cursor_color: None,
             background: None,
+            echo: Echo::default(),
         };
         screen.clear();
         screen
@@ -245,6 +273,48 @@ impl Screen {
         self.front.reset();
         self.encoder.clear(self.front.area.width);
         self.cursor = None;
+        self.is_cursor_shown = false;
+        if let Some(caret) = &mut self.caret {
+            caret.forget();
+        }
+    }
+
+    /// Replaces the cursor with a caret that glides. Takes the size of a cell in pixels
+    pub fn use_caret(&mut self, cell: (u16, u16)) {
+        self.caret = (cell.0 > 0 && cell.1 > 0).then(|| Caret::new(cell));
+    }
+
+    pub const fn has_caret(&self) -> bool {
+        self.caret.is_some()
+    }
+
+    /// How the caret looks. The cursor of the terminal takes over if there is none, or if we can not
+    /// draw it like that
+    pub fn set_caret_look(&mut self, variant: Option<CursorVariant>, color: Color) {
+        let has_colors = self.encoder.has_colors;
+        self.is_caret_fine = self
+            .caret
+            .as_mut()
+            .is_some_and(|caret| caret.set_look(variant, color) && has_colors);
+        self.show_cursor();
+    }
+
+    /// Moves the caret a bit closer to where the cursor is. Letters should be on their way already
+    pub fn move_caret(&mut self, now: Instant) {
+        let target = self.cursor.filter(|_| self.is_caret_fine);
+        if let Some(caret) = &mut self.caret
+            && let Some(placement) = caret.follow(target, now)
+        {
+            if let Placement::At { cell, .. } = placement {
+                self.encoder.move_to(cell.x, cell.y);
+            }
+            caret.write(placement, &mut self.encoder.out);
+        }
+    }
+
+    /// None if the caret is where it should be
+    pub fn time_to_next_move(&self, now: Instant) -> Option<Duration> {
+        self.caret.as_ref()?.time_to_next_move(now)
     }
 
     /// Draws a complete frame
@@ -265,6 +335,59 @@ impl Screen {
     pub fn patch(&mut self, render: impl FnOnce(&mut Patch) -> Option<Position>) {
         let cursor = render(&mut Patch { screen: self });
         self.place_cursor(cursor);
+    }
+
+    /// Prepares for the letter appearing at the cursor, which goes on to the next column then.
+    ///
+    /// This is only good for the state that the screen has now. Nothing must be pending.
+    pub fn prepare_echo(&mut self, letter: char, ink: Ink) {
+        self.echo.letter = None;
+        let Some(Position { x, y }) = self.cursor else {
+            return;
+        };
+        let Some(cell) = self.front.cell((x, y)) else {
+            return;
+        };
+        if !self.encoder.out.is_empty() || x + 1 >= self.front.area.width {
+            return;
+        }
+        let (pen, at) = (self.encoder.pen, self.encoder.at);
+        let was_blank = is_blank(cell);
+        let mut cell = cell.clone();
+        apply(&mut cell, letter, ink);
+        self.encoder.write_change(x, y, &cell, was_blank);
+        self.encoder.move_to(x + 1, y);
+
+        self.echo.letter = Some((letter, ink));
+        self.echo.bytes.clear();
+        self.echo.bytes.append(&mut self.encoder.out);
+        (self.encoder.pen, self.encoder.at) = (pen, at);
+    }
+
+    /// Sends the letter if it is what was typed, and if we are prepared for it.
+    ///
+    /// The app does not know about the key yet. When it does it will find that there is nothing
+    /// left to do, or fix what turned out to be different.
+    pub fn echo(&mut self, typed: &[u8], terminal: &mut impl Write) -> io::Result<bool> {
+        let Some((letter, ink)) = self.echo.letter.take() else {
+            return Ok(false);
+        };
+        if letter.encode_utf8(&mut [0; 4]).as_bytes() != typed {
+            return Ok(false);
+        }
+        terminal.write_all(&self.echo.bytes)?;
+
+        let Some(Position { x, y }) = self.cursor else {
+            return Ok(false);
+        };
+        self.patch(|patch| {
+            patch.put(x, y, letter, ink);
+            Some(Position::new(x + 1, y))
+        });
+        // that is what we just sent
+        debug_assert_eq!(self.encoder.out, self.echo.bytes);
+        self.encoder.out.clear();
+        Ok(true)
     }
 
     /// Changes the colors of the cursor and of the space between the text and the edge of the
@@ -323,17 +446,25 @@ impl Screen {
     }
 
     fn place_cursor(&mut self, cursor: Option<Position>) {
-        match cursor {
-            Some(position) => {
-                self.encoder.move_to(position.x, position.y);
-                if self.cursor.is_none() {
-                    self.encoder.out.extend_from_slice(b"\x1b[?25h");
-                }
-            }
-            None if self.cursor.is_some() => self.encoder.out.extend_from_slice(b"\x1b[?25l"),
-            None => {}
+        if let Some(position) = cursor {
+            self.encoder.move_to(position.x, position.y);
         }
         self.cursor = cursor;
+        self.show_cursor();
+    }
+
+    /// Shows the cursor of the terminal if there should be one, unless we draw it
+    fn show_cursor(&mut self) {
+        let should_show = self.cursor.is_some() && !self.is_caret_fine;
+        if should_show != self.is_cursor_shown {
+            self.is_cursor_shown = should_show;
+            let sequence = if should_show {
+                b"\x1b[?25h"
+            } else {
+                b"\x1b[?25l"
+            };
+            self.encoder.out.extend_from_slice(sequence);
+        }
     }
 
     /// Sends everything that changed since the last call. Does not write at all if nothing did.
@@ -349,6 +480,18 @@ impl Screen {
         terminal.write_all(out)?;
         out.clear();
         terminal.flush()
+    }
+}
+
+/// Whether all terminals agree that this takes up one column. Apart from ASCII that goes for what
+/// is made to fill a cell: lines, blocks and braille dots
+fn is_always_narrow(symbol: &str) -> bool {
+    match symbol.as_bytes() {
+        [_] => true,
+        // U+2500 to U+259F, U+2800 to U+28FF
+        [0xe2, 0x94..=0x96, last] => symbol.as_bytes()[1] < 0x96 || *last < 0xa0,
+        [0xe2, 0xa0..=0xa3, _] => true,
+        _ => false,
     }
 }
 
@@ -431,7 +574,7 @@ impl Encoder {
         self.out.extend_from_slice(symbol.as_bytes());
         // Terminals disagree about the width of some characters, and about where the cursor is
         // after the last column.
-        let is_predictable = symbol.len() == 1 && x + 1 < self.width;
+        let is_predictable = is_always_narrow(symbol) && x + 1 < self.width;
         self.at = is_predictable.then_some((x + 1, y));
     }
 

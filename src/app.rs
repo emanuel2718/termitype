@@ -16,28 +16,22 @@ use crate::{
     race::{Goal, History, Race},
     replay::Replay,
     stats::Stats,
+    terminal::{Event, Events, first_of},
     theme,
     tracker::Tracker,
     tui::{
+        caret,
         components::{race_track::TrackView, typing_area::TypingView},
         renderer::Renderer,
         screen::Screen,
     },
+    variants::CursorVariant,
 };
 use anyhow::Result;
-use crossterm::{
-    event::{self, Event, KeyEvent, KeyEventKind},
-    execute, terminal,
-};
+use crossterm::{event::KeyEvent, execute, terminal};
 use rand::seq::SliceRandom;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
-
-/// Upper limit of events handled before the screen is updated
-const MAX_EVENT_BATCH: usize = 256;
-
-/// Events that follow each other this quickly are handled together
-const BURST_INTERVAL: Duration = Duration::from_millis(5);
 
 /// Once there are fewer words than this left in a timed test, more are added
 const MIN_WORDS_AHEAD: usize = 50;
@@ -51,46 +45,48 @@ const DEBOUNCE_PAUSE: Duration = Duration::from_millis(350);
 const PRACTICE_REPETITIONS: usize = 4;
 const MAX_PRACTICE_WORDS: usize = 50;
 
-/// How long to sleep if there is nothing to wake up for
-const FOREVER: Duration = Duration::from_secs(24 * 60 * 60);
-
 /// Runs the app until the user quits.
 ///
 /// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
 /// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
-pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
+pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     theme::init_from_config(config)?;
 
     let mut input = Input::new();
     let mut app = App::new(config);
     let mut renderer = Renderer::new(!config.should_hide_animations());
     let mut desktop = desktop::Watch::new();
+    // the size has to be known after we start to listen for changes, or else we could miss one
+    let mut events = Events::new()?;
     let (width, height) = terminal::size()?;
     let mut screen = Screen::new(width, height);
 
+    let can_animate = !app.config.should_hide_animations();
+    if can_animate && cell_size().is_some() && caret::is_worth_asking() {
+        // the answer comes along with the keys, and nobody has to wait for it
+        output.write_all(caret::QUESTION.as_bytes())?;
+    }
     renderer.render(&mut screen, &mut app);
-    screen.flush(terminal)?;
-
-    // Size changes are only reported once we listen for them, so look again if we missed one
-    let mut has_event = event::poll(Duration::ZERO)?;
-    app.pending_resize = Some(terminal::size()?);
+    screen.flush(output)?;
 
     log_debug!("The config: {config:?}");
 
-    let mut last_event_at = Instant::now();
     while !app.should_quit {
+        // A key is answered before anything else. Nearly always it is the one that we expect
+        screen.echo(events.pending(), output)?;
+
         let mut needs_redraw = false;
-        // Looking for more events takes longer than the echo of a key. So do that only if they
-        // arrive faster than anybody types, as they do when pasting or with a bad connection.
-        let now = Instant::now();
-        let is_burst = now.duration_since(last_event_at) < BURST_INTERVAL;
-        for _ in 0..MAX_EVENT_BATCH {
-            if !has_event || app.should_quit {
-                break;
-            }
-            needs_redraw |= handle_event(&mut input, &mut app, event::read()?)?;
-            last_event_at = now;
-            has_event = is_burst && event::poll(Duration::ZERO)?;
+        while !app.should_quit
+            && let Some(event) = events.take()
+        {
+            needs_redraw |= match event {
+                Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
+                Event::CanShowImages(false) => false,
+                Event::CanShowImages(true) => {
+                    screen.use_caret(cell_size().unwrap_or_default());
+                    true
+                }
+            };
         }
 
         needs_redraw |= app.tracker.try_metrics_update();
@@ -98,13 +94,16 @@ pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
             app.collect_result();
             needs_redraw = true;
         }
-        if let Some((width, height)) = app.pending_resize.take()
-            && (width, height) != (screen.area().width, screen.area().height)
-        {
-            screen.resize(width, height);
-            needs_redraw = true;
-        }
-        if std::mem::take(&mut app.should_check_desktop) {
+        if events.did_resize() {
+            let (width, height) = terminal::size()?;
+            if (width, height) != (screen.area().width, screen.area().height) {
+                screen.resize(width, height);
+            }
+            // the size of the font may have changed too
+            if screen.has_caret() {
+                screen.use_caret(cell_size().unwrap_or_default());
+            }
+            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
             desktop.acknowledge();
             theme::reload_desktop_theme();
             needs_redraw = true;
@@ -116,42 +115,38 @@ pub fn run(terminal: &mut impl Write, config: &Config) -> Result<()> {
 
         if needs_redraw {
             renderer.render(&mut screen, &mut app);
-            screen.flush(terminal)?;
         }
+        screen.move_caret(Instant::now());
+        screen.flush(output)?;
 
         // the results are on screen already, and keys are ignored for a moment after a test
         if app.save_pending_result() | app.prepare_race(true) {
             renderer.render(&mut screen, &mut app);
-            screen.flush(terminal)?;
+            screen.flush(output)?;
         }
 
-        if !has_event && !app.should_quit {
-            let until_change = app.time_to_next_change();
-            let until_frame = renderer.time_to_next_frame(Instant::now());
-            let timeout = [until_change, until_frame].into_iter().flatten().min();
-            has_event = event::poll(timeout.unwrap_or(FOREVER))?;
+        if !app.should_quit {
+            let now = Instant::now();
+            renderer.prepare_echo(&mut screen, &app);
+            events.wait(first_of([
+                app.time_to_next_change(),
+                renderer.time_to_next_frame(now),
+                screen.time_to_next_move(now),
+            ]))?;
         }
     }
     Ok(())
 }
 
-/// Returns true if the event may have changed something that is visible
-fn handle_event(input: &mut Input, app: &mut App, event: Event) -> Result<bool, AppError> {
-    match event {
-        // https://ratatui.rs/faq/#why-am-i-getting-duplicate-key-events-on-windows
-        Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
-            handle_key_event(input, app, key_event)
-        }
-        Event::Resize(width, height) => {
-            app.pending_resize = Some((width, height));
-            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
-            app.should_check_desktop = true;
-            Ok(false)
-        }
-        _ => Ok(false),
-    }
+/// The size of a cell in pixels, if the terminal tells
+fn cell_size() -> Option<(u16, u16)> {
+    let size = terminal::window_size().ok()?;
+    let width = size.width.checked_div(size.columns)?;
+    let height = size.height.checked_div(size.rows)?;
+    (width > 0 && height > 0).then_some((width, height))
 }
 
+/// Returns true if the key may have changed something that is visible
 fn handle_key_event(
     input: &mut Input,
     app: &mut App,
@@ -221,8 +216,6 @@ pub struct App {
     test_id: u64,
     pending_result: Option<(LeaderboardResult, Replay)>,
     last_ignored_key: Option<Instant>,
-    pending_resize: Option<(u16, u16)>,
-    should_check_desktop: bool,
     /// Number of notifications on screen
     shown_notifications: usize,
 }
@@ -261,8 +254,6 @@ impl App {
             test_id: 0,
             pending_result: None,
             last_ignored_key: None,
-            pending_resize: None,
-            should_check_desktop: false,
             shown_notifications: notifications::count(),
         }
     }
@@ -420,6 +411,24 @@ impl App {
         self.is_repeated = true;
         self.start_over();
         Ok(())
+    }
+
+    /// The one that is selected in the menu, or else the one in use
+    pub fn shown_cursor_variant(&self) -> CursorVariant {
+        match self.menu.current_item().map(|item| &item.action) {
+            Some(MenuAction::Action(Action::SetCursorVariant(variant))) if self.menu.is_open() => {
+                *variant
+            }
+            _ => self.config.current_cursor_variant(),
+        }
+    }
+
+    /// Whether there is something on top of the test
+    pub fn is_anything_open(&self) -> bool {
+        self.modal.is_some()
+            || self.leaderboard.is_some()
+            || self.stats.is_some()
+            || self.menu.is_open()
     }
 
     fn did_notifications_change(&mut self) -> bool {
@@ -720,8 +729,8 @@ mod tests {
             (KeyCode::Right, Mode::with_default_time()),
             (KeyCode::Up, Mode::with_default_time()),
         ] {
-            let event = Event::Key(KeyEvent::new(key, KeyModifiers::NONE));
-            handle_event(&mut input, &mut app, event).unwrap();
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            handle_key_event(&mut input, &mut app, event).unwrap();
             assert_eq!(app.config.current_mode(), expected, "{key}");
         }
         assert!(app.tracker.is_typing());
@@ -749,6 +758,7 @@ mod tests {
     fn test_the_best_run_is_what_comes_next() {
         let words = "one two three four five six seven eight nine ten";
         let mut app = app_with_db(words);
+        app.config.change_opponent(Opponent::Best);
         assert!(
             !app.prepare_race(false),
             "it must not wait for the database"
@@ -758,7 +768,6 @@ mod tests {
         assert!(!app.prepare_race(true));
 
         finish(&mut app, words);
-        app.config.change_opponent(Opponent::Best);
         assert!(app.save_pending_result());
         assert!(app.prepare_race(true));
         assert!(app.best_wpm().is_some());

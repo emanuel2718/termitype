@@ -4,7 +4,7 @@ use crossterm::{
     cursor::{SetCursorStyle, Show},
     execute,
     style::{Print, ResetColor},
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
 use std::io::{self, Write};
 
@@ -32,6 +32,7 @@ pub mod race;
 pub mod replay;
 pub mod share;
 pub mod stats;
+pub mod terminal;
 pub mod theme;
 pub mod tracker;
 pub mod tui;
@@ -59,7 +60,7 @@ pub fn start() -> anyhow::Result<()> {
     let config = Config::new(args)?;
 
     let _guard = TerminalGuard::new(&config)?;
-    app::run(&mut io::stdout().lock(), &config)
+    app::run(&mut terminal::output()?, &config)
 }
 
 /// Undoes `Screen::set_terminal_colors`
@@ -77,7 +78,7 @@ impl TerminalGuard {
             default_hook(info);
         }));
 
-        terminal::enable_raw_mode()?;
+        enable_raw_mode()?;
         let guard = Self;
         execute!(
             io::stdout(),
@@ -92,13 +93,18 @@ impl TerminalGuard {
         let _ = execute!(
             io::stdout(),
             ResetColor,
+            Print(if tui::caret::is_in_use() {
+                tui::caret::REMOVE
+            } else {
+                ""
+            }),
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,
             Print(RESET_COLORS),
             Show
         );
         let _ = io::stdout().flush();
-        let _ = terminal::disable_raw_mode();
+        let _ = disable_raw_mode();
     }
 }
 

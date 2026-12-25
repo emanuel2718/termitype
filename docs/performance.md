@@ -8,41 +8,51 @@ numbers compare `main` at `e73bae9` (before) to this version (after). Both were 
 
 | Key press until the screen is up to date | Before | After | |
 | :--- | ---: | ---: | ---: |
-| 80x24, 30 seconds, median | 729 µs | 75 µs | 10x |
-| 80x24, 30 seconds, slowest 1% | 1044 µs | 145 µs | 7x |
-| 200x60, 30 seconds, median | 2085 µs | 76 µs | 28x |
-| 80x24, 5000 words, median | 3862 µs | 73 µs | 53x |
-| 200x60, 5000 words, median | 3994 µs | 74 µs | 54x |
-| 200x60, first 20 keys, while the screen fades, median | 2033 µs | 104 µs | 20x |
-| 200x60, first 20 keys, while the screen fades, slowest 1% | 2564 µs | 756 µs | 3.4x |
+| 80x24, 30 seconds, median | 689 µs | 54 µs | 13x |
+| 80x24, 30 seconds, slowest 1% | 1088 µs | 129 µs | 8x |
+| 200x60, 30 seconds, median | 1368 µs | 50 µs | 28x |
+| 80x24, 5000 words, median | 3101 µs | 50 µs | 62x |
+| 200x60, 5000 words, median | 2862 µs | 52 µs | 55x |
+| 200x60, first 20 keys, while the screen fades, median | 1883 µs | 70 µs | 27x |
 
-It no longer depends on the size of the terminal or the length of the test. About 50 µs of what is
-left are the pseudo-terminal itself: that is what a C program takes that does nothing but send each
-key back. termitype's own code, from the decoded key to the finished output, takes 0.4 µs.
+It no longer depends on the size of the terminal or the length of the test. That is with one key right
+after the other. People leave the processor time to fall asleep in between, and it has to wake up
+first. So this is what it takes with 100 ms between the keys, in a terminal with 120x40:
+
+| Key press until the letter is sent | Median | Slowest 1% | CPU time per key |
+| :--- | ---: | ---: | ---: |
+| Before | 2222 µs | 2508 µs | 2480 µs |
+| After | 76 µs | 175 µs | 68 µs |
+| After, with the gliding caret | 70 µs | 146 µs | 358 µs |
+| A C program that does nothing but send each key back | 70 µs | 145 µs | 40 µs |
+
+There is nothing left to gain here: the rest is the kernel. The caret does not hold up any letter. It
+costs CPU time, a seventh of what the version before took without one, and at 120 WPM that is 0.4%
+of one core. In terminals without images it costs nothing.
 
 | Resources | Before | After | |
 | :--- | ---: | ---: | ---: |
-| Idle: CPU time per second | 614 µs | 0 | |
-| Idle: wakeups per second | 31 | 0 | |
-| Idle: memory | 3280 KiB | 1536 KiB | 2.1x |
-| Typing at 120 WPM: CPU time per second | 14.2 ms | 0.75 ms | 19x |
-| Typing at 120 WPM: instructions per second | 53.3 M | 0.38 M | 139x |
-| Typing at 120 WPM: memory | 3808 KiB | 1632 KiB | 2.3x |
-| Typing at 800 WPM, 5000 words: CPU time per second | 269 ms | 3.8 ms | 71x |
-| Typing at 800 WPM, 5000 words: memory | 10960 KiB | 2368 KiB | 4.6x |
+| Idle: CPU time per second | 511 µs | 0 | |
+| Idle: wakeups per second | 28 | 0 | |
+| Idle: memory | 3216 KiB | 1520 KiB | 2.1x |
+| Typing at 120 WPM: CPU time per second | 11.4 ms | 0.52 ms | 22x |
+| Typing at 120 WPM: instructions per second | 51.4 M | 0.35 M | 147x |
+| Typing at 120 WPM: memory | 3888 KiB | 1664 KiB | 2.3x |
+| Typing at 800 WPM, 5000 words: CPU time per second | 172 ms | 3.3 ms | 52x |
+| Typing at 800 WPM, 5000 words: memory | 11024 KiB | 2400 KiB | 4.6x |
 | Output for a correct letter | 75 bytes | 1 byte | 75x |
-| 1000 keys at once | 5.5 ms | 1.2 ms | 4.7x |
-| Binary | 3945 KiB | 1874 KiB | 2.1x |
-| `termitype --version` | 2.7 ms | 1.5 ms | 1.8x |
-| Launch until the first screen | 19.8 ms | 10.3 ms | 1.9x |
+| 1000 keys at once | 4.0 ms | 0.6 ms | 7x |
+| Binary | 3945 KiB | 1954 KiB | 2.0x |
+| Launch until the first screen | 18.8 ms | 10.0 ms | 1.9x |
 
-For the last two, a program that does nothing takes 1.1 ms, and `echo` 7.2 ms.
+These are without the caret, as the benchmark is not a terminal that can show images. For the launch,
+`echo` takes 7.2 ms.
 
 ### In a race
 
-Ghosts and bots move by themselves while you type. This is what the version before them and this one
-take, and this one in a race against four others, the most there are. The machine was less quiet
-than for the tables above, so only compare the columns to each other.
+Ghosts and bots move by themselves while you type. This is what the version before them and the
+one that added them take, and the latter in a race against four others, the most there are. Letters
+were not sent early yet, so only compare the columns to each other.
 
 | | Without races | Nobody to race | Four others |
 | :--- | ---: | ---: | ---: |
@@ -76,6 +86,20 @@ It measures up to the point where the terminal has received the output. How long
 paint it comes on top, and is not measured. It has less to do now, as there is less output.
 
 ## How it works
+
+**Answer first, think later.** While you are looking for the next key, everything that it will send
+to the terminal is worked out already. If the key is the expected one, as nearly always, then its
+letter is on its way before the app knows that there was a key. Counting, timing and drawing come
+after that, and find that nothing is left to send. See `Screen::echo` in `src/tui/screen.rs`.
+
+**Nothing between the key and the app.** `src/terminal.rs` reads the keys itself. There is one system
+call to sleep, one to read and one to write.
+
+**The caret glides, and letters do not wait for it.** It is a tiny image at the position of a pixel,
+and moves at 120 frames per second. It sets off right after the letter, covers two thirds of the way
+in 20 ms, and then the frames stop until the next key. macOS lets timers be late to save energy,
+which makes such a movement stutter, so there the app asks the kernel for precise ones, and only
+while something moves. See `src/tui/caret.rs`.
 
 **Sleep until something happens.** There was a frame rate, so the app woke up 30 times per second
 to find out that nothing had changed. Now it waits for a key, or for the next full second of a

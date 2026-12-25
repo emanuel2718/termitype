@@ -11,8 +11,10 @@ use termitype::{
     app::{App, Record},
     cli::Cli,
     config::{Config, Mode},
+    menu::MenuContext,
     theme,
     tui::{renderer::Renderer, screen::Screen},
+    variants::CursorVariant,
 };
 
 struct Terminal {
@@ -65,6 +67,19 @@ impl Terminal {
         for chr in text.chars() {
             self.app.type_char(chr);
         }
+    }
+
+    /// Does what the app does when a key arrives: sends the letter first, and deals with it then.
+    /// Returns true if it was sent early
+    fn press(&mut self, letter: char) -> bool {
+        self.renderer.prepare_echo(&mut self.screen, &self.app);
+        let mut echo = Vec::new();
+        let typed = letter.to_string();
+        let is_sent = self.screen.echo(typed.as_bytes(), &mut echo).unwrap();
+        self.emulator.process(&echo);
+        self.app.type_char(letter);
+        self.render();
+        is_sent
     }
 
     /// Lets time go by until nothing moves any more. Returns the number of frames that took.
@@ -169,7 +184,12 @@ fn updates_add_up_to_a_full_redraw() {
                 let tracker = &mut terminal.app.tracker;
                 let expected = tracker.tokens.get(tracker.current_pos).map(|t| t.target);
                 match rng.random_range(0..20) {
-                    0..=12 => terminal.app.type_char(expected.unwrap_or('x')),
+                    0..=6 => terminal.app.type_char(expected.unwrap_or('x')),
+                    7..=12 => {
+                        // it always prepares for the next key after a frame
+                        terminal.render();
+                        terminal.press(expected.unwrap_or('x'));
+                    }
                     13..=14 => terminal.app.type_char('x'),
                     15 => terminal.app.type_char('語'),
                     16 => terminal.app.type_char(' '),
@@ -322,6 +342,94 @@ fn a_correct_letter_is_a_single_byte() {
         terminal.render();
         assert_eq!(terminal.update, letter.to_string().as_bytes());
     }
+}
+
+/// The next letter is on its way before the app knows about it, and then there is nothing left to do
+#[test]
+fn correct_letters_are_sent_before_anything_else() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("hello world"), Mode::with_time(30), (80, 24));
+    terminal.render();
+    assert!(terminal.press('h'), "the first one starts the test");
+    terminal.assert_is_up_to_date("first letter");
+    for letter in "ello wor".chars() {
+        assert!(terminal.press(letter));
+        assert_eq!(terminal.update, b"", "{letter}");
+        terminal.assert_is_up_to_date(&letter.to_string());
+    }
+    assert!(!terminal.press('x'), "a typo looks different");
+    terminal.assert_is_up_to_date("typo");
+}
+
+#[test]
+fn nothing_is_echoed_behind_the_menu() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("hello world"), Mode::with_time(30), (80, 24));
+    terminal.render();
+    let context = MenuContext::Root;
+    terminal
+        .app
+        .menu
+        .open(context, &terminal.app.config)
+        .unwrap();
+    terminal.render();
+    let (renderer, screen) = (&terminal.renderer, &mut terminal.screen);
+    renderer.prepare_echo(screen, &terminal.app);
+    assert!(!screen.echo(b"h", &mut Vec::new()).unwrap());
+}
+
+/// The caret that we draw is on top of everything else, and never in the way of a letter
+#[test]
+fn the_caret_glides_behind_the_letters() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    terminal.render();
+    assert!(!terminal.emulator.screen().hide_cursor());
+    terminal.screen.use_caret((10, 20));
+    terminal.render();
+    assert!(
+        terminal.emulator.screen().hide_cursor(),
+        "there is only one"
+    );
+
+    let mut now = Instant::now();
+    let mut move_caret = |terminal: &mut Terminal, wait: Duration| {
+        now += wait;
+        let mut bytes = Vec::new();
+        terminal.screen.move_caret(now);
+        terminal.screen.flush(&mut bytes).unwrap();
+        terminal.emulator.process(&bytes);
+        let wait = terminal.screen.time_to_next_move(now);
+        (String::from_utf8(bytes).unwrap(), wait)
+    };
+    let (bytes, wait) = move_caret(&mut terminal, Duration::ZERO);
+    assert!(bytes.contains("a=t") && bytes.contains("a=p"), "{bytes:?}");
+    assert_eq!(wait, None, "it does not have to get there first");
+
+    for letter in "hel".chars() {
+        assert!(terminal.press(letter));
+        // a key can arrive at any time, also when it is still on its way
+        let mut wait = Some(Duration::ZERO);
+        for _ in 0..if letter == 'h' { 2 } else { 100 } {
+            if let Some(time) = wait {
+                let (bytes, next) = move_caret(&mut terminal, time);
+                assert!(!bytes.contains("a=t"), "the image is known already");
+                wait = next;
+            }
+        }
+        assert_eq!(wait.is_some(), letter == 'h');
+    }
+
+    // a blinking one is up to the terminal
+    terminal
+        .app
+        .config
+        .change_cursor_variant(CursorVariant::BlinkingBeam);
+    terminal.renderer = Renderer::default();
+    terminal.render();
+    let (bytes, _) = move_caret(&mut terminal, Duration::ZERO);
+    assert!(bytes.contains("a=d"), "{bytes:?}");
+    terminal.assert_is_up_to_date("without the caret");
 }
 
 #[test]

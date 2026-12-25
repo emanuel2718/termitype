@@ -41,6 +41,7 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 | :--- | :--- |
 | While you type there is only the text, its progress and your speed. The rest comes back after the test. | Everything stayed on the screen. |
 | Text that you have not typed yet is dim, what you typed is bright, and mistakes are red. | Untyped text was the brightest thing on the screen, and typed text was green. |
+| The caret glides from letter to letter, if the terminal can show images. It takes 100 ms in Monkeytype and 85 at its fastest. Here nine tenths of the way take 40 ms. | It jumped. |
 | The results show speed, raw speed and mistakes over time, and the characters as `correct/incorrect/extra/missed`. | Speed only |
 | They tell you if you beat your best result with the same settings, with confetti. | Missing |
 

@@ -92,6 +92,13 @@ termitype
 termitype --help
 ```
 
+### The caret
+
+In terminals that can show images ([Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/),
+and others with the [same protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)) the caret
+glides from letter to letter. It never holds up what you type: the letter is always first. Elsewhere,
+with a blinking cursor, and with `--no-animations` it is the cursor of the terminal.
+
 ### Racing
 
 If you want company, pick somebody with `<C-r>` or in the menu. `--race` is for a single session:

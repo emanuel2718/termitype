@@ -44,7 +44,32 @@ struct Shown {
     first_line: usize,
     top: u16,
     bottom: u16,
+    progress: Option<Progress>,
     header_end: u16,
+}
+
+/// All that the line above the text depends on while somebody is typing
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Progress {
+    /// Seconds that are left, or words that are done
+    count: usize,
+    wpm: f64,
+    standing: Option<(i64, usize)>,
+}
+
+impl Progress {
+    /// None if the line is about something else
+    fn of(app: &App) -> Option<Self> {
+        let tracker = &app.tracker;
+        tracker.in_progress().then(|| Self {
+            count: match tracker.mode {
+                Mode::Time(secs) => secs.saturating_sub(tracker.elapsed_time().as_secs() as usize),
+                Mode::Words(_) => tracker.completed_words(),
+            },
+            wpm: tracker.wpm(),
+            standing: app.race.as_ref().map(|race| race.summary),
+        })
+    }
 }
 
 /// The part of the text that is visible
@@ -86,7 +111,8 @@ impl TypingView {
         }
         let cursor_line = self.line_of(tracker.current_pos);
         let first_line = cursor_line.saturating_sub(max_lines.saturating_sub(2));
-        while !self.is_complete && self.line_starts.len() < first_line + max_lines {
+        // one more than there is to see, because a line ends where the next one starts
+        while !self.is_complete && self.line_starts.len() <= first_line + max_lines {
             self.find_next_line(&tracker.tokens);
         }
         // near the end there are fewer lines left, but that is no reason for the text to move
@@ -111,6 +137,7 @@ impl TypingView {
         };
         let end = match self.line_starts.get(line + 1) {
             Some(&end) => end,
+            None if self.is_complete => tokens.len(),
             None => find_line_end(tokens, start, self.width),
         };
         (start, &tokens[start..end])
@@ -221,8 +248,14 @@ pub fn render_changes(
         shown = None;
     }
     let header_area = Rect::new(area.x, top, area.width, 1).intersection(area);
-    let shown_header_end = shown.map_or(area.x, |shown| shown.header_end);
-    let header_end = render_header(canvas, app, theme, header_area, shown_header_end);
+    let progress = Progress::of(app);
+    let header_end = match shown {
+        Some(shown) if progress.is_some() && shown.progress == progress => shown.header_end,
+        _ => {
+            let shown_until = shown.map_or(area.x, |shown| shown.header_end);
+            render_header(canvas, app, theme, header_area, progress, shown_until)
+        }
+    };
 
     // lines can stay as they are if they do not move
     let tokens = match shown {
@@ -249,6 +282,7 @@ pub fn render_changes(
         first_line: viewport.first_line,
         top,
         bottom,
+        progress,
         header_end,
     });
     if app.race.is_some() && app.tracker.in_progress() {
@@ -259,6 +293,19 @@ pub fn render_changes(
         render_ghosts(canvas, app, theme, viewport, first_row, area.bottom());
     }
     cursor
+}
+
+/// The letter that has to be typed next. None if more than that letter and the cursor would change
+pub fn next_letter(app: &App) -> Option<char> {
+    let tracker = &app.tracker;
+    let view = &app.typing_view;
+    let next = tracker.current_pos + 1;
+    let letter = tracker.tokens.get(tracker.current_pos)?.target;
+    let is_allowed = letter != ' ' || tracker.is_at_word_end();
+    let stays_on_line =
+        next < tracker.tokens.len() && view.line_of(next) == view.line_of(tracker.current_pos);
+    (is_allowed && stays_on_line && char_width(letter) == 1 && !tracker.should_complete())
+        .then_some(letter)
 }
 
 /// Marks where the others are in the text. Their cursor is nothing but a different background, as
@@ -387,15 +434,15 @@ fn render_header(
     app: &App,
     theme: &Theme,
     area: Rect,
+    progress: Option<Progress>,
     shown_until: u16,
 ) -> u16 {
     if area.is_empty() {
         return shown_until;
     }
-    let end = if app.tracker.in_progress() {
-        render_progress(canvas, app, theme, area)
-    } else {
-        render_announcement(canvas, app, theme, area)
+    let end = match progress {
+        Some(progress) => render_progress(canvas, app, theme, area, progress),
+        None => render_announcement(canvas, app, theme, area),
     };
     clear(canvas, end..shown_until, area.y);
     end
@@ -427,22 +474,24 @@ fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area:
     put_str(canvas, x, area, &name, Ink::new(theme.fg()))
 }
 
-fn render_progress(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rect) -> u16 {
-    let tracker = &app.tracker;
+fn render_progress(
+    canvas: &mut impl Canvas,
+    app: &App,
+    theme: &Theme,
+    area: Rect,
+    progress: Progress,
+) -> u16 {
+    let Progress {
+        count,
+        wpm,
+        standing,
+    } = progress;
     let mut text = [0; 64];
     let mut rest = &mut text[..];
     // there is enough space for all numbers, and if not then they are cut off
-    let _ = match tracker.mode {
-        Mode::Time(secs) => {
-            let secs_left = (secs as u64).saturating_sub(tracker.elapsed_time().as_secs());
-            write!(rest, "{secs_left}")
-        }
-        Mode::Words(_) => write!(
-            rest,
-            "{}/{}",
-            tracker.completed_words(),
-            tracker.words.len()
-        ),
+    let _ = match app.tracker.mode {
+        Mode::Time(_) => write!(rest, "{count}"),
+        Mode::Words(_) => write!(rest, "{count}/{}", app.tracker.words.len()),
     };
     let length = 64 - rest.len();
     let progress = str::from_utf8(&text[..length]).unwrap_or_default();
@@ -457,15 +506,14 @@ fn render_progress(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rec
         x
     } else {
         let mut rest = &mut text[..];
-        let _ = write!(rest, "  {:.0}", tracker.wpm());
+        let _ = write!(rest, "  {wpm:.0}");
         let length = 64 - rest.len();
         let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
         put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
     };
-    let Some(race) = &app.race else {
+    let (Some(race), Some((lead, place))) = (&app.race, standing) else {
         return x;
     };
-    let (lead, place) = race.summary;
     let is_first = place == 1;
     let color = if is_first {
         theme.success()

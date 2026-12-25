@@ -10,7 +10,7 @@ use crate::{
         helpers::{Hint, fill, render_hints},
         layout::{self, create_main_layout, create_results_layout},
         motion::{self, Animation, ease_out},
-        screen::{Frame, Screen},
+        screen::{Frame, Ink, Screen},
     },
 };
 use ratatui::layout::Rect;
@@ -99,12 +99,8 @@ impl Renderer {
 
     pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
         let theme = theme::current_theme();
-        let is_only_typing = app.tracker.is_typing()
-            && app.modal.is_none()
-            && app.leaderboard.is_none()
-            && app.stats.is_none()
-            && !app.menu.is_open()
-            && !notifications::has_any();
+        let is_only_typing =
+            app.tracker.is_typing() && !app.is_anything_open() && !notifications::has_any();
 
         if is_only_typing
             && !self.is_frame_due(now)
@@ -129,6 +125,9 @@ impl Renderer {
         let view = self.view(now);
         screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
         screen.set_terminal_colors(shown_theme.main(), shown_theme.bg());
+        let is_animated = !app.config.should_hide_animations();
+        let variant = is_animated.then(|| app.shown_cursor_variant());
+        screen.set_caret_look(variant, shown_theme.main());
         self.shown_theme = Some(shown_theme);
 
         let is_moving = [
@@ -152,6 +151,18 @@ impl Renderer {
                 theme_revision: theme.revision(),
             }
         });
+    }
+
+    /// Works out how the screen looks if the next key is the right one. See `Screen::prepare_echo`
+    pub fn prepare_echo(&self, screen: &mut Screen, app: &App) {
+        let is_text_visible = match self.last {
+            Some(moment) if moment.stage == Stage::Typing => self.scene.is_some(),
+            Some(moment) => moment.stage == Stage::Idle && !app.is_anything_open(),
+            None => false,
+        };
+        if is_text_visible && let Some(letter) = typing_area::next_letter(app) {
+            screen.prepare_echo(letter, Ink::new(theme::current_theme().fg()));
+        }
     }
 
     /// Whether it is time to go on with an animation

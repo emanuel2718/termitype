@@ -86,8 +86,8 @@ chrono = { version = "0.4.41", default-features = false, features = ["now", "ser
 rusqlite = { version = "0.36.0", features = ["bundled"] }
 unicode-width = "0.2"
 
-# for a single trick, see `Watch` in src/desktop.rs. crossterm needs it anyway
-[target.'cfg(target_os = "linux")'.dependencies]
+# for keys and signals, see src/terminal.rs and src/desktop.rs. crossterm needs it anyway
+[target.'cfg(unix)'.dependencies]
 libc = "0.2.175"
 
 [build-dependencies]
