@@ -1,34 +1,84 @@
 {
-  description = "Another TUI typing game, inspired by a certain typing test you might know.";
+  description = "Terminal typing test inspired by a certain typing test you might know";
+
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    rust-overlay.url = "github:oxalica/rust-overlay";
-    flake-utils.url = "github:numtide/flake-utils";
+    crane.url = "github:ipetkov/crane";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
-  outputs = { nixpkgs, rust-overlay, flake-utils, ... }:
-    flake-utils.lib.eachDefaultSystem (system:
-      let
-        pkgs = import nixpkgs {
-          inherit system;
-          overlays = [ (import rust-overlay) ];
+  outputs =
+    {
+      self,
+      nixpkgs,
+      crane,
+      rust-overlay,
+    }:
+    let
+      inherit (nixpkgs) lib;
+
+      systems = [
+        "aarch64-darwin"
+        "aarch64-linux"
+        "x86_64-linux"
+      ];
+
+      forAllSystems =
+        f:
+        lib.genAttrs systems (
+          system:
+          f (
+            import nixpkgs {
+              inherit system;
+              overlays = [ rust-overlay.overlays.default ];
+            }
+          )
+        );
+
+      # `rust-toolchain.toml` is the only place the compiler version is written down:
+      # rustup, CI and Nix all read it.
+      toolchainFor = pkgs: pkgs.rust-bin.fromRustupToolchainFile ./rust-toolchain.toml;
+
+      termitypeFor =
+        pkgs:
+        pkgs.callPackage ./nix/package.nix {
+          craneLib = (crane.mkLib pkgs).overrideToolchain toolchainFor;
         };
-      in
-      {
-        devShells.default = pkgs.mkShell {
-          buildInputs = with pkgs; [
-            (rust-bin.stable.latest.default.override {
-              extensions = [ "clippy" "rustfmt" "rust-src" ];
+    in
+    {
+      packages = forAllSystems (pkgs: rec {
+        termitype = (termitypeFor pkgs).package;
+        default = termitype;
+      });
+
+      # `nix flake check` runs the same gates as CI, sharing one build of the dependencies.
+      checks = forAllSystems (pkgs: (termitypeFor pkgs).checks);
+
+      devShells = forAllSystems (pkgs: {
+        default = pkgs.mkShell {
+          packages = [
+            ((toolchainFor pkgs).override {
+              extensions = [
+                "clippy"
+                "rust-analyzer"
+                "rust-src"
+                "rustfmt"
+              ];
             })
-            rust-analyzer
+            pkgs.cargo-audit
+            pkgs.cargo-bloat
+            pkgs.hyperfine
           ];
         };
-
-        packages.default = pkgs.rustPlatform.buildRustPackage {
-          pname = "termitype";
-          version = "0.0.11";
-          src = ./.;
-          cargoLock.lockFile = ./Cargo.lock;
-        };
       });
+
+      overlays.default = final: _prev: {
+        termitype = self.packages.${final.stdenv.hostPlatform.system}.default;
+      };
+
+      formatter = forAllSystems (pkgs: pkgs.nixfmt-tree);
+    };
 }
