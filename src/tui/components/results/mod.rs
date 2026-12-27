@@ -24,7 +24,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, layout: ResultsLayout
     match app.config.current_results_variant() {
         ResultsVariant::Minimal => minimal::render(frame, app, theme, area, reveal),
         ResultsVariant::Graph => graph::render(frame, app, theme, area, reveal),
-        ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area, reveal),
+        ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area),
     }
     footer::render(frame, app, theme, layout.hints);
 }

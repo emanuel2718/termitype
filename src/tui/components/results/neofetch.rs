@@ -11,7 +11,6 @@ use crate::{
     tui::{
         helpers::{put, put_shortened, width},
         layout::centered_rect,
-        motion::ease_out,
         screen::Frame,
     },
 };
@@ -46,8 +45,7 @@ fn username() -> String {
         .unwrap_or_else(|_| "user".to_string())
 }
 
-pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f64) {
-    let theme = &theme.faded(1.0 - ease_out(reveal));
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let username = username();
     let hostname = if app.config.should_hide_hostname() {
         APP_NAME
