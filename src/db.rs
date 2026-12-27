@@ -566,8 +566,10 @@ impl Db {
     }
 
     pub fn reset(&self) -> AppResult<usize> {
-        self.conn.execute("DELETE FROM replays", [])?;
-        let affected_rows = self.conn.execute("DELETE FROM results", [])?;
+        let transaction = self.conn.unchecked_transaction()?;
+        transaction.execute("DELETE FROM replays", [])?;
+        let affected_rows = transaction.execute("DELETE FROM results", [])?;
+        transaction.commit()?;
         log_info!("DB: reset database, deleted {affected_rows} results");
         Ok(affected_rows)
     }
@@ -684,13 +686,16 @@ impl Db {
 }
 
 pub fn reset_database() -> anyhow::Result<()> {
-    match Db::new(db_file()) {
-        Ok(db) => {
-            db.reset()?;
-            Ok(())
-        }
-        _ => Ok(()),
+    if !Db::exists(db_file()) {
+        return Ok(());
     }
+    Db::with_timeout(db_file(), PATIENT_TIMEOUT)
+        .and_then(|db| db.reset())
+        .map_err(|err| {
+            let path = config_dir().unwrap_or_default().join(db_file());
+            anyhow::anyhow!("could not delete the results in {}: {err}", path.display())
+        })?;
+    Ok(())
 }
 
 #[cfg(test)]
