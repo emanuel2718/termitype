@@ -474,6 +474,39 @@ fn large_updates_are_synchronized() {
     assert!(terminal.update.ends_with(b"\x1b[?2026l"));
 }
 
+/// The font of a terminal can leave a gap above block characters. The background never does
+#[test]
+fn blocks_have_no_gaps_above_them() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("a"), Mode::with_words(1), (80, 24));
+    terminal.screen.close_gaps();
+    let mut replaced = String::new();
+    // the box around the settings is on the first screen, and there are large digits on the second
+    for typed in ["", "a"] {
+        terminal.type_str(typed);
+        terminal.app.tracker.check_completion();
+        terminal.render();
+        let actual = terminal.emulator.screen();
+        for (idx, cell) in terminal.screen.buffer().content.iter().enumerate() {
+            let shown = actual.cell(idx as u16 / 80, idx as u16 % 80).unwrap();
+            let colors = (shown.fgcolor(), shown.bgcolor());
+            let (fg, bg) = (to_vt100(cell.fg), to_vt100(cell.bg));
+            match cell.symbol() {
+                "█" | "▟" | "▙" | "▜" | "▛" => {
+                    assert_eq!((shown.contents().trim(), colors.1), ("", fg));
+                }
+                "▀" => assert_eq!((shown.contents(), colors), ("▄", (bg, fg))),
+                "▄" => assert_eq!((shown.contents(), colors), ("▄", (fg, bg))),
+                _ => continue,
+            }
+            replaced.push_str(cell.symbol());
+        }
+    }
+    for block in ['█', '▟', '▜', '▀', '▄'] {
+        assert!(replaced.contains(block), "no {block}");
+    }
+}
+
 #[test]
 fn a_timed_test_never_runs_out_of_words() {
     let mut terminal = Terminal::new(None, Mode::with_time(1), (80, 24));

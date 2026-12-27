@@ -30,6 +30,7 @@ use crate::{
 use anyhow::Result;
 use crossterm::{event::KeyEvent, execute, terminal};
 use rand::seq::SliceRandom;
+use std::env;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
@@ -60,6 +61,9 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     let mut events = Events::new()?;
     let (width, height) = terminal::size()?;
     let mut screen = Screen::new(width, height);
+    if env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal") {
+        screen.close_gaps();
+    }
 
     let can_animate = !app.config.should_hide_animations();
     if can_animate && cell_size().is_some() && caret::is_worth_asking() {

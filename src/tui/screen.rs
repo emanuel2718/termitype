@@ -248,6 +248,11 @@ impl Screen {
         screen
     }
 
+    /// For terminals that take block characters from the font. See [`without_gap`]
+    pub const fn close_gaps(&mut self) {
+        self.encoder.has_gaps = true;
+    }
+
     pub const fn area(&self) -> Rect {
         self.front.area
     }
@@ -502,6 +507,27 @@ fn cell_width(cell: &Cell) -> usize {
     }
 }
 
+/// Another way to draw the same block.
+///
+/// Most terminals draw blocks themselves, so that they fill their part of the cell. With those of a
+/// font there can be a gap above them, and then a block is not connected to what is in the row
+/// above. The background has no gaps. So this takes the background for the block, and draws the
+/// part that is not covered by it if that is at the bottom. Round corners become square ones.
+fn without_gap(symbol: &str, pen: Pen) -> (&str, Pen) {
+    let rest = match symbol {
+        "█" | "▟" | "▙" | "▜" | "▛" => " ",
+        "▀" => "▄",
+        _ => return (symbol, pen),
+    };
+    // the colors of the terminal have no name that would work for both the text and the background
+    let is_drawable = rest == " " || pen.bg != Color::Reset;
+    if pen.fg == Color::Reset || !is_drawable {
+        return (symbol, pen);
+    }
+    let (fg, bg) = (pen.bg, pen.fg);
+    (rest, Pen { fg, bg, ..pen })
+}
+
 /// Produces escape sequences, and leaves out those that would not change anything
 struct Encoder {
     out: Vec<u8>,
@@ -509,6 +535,8 @@ struct Encoder {
     at: Option<(u16, u16)>,
     pen: Pen,
     has_colors: bool,
+    /// Whether block characters end below the top of their row
+    has_gaps: bool,
     width: u16,
 }
 
@@ -539,6 +567,7 @@ impl Encoder {
             pen: Pen::DEFAULT,
             // https://no-color.org
             has_colors: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            has_gaps: false,
             width: 0,
         }
     }
@@ -560,17 +589,21 @@ impl Encoder {
             return;
         }
         self.move_to(x, y);
+        let mut symbol = cell.symbol();
         let is_pen_fine =
             is_blank && self.pen.bg == cell.bg && !self.pen.modifier.intersects(VISIBLE_ON_BLANK);
         if !is_pen_fine {
-            self.set_pen(Pen {
+            let mut pen = Pen {
                 fg: cell.fg,
                 bg: cell.bg,
                 underline: cell.underline_color,
                 modifier: cell.modifier,
-            });
+            };
+            if self.has_gaps && self.has_colors {
+                (symbol, pen) = without_gap(symbol, pen);
+            }
+            self.set_pen(pen);
         }
-        let symbol = cell.symbol();
         self.out.extend_from_slice(symbol.as_bytes());
         // Terminals disagree about the width of some characters, and about where the cursor is
         // after the last column.
