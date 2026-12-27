@@ -414,14 +414,6 @@ impl Config {
             self.state.hide_hostname = true;
         }
 
-        if cli.no_save {
-            self.state.no_save = true;
-        }
-
-        if cli.no_animations {
-            self.state.hide_animations = true;
-        }
-
         if let Some(lines) = cli.visible_lines {
             self.state.lines = lines;
         }
@@ -542,12 +534,14 @@ impl Config {
         self.state.hide_hostname
     }
 
-    pub fn should_hide_animations(&self) -> bool {
-        self.state.hide_animations
+    /// The option is only for this session
+    pub const fn should_hide_animations(&self) -> bool {
+        self.cli.no_animations || self.state.hide_animations
     }
 
-    pub fn can_save_results(&self) -> bool {
-        !self.state.no_save
+    /// The option is only for this session, or else all later results would be lost too
+    pub const fn can_save_results(&self) -> bool {
+        !(self.cli.no_save || self.state.no_save)
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
@@ -558,8 +552,8 @@ impl Config {
             Setting::LiveWPM => !self.state.hide_live_wpm,
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
-            Setting::SaveResults => !self.state.no_save,
-            Setting::Animations => !self.state.hide_animations,
+            Setting::SaveResults => self.can_save_results(),
+            Setting::Animations => !self.should_hide_animations(),
         }
     }
 
@@ -572,8 +566,14 @@ impl Config {
             Setting::LiveWPM => self.state.hide_live_wpm = !self.state.hide_live_wpm,
             Setting::ShowNotifications => self.state.hide_notifications = !self.state.hide_notifications,
             Setting::ShowHostname => self.state.hide_hostname = !self.state.hide_hostname,
-            Setting::SaveResults => self.state.no_save = !self.state.no_save,
-            Setting::Animations => self.state.hide_animations = !self.state.hide_animations,
+            Setting::SaveResults => {
+                self.state.no_save = self.can_save_results();
+                self.cli.no_save = false;
+            }
+            Setting::Animations => {
+                self.state.hide_animations = !self.should_hide_animations();
+                self.cli.no_animations = false;
+            }
         };
         Ok(())
     }
@@ -677,6 +677,32 @@ mod tests {
         assert!(!config.should_hide_notifications());
         config.toggle(&Setting::ShowNotifications).unwrap();
         assert!(config.should_hide_notifications())
+    }
+
+    #[test]
+    fn test_options_for_a_single_session() {
+        let cli = Cli {
+            no_save: true,
+            no_animations: true,
+            ..Default::default()
+        };
+        let mut config = Config {
+            cli: cli.clone(),
+            ..Default::default()
+        };
+        config.apply_cli_args(cli);
+        assert!(!config.can_save_results() && config.should_hide_animations());
+        assert!(!config.state.no_save && !config.state.hide_animations);
+
+        // what is chosen in the menu counts from then on
+        for is_enabled in [true, false, true] {
+            for setting in [Setting::SaveResults, Setting::Animations] {
+                config.toggle(&setting).unwrap();
+                assert_eq!(config.is_enabled(setting), is_enabled);
+            }
+            assert_eq!(config.state.no_save, !is_enabled);
+            assert_eq!(config.state.hide_animations, !is_enabled);
+        }
     }
 
     #[test]

@@ -94,11 +94,11 @@ pub struct Cli {
     #[arg(long = "hide-hostname")]
     pub hide_hostname: bool,
 
-    /// Do not save tests results
+    /// Do not save tests results this time
     #[arg(long = "no-save")]
     pub no_save: bool,
 
-    /// Show every change at once instead of animating it
+    /// Show every change at once instead of animating it this time
     #[arg(long = "no-animations")]
     pub no_animations: bool,
 

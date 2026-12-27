@@ -180,8 +180,8 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
 | `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
-| `--no-save`                  | Do not save tests results                                                                       |
-| `--no-animations`            | Show every change at once instead of animating it                                               |
+| `--no-save`                  | Do not save tests results this time                                                             |
+| `--no-animations`            | Show every change at once instead of animating it this time                                     |
 | `--reset`                    | Resets everything back to default state                                                         |
 
 ### Examples
