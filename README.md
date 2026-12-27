@@ -157,6 +157,8 @@ needs a terminal that supports OSC 52.
 | `<C-p>/<Up>`   | `Menu`    | Previous item                       |
 | `j/k`          | `Menu`    | Next/previous (in normal mode)      |
 
+The mouse does nothing. To select text with it, hold `shift` (some terminals use `alt` or `fn`).
+
 ## Options
 
 | Option                       | Description                                                                                     |
