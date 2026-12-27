@@ -93,6 +93,8 @@ pub struct Word {
     /// Index of the first token of the word. Only up to date for words that were reached, as
     /// extra letters shift everything that comes after them.
     start: usize,
+    /// Extra letters in all the words before this one. As up to date as `start` is.
+    extras_before: usize,
 }
 
 impl Word {
@@ -250,6 +252,7 @@ impl Tracker {
                 was_missed: false,
                 completed: false,
                 start: 0,
+                extras_before: 0,
             });
         }
     }
@@ -355,13 +358,18 @@ impl Tracker {
         if self.extras == 0 || position >= self.position() {
             return (position + self.extras).min(self.tokens.len());
         }
-        let mut idx = self.current_pos;
-        let mut distance = self.position() - position;
-        while distance > 0 && idx > 0 {
-            idx -= 1;
-            distance -= usize::from(!self.tokens[idx].is_extra_token());
+        // somebody else may be thousands of words behind, so do not walk there
+        let reached = self.words.len().min(self.current_word_idx + 1);
+        let next = self.words[..reached]
+            .partition_point(|word| word.start - word.extras_before <= position);
+        let word = &self.words[next.saturating_sub(1)];
+        let token = position + word.extras_before;
+        // extra letters are at the end of a word, so only the space after it comes later
+        if self.tokens[token].is_extra_token() {
+            token + word.extra_count
+        } else {
+            token
         }
-        idx
     }
 
     /// Number of letters in the text, without extra ones
@@ -483,6 +491,7 @@ impl Tracker {
         self.current_word_idx += 1;
         if let Some(word) = self.words.get_mut(self.current_word_idx) {
             word.start = self.current_pos;
+            word.extras_before = self.extras;
         }
     }
 
@@ -2360,6 +2369,43 @@ mod tests {
         assert_eq!(steps, 4);
         tracker.backspace_word().unwrap();
         assert_eq!(tracker.replay.end_position(), 3);
+    }
+
+    #[test]
+    fn test_places_in_the_text_after_any_input() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(1);
+        for round in 0..200 {
+            let mut tracker = Tracker::new("a quick fox é to".to_string(), Mode::with_time(300));
+            tracker.start_typing();
+            // some hardly make mistakes, others mostly do
+            let mistakes = [2, 10, 40][round % 3];
+            for _ in 0..rng.random_range(1..400) {
+                if tracker.words.len() - tracker.current_word_idx < 3 {
+                    tracker.extend("jumps over a dog");
+                }
+                let _ = match rng.random_range(0..100) {
+                    dice if dice >= mistakes => {
+                        let target = tracker.current_token().unwrap().target;
+                        tracker.type_char(target)
+                    }
+                    _ => match rng.random_range(0..8) {
+                        0 => tracker.type_char(' '),
+                        1 | 2 => tracker.backspace(),
+                        3 => tracker.backspace_word(),
+                        // at the end of a word these are extra letters
+                        _ => (0..rng.random_range(1..4)).try_for_each(|_| tracker.type_char('x')),
+                    },
+                };
+
+                let letters = (0..tracker.tokens.len())
+                    .filter(|token| !tracker.tokens[*token].is_extra_token());
+                let past_the_end = [tracker.tokens.len(); 2];
+                for (position, token) in letters.chain(past_the_end).enumerate() {
+                    assert_eq!(tracker.token_at(position), token, "{}", tracker.typed_text);
+                }
+            }
+        }
     }
 
     #[test]
