@@ -6,6 +6,7 @@ use termitype::{
     app::App,
     builders::lexicon_builder::LexiconBuilder,
     config::{Config, Mode},
+    menu::{MenuContext, MenuMotion},
     theme,
     tui::{renderer::Renderer, screen::Screen},
 };
@@ -62,6 +63,33 @@ fn bench_full_redraw(c: &mut Criterion) {
     group.finish();
 }
 
+/// A key press while searching in the command palette, with the frame that shows the answer
+fn bench_menu_search(c: &mut Criterion) {
+    let config = config(Mode::with_time(30));
+    let mut app = App::new(&config);
+    app.menu.open(MenuContext::CommandPalette, &config).unwrap();
+    let mut screen = Screen::new(80, 24);
+    let mut renderer = Renderer::default();
+    let mut group = c.benchmark_group("menu_search");
+    let mut queries = ["d", "da", "dar", "dark", "dar", "da", "d", ""]
+        .iter()
+        .cycle();
+    group.bench_function("typing", |b| {
+        b.iter(|| {
+            app.menu.update_search(queries.next().unwrap().to_string());
+            renderer.render(&mut screen, &mut app);
+        })
+    });
+    app.menu.update_search("e".to_string());
+    group.bench_function("moving", |b| {
+        b.iter(|| {
+            app.menu.navigate(MenuMotion::Down);
+            renderer.render(&mut screen, &mut app);
+        })
+    });
+    group.finish();
+}
+
 fn bench_lexicon(c: &mut Criterion) {
     let mut builder = LexiconBuilder::new();
     let mut group = c.benchmark_group("lexicon");
@@ -90,6 +118,7 @@ criterion_group!(
     benches,
     bench_typing,
     bench_full_redraw,
+    bench_menu_search,
     bench_lexicon,
     bench_themes
 );
