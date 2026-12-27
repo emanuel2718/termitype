@@ -16,11 +16,11 @@ use crate::{
     race::{Goal, History, Race},
     replay::Replay,
     stats::Stats,
-    terminal::{Event, Events, first_of},
+    terminal::{Event, Events, first_of, stopped_by},
     theme,
     tracker::Tracker,
     tui::{
-        caret,
+        caret, colors,
         components::{race_track::TrackView, typing_area::TypingView},
         renderer::Renderer,
         screen::Screen,
@@ -76,6 +76,9 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     log_debug!("The config: {config:?}");
 
     while !app.should_quit {
+        if stopped_by().is_some() {
+            app.quit()?;
+        }
         // A key is answered before anything else. Nearly always it is the one that we expect
         screen.echo(events.pending(), output)?;
 
@@ -86,6 +89,10 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
                 Event::CanShowImages(false) => false,
+                Event::Color(code, color) => {
+                    colors::answer(code, color);
+                    false
+                }
                 Event::CanShowImages(true) => {
                     screen.use_caret(cell_size().unwrap_or_default());
                     true

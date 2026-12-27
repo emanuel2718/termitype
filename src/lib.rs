@@ -59,12 +59,15 @@ pub fn start() -> anyhow::Result<()> {
 
     let config = Config::new(args)?;
 
-    let _guard = TerminalGuard::new(&config)?;
-    app::run(&mut terminal::output()?, &config)
+    let guard = TerminalGuard::new(&config)?;
+    let result = app::run(&mut terminal::output()?, &config);
+    drop(guard);
+    if let Some(signal) = terminal::stopped_by() {
+        // what a shell reports for a process that was ended by a signal
+        std::process::exit(128 + signal);
+    }
+    result
 }
-
-/// Undoes `Screen::set_terminal_colors`
-const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]112\x1b\\";
 
 /// Asks for clicks and the wheel, which then do nothing. Most terminals send arrow keys for the wheel
 /// otherwise, and those change the settings. Movements of the mouse would only wake us up
@@ -113,7 +116,9 @@ impl TerminalGuard {
             RELEASE_MOUSE,
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,
-            Print(RESET_COLORS),
+            // undoes `Screen::set_terminal_colors`
+            Print(tui::colors::restore(tui::colors::BACKGROUND)),
+            Print(tui::colors::restore(tui::colors::CURSOR)),
             Show
         );
         let _ = io::stdout().flush();

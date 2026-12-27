@@ -13,13 +13,15 @@ pub enum Event {
     Key(KeyEvent),
     /// Whether the terminal can show images. There is no answer if it does not even know what that is
     CanShowImages(bool),
+    /// The color of the background or of the cursor. See `tui::colors`
+    Color(u8, (u8, u8, u8)),
 }
 
 #[cfg(unix)]
-pub use unix::Events;
+pub use unix::{Events, stopped_by};
 
 #[cfg(not(unix))]
-pub use other::Events;
+pub use other::{Events, stopped_by};
 
 /// Sleeping is a single system call, which ends when there is something to do
 #[cfg(unix)]
@@ -27,6 +29,7 @@ mod unix {
     use super::{
         Event,
         decode::{Decoded, decode},
+        first_of,
     };
     use std::{
         fs::File,
@@ -34,17 +37,34 @@ mod unix {
         mem::MaybeUninit,
         os::fd::{AsRawFd, FromRawFd, IntoRawFd},
         ptr,
-        sync::atomic::{AtomicBool, Ordering},
-        time::Duration,
+        sync::atomic::{AtomicBool, AtomicI32, Ordering},
+        time::{Duration, Instant},
     };
 
     /// Longer than any key or answer
     const MAX_PENDING: usize = 256;
 
+    /// How long to wait for the rest of a key
+    const MAX_SPLIT: Duration = Duration::from_millis(20);
+
     static DID_RESIZE: AtomicBool = AtomicBool::new(false);
 
     extern "C" fn on_resize(_: libc::c_int) {
         DID_RESIZE.store(true, Ordering::Relaxed);
+    }
+
+    /// Signals that ask us to end. Ctrl+C is not one of them, because it arrives as a key
+    const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGINT];
+
+    static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn on_stop(signal: libc::c_int) {
+        STOPPED_BY.store(signal, Ordering::Relaxed);
+    }
+
+    /// The signal that asked us to end
+    pub fn stopped_by() -> Option<i32> {
+        Some(STOPPED_BY.load(Ordering::Relaxed)).filter(|signal| *signal != 0)
     }
 
     pub struct Events {
@@ -54,6 +74,8 @@ mod unix {
         /// The part of the buffer that is not decoded yet
         start: usize,
         end: usize,
+        /// Since when there is an escape character after the end. See `hold_back`
+        held_since: Option<Instant>,
         sleep: Sleep,
     }
 
@@ -75,26 +97,44 @@ mod unix {
                 // SAFETY: it was just given up by the only owner
                 unsafe { File::from_raw_fd(tty.into_raw_fd()) }
             };
-            catch_resizes()?;
+            catch_signals()?;
             #[cfg(target_os = "macos")]
             let sleep = match super::kqueue::Kqueue::new(tty.as_raw_fd()) {
                 Ok(kqueue) => Sleep::Kqueue(kqueue),
                 // it does not accept `/dev/tty`
-                Err(_) => Sleep::Pselect(block_resizes()),
+                Err(_) => Sleep::Pselect(block_signals()),
             };
             #[cfg(not(target_os = "macos"))]
-            let sleep = Sleep::Pselect(block_resizes());
+            let sleep = Sleep::Pselect(block_signals());
             Ok(Self {
                 tty: std::mem::ManuallyDrop::new(tty),
                 buffer: [0; 1024],
                 start: 0,
                 end: 0,
+                held_since: None,
                 sleep,
             })
         }
 
+        #[cfg(test)]
+        pub fn from_file(file: File) -> Self {
+            Self {
+                tty: std::mem::ManuallyDrop::new(file),
+                buffer: [0; 1024],
+                start: 0,
+                end: 0,
+                held_since: None,
+                // SAFETY: a set without any signals is all zeros
+                sleep: Sleep::Pselect(unsafe { std::mem::zeroed() }),
+            }
+        }
+
         /// Sleeps until something arrives, the size changes, or the time is up
         pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+            let until_rest = self
+                .held_since
+                .map(|since| MAX_SPLIT.saturating_sub(since.elapsed()));
+            let timeout = first_of([timeout, until_rest]);
             let is_ready = match &self.sleep {
                 Sleep::Pselect(mask) => pselect(self.tty.as_raw_fd(), timeout, mask),
                 #[cfg(target_os = "macos")]
@@ -102,13 +142,22 @@ mod unix {
             };
             match is_ready {
                 Ok(true) => self.read(),
-                Ok(false) => Ok(()),
+                Ok(false) => {
+                    let is_over = |since: Instant| since.elapsed() >= MAX_SPLIT;
+                    if self.held_since.take_if(|since| is_over(*since)).is_some() {
+                        self.end += 1;
+                    }
+                    Ok(())
+                }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
                 Err(err) => Err(err),
             }
         }
 
         fn read(&mut self) -> io::Result<()> {
+            if self.held_since.take().is_some() {
+                self.end += 1;
+            }
             self.buffer.copy_within(self.start..self.end, 0);
             self.end -= self.start;
             self.start = 0;
@@ -120,10 +169,21 @@ mod unix {
                 Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(length) => {
                     self.end += length;
+                    self.hold_back(length);
                     Ok(())
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
                 Err(err) => Err(err),
+            }
+        }
+
+        /// When a lot arrives at once it may be cut off anywhere, for example if somebody holds an
+        /// arrow key while we are busy. An escape character at the end is a key of its own then, or
+        /// the first part of one.
+        fn hold_back(&mut self, length: usize) {
+            if length > 1 && self.buffer[self.end - 1] == b'\x1b' {
+                self.end -= 1;
+                self.held_since = Some(Instant::now());
             }
         }
 
@@ -186,14 +246,28 @@ mod unix {
         }
     }
 
-    fn catch_resizes() -> io::Result<()> {
+    fn catch_signals() -> io::Result<()> {
+        catch(libc::SIGWINCH, on_resize, 0)?;
+        for signal in STOP_SIGNALS {
+            // only the first one, so that the second one works even if we are stuck
+            catch(signal, on_stop, libc::SA_RESETHAND)?;
+        }
+        Ok(())
+    }
+
+    fn catch(
+        signal: libc::c_int,
+        handler: extern "C" fn(libc::c_int),
+        flags: libc::c_int,
+    ) -> io::Result<()> {
         // SAFETY: all pointers are valid, the struct is initialized before it is used, and the
-        // handler does nothing but to set a flag
+        // handlers do nothing but to set a flag
         let result = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_resize as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_sigaction = handler as libc::sighandler_t;
+            action.sa_flags = flags;
             libc::sigemptyset(&raw mut action.sa_mask);
-            libc::sigaction(libc::SIGWINCH, &raw const action, ptr::null_mut())
+            libc::sigaction(signal, &raw const action, ptr::null_mut())
         };
         match result {
             0 => Ok(()),
@@ -201,19 +275,83 @@ mod unix {
         }
     }
 
-    /// Blocks the signal that the size changed, except while we sleep. Or else it could arrive right
+    /// Blocks the signals that we wait for, except while we sleep. Or else one could arrive right
     /// before that, and we would sleep through it. Returns the mask for sleeping.
-    fn block_resizes() -> libc::sigset_t {
+    fn block_signals() -> libc::sigset_t {
         // SAFETY: all pointers are valid, and the sets are initialized before they are used
         unsafe {
             let mut blocked = std::mem::zeroed();
             let mut before = std::mem::zeroed();
             libc::sigemptyset(&raw mut blocked);
-            libc::sigaddset(&raw mut blocked, libc::SIGWINCH);
+            for signal in [libc::SIGWINCH].into_iter().chain(STOP_SIGNALS) {
+                libc::sigaddset(&raw mut blocked, signal);
+            }
             libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, &raw mut before);
-            libc::sigdelset(&raw mut before, libc::SIGWINCH);
+            for signal in [libc::SIGWINCH].into_iter().chain(STOP_SIGNALS) {
+                libc::sigdelset(&raw mut before, signal);
+            }
             before
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::unix::Events;
+    use super::*;
+    use crossterm::event::KeyCode;
+    use std::{
+        fs::File,
+        io::Write,
+        os::fd::{FromRawFd, OwnedFd},
+    };
+
+    fn pipe() -> (File, File) {
+        let mut ends = [0; 2];
+        // SAFETY: there is space for two descriptors, and nobody else owns them
+        let [reader, writer] = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            ends.map(|end| OwnedFd::from_raw_fd(end))
+        };
+        (reader.into(), writer.into())
+    }
+
+    fn take_all(events: &mut Events) -> Vec<KeyCode> {
+        events.wait(Some(Duration::from_secs(5))).unwrap();
+        std::iter::from_fn(|| events.take())
+            .filter_map(|event| match event {
+                Event::Key(key) => Some(key.code),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The buffer has space for 341 arrow keys and one byte
+    #[test]
+    fn test_many_keys_at_once() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        writer.write_all(&b"\x1b[C".repeat(1000)).unwrap();
+        let mut count = 0;
+        while count < 1000 {
+            let codes = take_all(&mut events);
+            assert!(!codes.is_empty(), "stuck after {count}");
+            assert!(codes.iter().all(|code| *code == KeyCode::Right));
+            count += codes.len();
+        }
+        assert_eq!(count, 1000);
+    }
+
+    #[test]
+    fn test_escape_after_other_keys() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        writer.write_all(b"a\x1b").unwrap();
+        assert_eq!(take_all(&mut events), [KeyCode::Char('a')]);
+        assert_eq!(take_all(&mut events), [KeyCode::Esc]);
+        // on its own there is nothing to wait for
+        writer.write_all(b"\x1b").unwrap();
+        assert_eq!(take_all(&mut events), [KeyCode::Esc]);
     }
 }
 
@@ -253,20 +391,20 @@ mod kqueue {
             if queue < 0 {
                 return Err(io::Error::last_os_error());
             }
+            // it remembers signals that arrive before we sleep
+            let signal = |signal: libc::c_int| {
+                let flags = libc::EV_ADD | libc::EV_CLEAR;
+                event(signal as usize, libc::EVFILT_SIGNAL, flags, 0, 0)
+            };
             let changes = [
                 event(tty as usize, libc::EVFILT_READ, libc::EV_ADD, 0, 0),
-                // it remembers those that arrive before we sleep
-                event(
-                    libc::SIGWINCH as usize,
-                    libc::EVFILT_SIGNAL,
-                    libc::EV_ADD | libc::EV_CLEAR,
-                    0,
-                    0,
-                ),
+                signal(libc::SIGWINCH),
+                signal(libc::SIGTERM),
+                signal(libc::SIGINT),
             ];
-            // SAFETY: the array has two elements, and nothing is returned
+            // SAFETY: the array has four elements, and nothing is returned
             let result = unsafe {
-                libc::kevent(queue, changes.as_ptr(), 2, ptr::null_mut(), 0, ptr::null())
+                libc::kevent(queue, changes.as_ptr(), 4, ptr::null_mut(), 0, ptr::null())
             };
             match result {
                 0 => Ok(Self { queue }),
@@ -288,7 +426,7 @@ mod kqueue {
                     )
                 });
             let timeout = timeout.filter(|_| timer.is_none()).map(to_timespec);
-            let mut happened = MaybeUninit::<[libc::kevent; 3]>::uninit();
+            let mut happened = MaybeUninit::<[libc::kevent; 5]>::uninit();
             // SAFETY: the pointers are valid or null, and the lengths are right
             let count = unsafe {
                 libc::kevent(
@@ -296,7 +434,7 @@ mod kqueue {
                     timer.as_ref().map_or(ptr::null(), ptr::from_ref),
                     timer.is_some().into(),
                     happened.as_mut_ptr().cast(),
-                    3,
+                    5,
                     timeout.as_ref().map_or(ptr::null(), ptr::from_ref),
                 )
             };
@@ -320,6 +458,11 @@ mod other {
     use super::Event;
     use crossterm::event::{self, KeyEventKind};
     use std::{collections::VecDeque, io, time::Duration};
+
+    /// There are no signals here
+    pub const fn stopped_by() -> Option<i32> {
+        None
+    }
 
     #[derive(Default)]
     pub struct Events {
@@ -447,6 +590,7 @@ mod decode {
                 None => Decoded::Nothing(3),
             },
             [b'_', b'G', rest @ ..] => decode_answer(rest),
+            [b']', rest @ ..] if is_color(rest) => decode_color(rest),
             _ => match decode(bytes) {
                 Decoded::Event(length, Event::Key(mut event)) => {
                     event.modifiers |= KeyModifiers::ALT;
@@ -564,6 +708,46 @@ mod decode {
         Decoded::Event(end + 5, Event::CanShowImages(is_ok))
     }
 
+    /// The start of an answer about the background or the cursor. Without the rest it could be a key
+    /// that is pressed together with alt too, but that one does nothing
+    fn is_color(bytes: &[u8]) -> bool {
+        let starts_with = |answer: &[u8]| {
+            let length = bytes.len().min(answer.len());
+            bytes[..length] == answer[..length]
+        };
+        starts_with(b"11;rgb") || starts_with(b"12;rgb")
+    }
+
+    /// Decodes what comes after `ESC ]`: a number, `;`, and a color such as `rgb:ffff/8080/0000`,
+    /// where the first two digits of each part are enough
+    fn decode_color(bytes: &[u8]) -> Decoded {
+        let Some(end) = bytes.iter().position(|byte| matches!(*byte, ESC | 0x07)) else {
+            return Decoded::Incomplete;
+        };
+        let length = match bytes[end..] {
+            [ESC] => return Decoded::Incomplete,
+            [ESC, b'\\', ..] => end + 4,
+            [ESC, ..] => return Decoded::Nothing(end + 2),
+            _ => end + 3,
+        };
+        let parse = || {
+            let (code, color) = str::from_utf8(&bytes[..end]).ok()?.split_once(';')?;
+            let mut parts = color.split_once(':')?.1.split('/').map(|part| {
+                let digits = part.get(..2)?;
+                u8::from_str_radix(digits, 16).ok()
+            });
+            let mut next = || parts.next().flatten();
+            Some(Event::Color(
+                code.parse().ok()?,
+                (next()?, next()?, next()?),
+            ))
+        };
+        match parse() {
+            Some(event) => Decoded::Event(length, event),
+            None => Decoded::Nothing(length),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -642,7 +826,7 @@ mod decode {
                 .into_iter()
                 .filter_map(|event| match event {
                     Event::Key(key) => Some(key.code),
-                    Event::CanShowImages(_) => None,
+                    Event::CanShowImages(_) | Event::Color(..) => None,
                 })
                 .collect();
             let expected = [
@@ -661,6 +845,18 @@ mod decode {
             assert_eq!(decode_all(b"\x1b_Gi=7;OK\x1b\\"), [is_fine]);
             let is_not = Event::CanShowImages(false);
             assert_eq!(decode_all(b"\x1b_Gi=7;ENOTSUP:no\x1b\\"), [is_not]);
+            for (bytes, color) in [
+                (
+                    &b"\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"[..],
+                    (11, (0x1a, 0x1b, 0x26)),
+                ),
+                (b"\x1b]12;rgb:ff/80/00\x07", (12, (0xff, 0x80, 0))),
+                (b"\x1b]11;rgba:0000/0000/ffff/8000\x07", (11, (0, 0, 0xff))),
+            ] {
+                assert_eq!(decode_all(bytes), [Event::Color(color.0, color.1)]);
+            }
+            let events = decode_all(b"\x1b]11;rgb:what\x07\x1b]12;rgb:\x1b\\a");
+            assert_eq!(events, [press(KeyModifiers::NONE, KeyCode::Char('a'))]);
             // others that nobody asked for
             assert_eq!(decode_all(b"\x1b[?62;22c\x1b[24;80R\x1b[I"), []);
         }
@@ -694,6 +890,8 @@ mod decode {
                 "\x1b[<64;10;5M",
                 "\x1b[M A!",
                 "\x1b_Gi=7;OK\x1b\\",
+                "\x1b]11;rgb:1a1a/1b1b/2626\x1b\\",
+                "\x1b]12;rgb:1a1a/1b1b/2626\x07",
             ] {
                 let bytes = bytes.as_bytes();
                 let first = if bytes[0] == ESC { 2 } else { 1 };
@@ -708,7 +906,8 @@ mod decode {
             use rand::{Rng, SeedableRng, rngs::StdRng};
             let mut rng = StdRng::seed_from_u64(3);
             let common = [
-                ESC, b'[', b'O', b'_', b'G', b';', b':', b'?', b'~', b'u', 0xc3, 0xf0,
+                ESC, b'[', b'O', b'_', b'G', b']', b'1', b'\\', b';', b':', b'?', b'~', b'u', 0xc3,
+                0xf0,
             ];
             for _ in 0..20_000 {
                 let bytes: Vec<u8> = (0..rng.random_range(1..12))

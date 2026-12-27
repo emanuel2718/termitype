@@ -41,9 +41,13 @@ pub fn is_in_use() -> bool {
 /// ignoring what they do not understand
 pub fn is_worth_asking() -> bool {
     let is = |name: &str, value: &str| env::var_os(name).is_some_and(|actual| actual == value);
+    // all that is left of tmux and screen on the other side of an SSH connection
+    let term = env::var("TERM").unwrap_or_default();
     env::var_os("TMUX").is_none()
         && env::var_os("STY").is_none()
-        && !is("TERM", "linux")
+        && !["tmux", "screen", "linux"]
+            .iter()
+            .any(|name| term.starts_with(name))
         && !is("TERM_PROGRAM", "Apple_Terminal")
 }
 
