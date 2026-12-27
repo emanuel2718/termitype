@@ -12,6 +12,7 @@ use termitype::{
     cli::Cli,
     config::{Config, Mode},
     menu::MenuContext,
+    notifications::{self, NotificationSeverity},
     theme,
     tui::{renderer::Renderer, screen::Screen},
     variants::CursorVariant,
@@ -146,13 +147,90 @@ fn to_vt100(color: Color) -> vt100::Color {
     }
 }
 
-/// The theme is global, so tests that look at colors have to take turns
+/// The theme and the notifications are global, so tests that look at them have to take turns
 fn use_theme() -> MutexGuard<'static, ()> {
     static LOCK: Mutex<()> = Mutex::new(());
     let guard = LOCK.lock().unwrap_or_else(PoisonError::into_inner);
     theme::cancel_theme_preview();
     theme::set_as_current_theme("tokyonight").unwrap();
+    notifications::clear_notifications();
     guard
+}
+
+/// Uses the theme of a desktop, the only kind that leaves the background to the terminal
+fn use_see_through_theme() {
+    use std::{env, fs};
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(".config/omarchy/current/theme");
+    fs::create_dir_all(&dir).unwrap();
+    let colors = [
+        ("bg", "101010"),
+        ("fg", "c0c0c0"),
+        ("muted", "808080"),
+        ("accent", "7aa2f7"),
+        ("blue", "3d59a1"),
+        ("magenta", "bb9af7"),
+        ("cyan", "7dcfff"),
+        ("green", "9ece6a"),
+        ("red", "f7768e"),
+        ("yellow", "e0af68"),
+        ("cursor", "ffffff"),
+        ("selection", "333333"),
+    ]
+    .map(|(name, color)| format!("{name} = \"#{color}\"\n"));
+    fs::write(dir.join("colors.toml"), colors.concat()).unwrap();
+
+    let old_home = env::var_os("HOME");
+    // whoever takes turns with us is waiting, and nobody else asks where home is
+    unsafe { env::set_var("HOME", home.path()) };
+    let result = theme::set_as_current_theme("omarchy");
+    match old_home {
+        Some(old_home) => unsafe { env::set_var("HOME", old_home) },
+        None => unsafe { env::remove_var("HOME") },
+    }
+    result.unwrap();
+    assert_eq!(theme::current_theme().bg(), Color::Reset);
+}
+
+/// Lets notifications come and go, and themes with them
+#[derive(Default)]
+struct Interruptions {
+    /// When the last notification has to be gone, so that it never expires while we look at it
+    until: Option<Instant>,
+}
+
+impl Interruptions {
+    fn maybe_interrupt(&mut self, rng: &mut StdRng) {
+        let is_over = self.until.is_some_and(|until| until < Instant::now());
+        match rng.random_range(0..12) {
+            0..=1 => {
+                let message = [
+                    "ok",
+                    "tokyonight",
+                    "日本語 ñandú",
+                    "a longer one that needs more than a single line to say what it has to say",
+                    "so much that not all of it fits: supercalifragilisticexpialidocious, \
+                     supercalifragilisticexpialidocious, supercalifragilisticexpialidocious, \
+                     supercalifragilisticexpialidocious and extraordinarily extraordinary",
+                ][rng.random_range(0..5)];
+                let severity = [
+                    NotificationSeverity::Info,
+                    NotificationSeverity::Warning,
+                    NotificationSeverity::Error,
+                ][rng.random_range(0..3)];
+                notifications::notify(severity, message);
+                self.until = Some(Instant::now() + Duration::from_secs(1));
+                // what ctrl+t does
+                if rng.random_bool(0.3) {
+                    let themes = ["nord", "Catppuccin Latte", "tokyonight"];
+                    theme::set_as_current_theme(themes[rng.random_range(0..3)]).unwrap();
+                }
+            }
+            2 => notifications::clear_notifications(),
+            _ if is_over => notifications::clear_notifications(),
+            _ => {}
+        }
+    }
 }
 
 #[test]
@@ -176,10 +254,17 @@ fn updates_add_up_to_a_full_redraw() {
             .collect();
         let size = (rng.random_range(35..120), rng.random_range(8..40));
         let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
+        let lines = rng.random_range(1..=10);
+        terminal.app.config.change_visible_lines_count(lines);
+        if session % 5 == 0 {
+            use_see_through_theme();
+        }
+        let mut interruptions = Interruptions::default();
         terminal.render();
         terminal.assert_is_up_to_date(&format!("session {session}, start"));
 
         for step in 0..150 {
+            interruptions.maybe_interrupt(&mut rng);
             for _ in 0..rng.random_range(1..4) {
                 let tracker = &mut terminal.app.tracker;
                 let expected = tracker.tokens.get(tracker.current_pos).map(|t| t.target);
@@ -242,11 +327,16 @@ fn races_add_up_to_a_full_redraw() {
         let race = Race::new(&contenders, opponent.has_track(), goal, &mut rng);
         terminal.app.config.change_opponent(opponent);
         terminal.app.race = Some(race);
+        if session % 5 == 0 {
+            use_see_through_theme();
+        }
+        let mut interruptions = Interruptions::default();
         terminal.render();
         terminal.assert_is_up_to_date(&format!("session {session}, start"));
 
         let mut elapsed = Duration::ZERO;
         for step in 0..150 {
+            interruptions.maybe_interrupt(&mut rng);
             let tracker = &mut terminal.app.tracker;
             let expected = tracker.tokens.get(tracker.current_pos).map(|t| t.target);
             match rng.random_range(0..12) {
@@ -359,6 +449,94 @@ fn correct_letters_are_sent_before_anything_else() {
     }
     assert!(!terminal.press('x'), "a typo looks different");
     terminal.assert_is_up_to_date("typo");
+}
+
+/// A letter is only sent early if the last frame left nothing but the text to update
+#[test]
+fn notifications_do_not_slow_down_typing() {
+    use termitype::{config::Setting, notify_info};
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("hello big world"), Mode::with_time(30), (80, 24));
+    terminal.render();
+    terminal.type_str("h");
+    terminal.render();
+
+    notify_info!("tokyonight");
+    assert!(terminal.press('e'), "it is not there yet");
+    let shown = terminal.emulator.screen().contents();
+    assert!(shown.contains("tokyonight"));
+    for letter in "llo ".chars() {
+        assert!(terminal.press(letter));
+        assert_eq!(terminal.update, b"", "{letter}");
+    }
+
+    notify_info!("nord");
+    terminal.press('b');
+    let shown = terminal.emulator.screen().contents();
+    assert!(shown.contains("nord") && !shown.contains("tokyonight"));
+    notifications::clear_notifications();
+    assert!(terminal.press('i'));
+    let shown = terminal.emulator.screen().contents();
+    assert!(!shown.contains("nord"));
+
+    // nobody sees this one
+    let config = &mut terminal.app.config;
+    config.toggle(&Setting::ShowNotifications).unwrap();
+    notify_info!("tokyonight");
+    assert!(terminal.press('g'));
+    assert_eq!(terminal.update, b"");
+    terminal.assert_is_up_to_date("hidden notification");
+}
+
+/// Then it takes a complete frame, or else the letters would end up on top of it
+#[test]
+fn notifications_can_cover_the_text() {
+    let _theme = use_theme();
+    let text = "word ".repeat(40);
+    let mut terminal = Terminal::new(Some(text.trim_end()), Mode::with_words(40), (45, 15));
+    terminal.app.config.change_visible_lines_count(10);
+    terminal.render();
+    terminal.type_str("word");
+    terminal.render();
+    termitype::notify_info!("this is so long that it takes four lines ".repeat(4));
+    terminal.render();
+    terminal.assert_is_up_to_date("covered");
+    for letter in text.chars().skip(4).take(100) {
+        assert!(!terminal.press(letter));
+        terminal.assert_is_up_to_date("typing below it");
+    }
+}
+
+/// Until the new theme is there everything has the same shade, whatever was typed in between
+#[test]
+fn letters_match_the_rest_while_the_theme_changes() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    terminal.render();
+    terminal.type_str("hel");
+    terminal.render();
+    terminal.finish_animations();
+
+    theme::set_as_current_theme("Catppuccin Latte").unwrap();
+    termitype::notify_info!("Catppuccin Latte");
+    let mut now = Instant::now();
+    terminal.render_at(now);
+    for letter in "lo".chars() {
+        terminal
+            .renderer
+            .prepare_echo(&mut terminal.screen, &terminal.app);
+        let mut echo = Vec::new();
+        assert!(terminal.screen.echo(&[letter as u8], &mut echo).unwrap());
+        terminal.emulator.process(&echo);
+        terminal.app.type_char(letter);
+        terminal.render_at(now);
+        assert_eq!(terminal.update, b"", "{letter}");
+        now += Duration::from_millis(60);
+        terminal.render_at(now);
+        assert_ne!(terminal.update, b"", "the next frame is due");
+    }
+    terminal.finish_animations();
+    terminal.assert_is_up_to_date("new theme");
 }
 
 #[test]
@@ -509,6 +687,8 @@ fn blocks_have_no_gaps_above_them() {
 
 #[test]
 fn a_timed_test_never_runs_out_of_words() {
+    // the start of a test clears the notifications, also those of others
+    let _theme = use_theme();
     let mut terminal = Terminal::new(None, Mode::with_time(1), (80, 24));
     let first_words = terminal.app.tracker.words.len();
     for _ in 0..first_words * 3 {
@@ -610,6 +790,31 @@ fn nothing_moves_without_a_reason() {
         terminal.render();
         assert_eq!(terminal.update, b"");
     }
+}
+
+/// Only some of the results count up, but that has to go on when they are what is shown next
+#[test]
+fn only_results_that_move_take_frames() {
+    use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello", (80, 24));
+    terminal.app.config.change_results_variant(Neofetch);
+    terminal.render();
+    terminal.type_str("hello");
+    assert!(terminal.app.tracker.check_completion());
+    let start = Instant::now();
+    terminal.render_at(start);
+    assert_eq!(terminal.renderer.time_to_next_frame(start), None);
+    terminal.assert_is_up_to_date("neofetch");
+
+    for (variant, is_moving) in [(Graph, true), (Neofetch, false), (Minimal, true)] {
+        terminal.app.config.change_results_variant(variant);
+        terminal.render_at(start + Duration::from_millis(500));
+        let next = terminal.renderer.time_to_next_frame(start);
+        assert_eq!(next.is_some(), is_moving, "{variant:?}");
+    }
+    terminal.finish_animations();
+    terminal.assert_is_up_to_date("minimal");
 }
 
 /// Every screen has to cope with every size

@@ -12,11 +12,12 @@ const MIN_TERMINAL_HEIGHT: u16 = 15;
 const MAX_TEXT_WIDTH: u16 = 34;
 const MAX_LINES: usize = 4;
 
-/// Shows the messages in the upper right corner
-pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) {
+/// Shows the messages in the upper right corner, and returns the part of the screen they cover
+pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) -> Rect {
     if area.height < MIN_TERMINAL_HEIGHT || area.width < MAX_TEXT_WIDTH + 8 {
-        return;
+        return Rect::ZERO;
     }
+    let mut left = area.right();
     let mut y = area.y;
     for notification in get_active_notifications() {
         let mut lines = wrap_text(&notification.message, MAX_TEXT_WIDTH);
@@ -37,6 +38,8 @@ pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) {
             put(frame, toast.x, y, toast.right(), "▌", marker);
             put(frame, toast.x + 3, y, toast.right(), line, theme.fg());
         }
+        left = left.min(toast.x);
         y = toast.bottom();
     }
+    Rect::new(left, area.y, area.right() - left, y - area.y)
 }
