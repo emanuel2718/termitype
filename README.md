@@ -203,7 +203,7 @@ termitype --hide-notifications         # Do not show notifications
 
 ### Prerequisites
 
-- Rust 1.88+
+- Rust 1.89+
 - Cargo
 
 Or [Nix](https://nixos.org), which brings everything else: `nix develop` opens a shell with the
