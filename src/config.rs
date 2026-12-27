@@ -296,6 +296,8 @@ pub struct Config {
     pub cli: Cli,
     state: ConfigState,
     persistence: Persistence,
+    /// As long as there are words from the command line. It is not what the next session starts with
+    own_words_mode: Option<Mode>,
 }
 
 impl Config {
@@ -303,6 +305,7 @@ impl Config {
         let persistence = Persistence::new()?;
         let mut config = Self {
             cli: cli.clone(),
+            own_words_mode: None,
             state: Self::load_state(&persistence)?,
             persistence,
         };
@@ -348,10 +351,10 @@ impl Config {
             self.state.mode = Mode::with_words(count)
         }
 
-        if let Some(words_str) = &cli.words {
-            let word_count = words_str.split_whitespace().count();
-            self.state.mode = Mode::with_words(word_count);
-        }
+        self.own_words_mode = cli
+            .words
+            .as_ref()
+            .map(|words| Mode::with_words(words.split_whitespace().count()));
 
         if let Some(theme_str) = &cli.theme {
             if let Some(name) = find_theme(theme_str) {
@@ -434,7 +437,7 @@ impl Config {
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.state.mode
+        self.own_words_mode.unwrap_or(self.state.mode)
     }
 
     pub fn current_language(&self) -> String {
@@ -502,6 +505,7 @@ impl Config {
 
     pub fn change_mode(&mut self, mode: Mode) -> Result<()> {
         self.cli.clear_custom_words_flag();
+        self.own_words_mode = None;
         self.state.mode = mode;
         Ok(())
     }
@@ -776,6 +780,8 @@ mod tests {
         config.apply_cli_args(cli);
 
         assert_eq!(config.current_mode(), Mode::Words(3));
+        // the next session is about something else
+        assert_eq!(config.state.mode, Mode::default());
     }
 
     #[test]
