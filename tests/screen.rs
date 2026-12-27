@@ -2,7 +2,11 @@
 //! whether they add up to the same picture as drawing everything from scratch.
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use ratatui::{layout::Position, style::Color};
+use ratatui::{
+    buffer::Buffer,
+    layout::Position,
+    style::{Color, Modifier, Style},
+};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -13,7 +17,10 @@ use termitype::{
     config::{Config, Mode},
     menu::MenuContext,
     theme,
-    tui::{renderer::Renderer, screen::Screen},
+    tui::{
+        renderer::Renderer,
+        screen::{Screen, can_erase},
+    },
     variants::CursorVariant,
 };
 
@@ -121,7 +128,6 @@ impl Terminal {
                 assert_eq!(symbol, cell.symbol(), "{place}");
                 assert_eq!(shown.bgcolor(), to_vt100(cell.bg), "{place}");
                 if symbol != " " {
-                    use ratatui::style::Modifier;
                     assert_eq!(shown.fgcolor(), to_vt100(cell.fg), "{place} {symbol}");
                     let is_bold = cell.modifier.contains(Modifier::BOLD);
                     assert_eq!(shown.bold(), is_bold, "{place} {symbol}");
@@ -176,6 +182,9 @@ fn updates_add_up_to_a_full_redraw() {
             .collect();
         let size = (rng.random_range(35..120), rng.random_range(8..40));
         let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
+        if session % 4 >= 2 {
+            terminal.screen.erase_blanks();
+        }
         terminal.render();
         terminal.assert_is_up_to_date(&format!("session {session}, start"));
 
@@ -236,6 +245,9 @@ fn races_add_up_to_a_full_redraw() {
             .collect();
         let size = (rng.random_range(35..120), rng.random_range(8..40));
         let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
+        if session % 4 >= 2 {
+            terminal.screen.erase_blanks();
+        }
         let opponent = [Opponent::Colony, Opponent::Best, Opponent::Rival][session % 3];
         let goal = Goal::Letters(terminal.app.tracker.length());
         let contenders = opponent.contenders(&history);
@@ -535,8 +547,12 @@ fn a_timed_test_never_runs_out_of_words() {
 #[test]
 fn animations_end_where_they_should() {
     let _theme = use_theme();
-    for size in [(100, 30), (80, 24), (50, 16), (35, 8)] {
+    let sizes = [(100, 30), (80, 24), (50, 16), (35, 8)];
+    for (size, can_erase) in sizes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
         let mut terminal = Terminal::animated("hello world", size);
+        if can_erase {
+            terminal.screen.erase_blanks();
+        }
         terminal.render();
         assert_eq!(
             terminal.finish_animations(),
@@ -609,6 +625,154 @@ fn nothing_moves_without_a_reason() {
         assert_eq!(terminal.renderer.time_to_next_frame(Instant::now()), None);
         terminal.render();
         assert_eq!(terminal.update, b"");
+    }
+}
+
+/// Fills a part of each row with something that is likely to be next to a run of blanks, or in it
+fn scribble(buffer: &mut Buffer, rng: &mut StdRng) {
+    let backgrounds = [Color::Reset, Color::Rgb(1, 2, 3), Color::Rgb(40, 50, 60)];
+    let area = buffer.area;
+    buffer.set_style(area, Style::new().bg(backgrounds[rng.random_range(0..3)]));
+    for y in 0..area.height {
+        for _ in 0..rng.random_range(0..5) {
+            let x = rng.random_range(0..area.width);
+            let symbol = ["a", "█", "▀", "日", "語言", "é", "x ", " ", " "][rng.random_range(0..9)];
+            let count = [1, 2, 15, 16, 17, 200][rng.random_range(0..6)];
+            let modifier = [
+                Modifier::empty(),
+                Modifier::empty(),
+                Modifier::BOLD,
+                Modifier::UNDERLINED,
+                Modifier::REVERSED,
+                Modifier::CROSSED_OUT | Modifier::ITALIC,
+            ][rng.random_range(0..6)];
+            let style = Style::new()
+                .fg(Color::Rgb(200, rng.random_range(0..3), 0))
+                .bg(backgrounds[rng.random_range(0..3)])
+                .remove_modifier(Modifier::all())
+                .add_modifier(modifier);
+            buffer.set_string(x, y, symbol.repeat(count), style);
+        }
+    }
+}
+
+/// What can be seen in a cell. The color of nothing can not
+fn look(cell: &vt100::Cell) -> impl PartialEq + std::fmt::Debug + use<> {
+    let symbol = cell.contents().trim_end().to_string();
+    let is_blank = symbol.is_empty() && !cell.underline() && !cell.inverse();
+    let ink = (!is_blank).then(|| (cell.fgcolor(), cell.bold(), cell.italic()));
+    let lines = (cell.underline(), cell.inverse());
+    let is_wide = (cell.is_wide(), cell.is_wide_continuation());
+    (symbol, cell.bgcolor(), lines, ink, is_wide)
+}
+
+/// Clearing cells is only a shorter way to write spaces, whatever was there before
+#[test]
+fn erased_cells_look_like_spaces() {
+    let mut rng = StdRng::seed_from_u64(9);
+    let (mut bytes, mut bytes_of_spaces) = (0, 0);
+    for session in 0..150 {
+        let mut size = (rng.random_range(1..90), rng.random_range(1..12));
+        let mut screens = [false, true].map(|can_erase| {
+            let mut screen = Screen::new(size.0, size.1);
+            if can_erase {
+                screen.erase_blanks();
+            }
+            if session % 3 == 0 {
+                screen.close_gaps();
+            }
+            (screen, vt100::Parser::new(size.1, size.0, 0))
+        });
+        for step in 0..12 {
+            if rng.random_range(0..6) == 0 {
+                size = (rng.random_range(1..90), rng.random_range(1..12));
+                for (screen, emulator) in &mut screens {
+                    screen.resize(size.0, size.1);
+                    emulator.screen_mut().set_size(size.1, size.0);
+                }
+            }
+            let seed = rng.random();
+            let is_new = rng.random_bool(0.7);
+            let cursor = (rng.random_range(0..size.0), rng.random_range(0..size.1));
+            let has_cursor = rng.random();
+            let sent = screens.each_mut().map(|(screen, emulator)| {
+                let before = screen.buffer().clone();
+                screen.draw(|frame| {
+                    let mut rng = StdRng::seed_from_u64(seed);
+                    if is_new {
+                        scribble(frame.buffer_mut(), &mut rng);
+                    } else {
+                        // the same with other backgrounds, as with a new theme
+                        *frame.buffer_mut() = before;
+                        for cell in &mut frame.buffer_mut().content {
+                            if cell.bg != Color::Reset {
+                                cell.bg = Color::Rgb(7, 8, 9);
+                            }
+                        }
+                    }
+                    if has_cursor {
+                        frame.set_cursor_position(cursor);
+                    }
+                });
+                let mut update = Vec::new();
+                screen.flush(&mut update).unwrap();
+                emulator.process(&update);
+                update.len()
+            });
+            bytes_of_spaces += sent[0];
+            bytes += sent[1];
+
+            let [spaces, erased] = &screens;
+            let (expected, actual) = (spaces.1.screen(), erased.1.screen());
+            for y in 0..size.1 {
+                for x in 0..size.0 {
+                    let [expected, actual] =
+                        [expected, actual].map(|s| look(s.cell(y, x).unwrap()));
+                    let place = format!("session {session}, step {step}, {size:?}: {x}, {y}");
+                    assert_eq!(actual, expected, "{place}");
+                    let cell = &erased.0.buffer()[(x, y)];
+                    let shown = erased.1.screen().cell(y, x).unwrap();
+                    // the second half of a wide character looks like the first one
+                    if cell.symbol() == " " && !shown.is_wide_continuation() {
+                        assert_eq!(shown.bgcolor(), to_vt100(cell.bg), "{place}");
+                    }
+                }
+            }
+            assert_eq!(actual.hide_cursor(), expected.hide_cursor());
+            if has_cursor {
+                assert_eq!(actual.cursor_position(), expected.cursor_position());
+            }
+        }
+    }
+    assert!(bytes < bytes_of_spaces, "{bytes} of {bytes_of_spaces}");
+}
+
+/// Everything that is not known to be fine gets spaces
+#[test]
+fn only_some_terminals_can_erase() {
+    for term in [
+        "alacritty",
+        "xterm-ghostty",
+        "ghostty",
+        "foot-extra",
+        "st-256color",
+    ] {
+        assert!(can_erase(term), "{term}");
+    }
+    let others = [
+        "",
+        "dumb",
+        "xterm",
+        "xterm-256color",
+        "xterm-kitty",
+        "screen",
+        "screen-256color",
+        "screen.xterm-256color",
+        "tmux-256color",
+        "stterm",
+    ];
+    for term in others {
+        assert!(!can_erase(term), "{term}");
     }
 }
 

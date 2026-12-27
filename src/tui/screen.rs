@@ -34,10 +34,26 @@ const SYNC_THRESHOLD: usize = 256;
 const BEGIN_SYNC: &[u8] = b"\x1b[?2026h";
 const END_SYNC: &[u8] = b"\x1b[?2026l";
 
+/// Fewer blank cells in a row than this are written as spaces, which takes about as many bytes
+const MIN_ERASED: usize = 16;
+
 /// Modifiers that can be seen on a space
 const VISIBLE_ON_BLANK: Modifier = Modifier::UNDERLINED
     .union(Modifier::REVERSED)
     .union(Modifier::CROSSED_OUT);
+
+/// Whether cells that this terminal clears get the current background. Others, like kitty and GNU
+/// Screen, leave holes in the color of their own background instead.
+///
+/// The name is all there is to tell, and all that ssh passes on. So this only knows the terminals
+/// that have a name of their own. A lot of them say that they are `xterm-256color`, and not all of
+/// those do this. tmux could, but it sends the shortest version to the terminal in any case.
+pub fn can_erase(term: &str) -> bool {
+    // "xterm-ghostty", "foot-extra", "st-256color"
+    let name = term.strip_prefix("xterm-").unwrap_or(term);
+    let name = name.split('-').next().unwrap_or_default();
+    ["alacritty", "foot", "ghostty", "st", "wezterm"].contains(&name)
+}
 
 /// What widgets draw on. Has the same interface as `ratatui::Frame`.
 pub struct Frame<'a> {
@@ -194,6 +210,12 @@ fn is_blank(cell: &Cell) -> bool {
     cell.symbol() == " " && !cell.modifier.intersects(VISIBLE_ON_BLANK)
 }
 
+/// The number of cells at the start that are blank and have the same background
+fn count_blanks(cells: &[Cell]) -> usize {
+    let is_same = |cell: &&Cell| cell.bg == cells[0].bg && is_blank(cell);
+    cells.iter().take_while(is_same).count()
+}
+
 fn apply(cell: &mut Cell, chr: char, ink: Ink) {
     cell.set_char(chr);
     cell.fg = ink.fg;
@@ -251,6 +273,11 @@ impl Screen {
     /// For terminals that take block characters from the font. See [`without_gap`]
     pub const fn close_gaps(&mut self) {
         self.encoder.has_gaps = true;
+    }
+
+    /// For terminals that can clear many cells at once. See [`can_erase`]
+    pub const fn erase_blanks(&mut self) {
+        self.encoder.can_erase = true;
     }
 
     pub const fn area(&self) -> Rect {
@@ -427,10 +454,20 @@ impl Screen {
         // sent in any case because a wide character was there before.
         let (mut covered, mut damaged) = (0_usize, 0_usize);
         let (mut x, mut y) = (0, 0);
-        for (next, shown) in cells {
+        // the column where the part of the row that is cleared already ends
+        let mut erased = 0;
+        for (idx, (next, shown)) in cells.enumerate() {
+            if next.bg != shown.bg && covered == 0 && x >= erased && self.encoder.can_erase {
+                let row = &self.back.content[idx..idx + usize::from(width - x)];
+                let blanks = count_blanks(row);
+                if blanks >= MIN_ERASED {
+                    self.encoder.erase(x, y, blanks as u16, next.bg);
+                    erased = x + blanks as u16;
+                }
+            }
             if covered > 0 {
                 covered -= 1;
-            } else {
+            } else if x >= erased {
                 if next != shown || damaged > 0 {
                     let was_blank = damaged == 0 && next.bg == shown.bg && is_blank(shown);
                     self.encoder.write_change(x, y, next, was_blank);
@@ -446,6 +483,7 @@ impl Screen {
             if x == width {
                 (x, y) = (0, y + 1);
                 (covered, damaged) = (0, 0);
+                erased = 0;
             }
         }
     }
@@ -537,6 +575,8 @@ struct Encoder {
     has_colors: bool,
     /// Whether block characters end below the top of their row
     has_gaps: bool,
+    /// Whether cells that are cleared get the background of the pen
+    can_erase: bool,
     width: u16,
 }
 
@@ -568,6 +608,7 @@ impl Encoder {
             // https://no-color.org
             has_colors: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
             has_gaps: false,
+            can_erase: false,
             width: 0,
         }
     }
@@ -609,6 +650,23 @@ impl Encoder {
         // after the last column.
         let is_predictable = is_always_narrow(symbol) && x + 1 < self.width;
         self.at = is_predictable.then_some((x + 1, y));
+    }
+
+    /// Clears a part of a row, which looks the same as writing spaces. The cursor stays where it is
+    fn erase(&mut self, x: u16, y: u16, count: u16, bg: Color) {
+        self.move_to(x, y);
+        // the only parts of the pen that a blank cell shows
+        let modifier = self.pen.modifier - VISIBLE_ON_BLANK;
+        self.set_pen(Pen {
+            bg,
+            modifier,
+            ..self.pen
+        });
+        if x + count == self.width {
+            self.out.extend_from_slice(b"\x1b[K");
+        } else {
+            self.push(format_args!("\x1b[{count}X"));
+        }
     }
 
     fn move_to(&mut self, x: u16, y: u16) {
