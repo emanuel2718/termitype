@@ -11,6 +11,8 @@
 <p align="center">
     Heavily inspired by a certain typing test you might know.
     <br />
+    <a href="#features">Features</a>
+    ·
     <a href="#installation">Installation</a>
     ·
     <a href="#usage">Usage</a>
@@ -34,6 +36,17 @@
 <p align="center">
   <img src="https://raw.githubusercontent.com/emanuel2718/termitype/main/assets/demo.gif" alt="Termitype demo" width="600">
 </p>
+
+## Features
+
+- **Races** against the ghosts of your own runs, or against bots from 30 to 140 wpm. See [Racing](#racing)
+- **Stats**: a streak, a calendar of all days, your best results and how they change
+- **A caret that glides** from letter to letter, in terminals that can show images
+- **438 themes**, each shown in a small picture of the app before you pick it
+- **Practice** for the words that you missed
+- **The rules of Monkeytype** for speed, accuracy and consistency
+- **English, Spanish and Latin**, and words from six programming languages and git
+- **No waiting**: a letter is on its way to the terminal before anything else happens
 
 ## Installation
 
@@ -121,6 +134,13 @@ where it is going. The current streak and the result to beat are at the top of t
 After a test, `p` practices the words that you missed, and `c` copies the result as text. Copying
 needs a terminal that supports OSC 52.
 
+### The score
+
+Speed, accuracy and consistency follow the rules of Monkeytype, which are in
+[docs/monkeytype-rules.md](docs/monkeytype-rules.md). Up to version 0.0.11 mistakes cost less: the
+right letters of a wrong word counted, and mistakes that you corrected did not lower the accuracy. So
+your first results after an update may look worse than you are used to. The old ones stay as they are.
+
 ## Mappings
 
 | Mapping        | Mode      | Action                              |
@@ -173,16 +193,19 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--theme <THEME>`            | The theme of the application                                                                    |
 | `--ascii <ASCII>`            | The ASCII art used in the `Neofetch` results                                                    |
 | `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
-| `--picker <STYLE>`           | Picker style variant: quake, telescope, ivy, minimal                                            |
 | `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
 | `--race <OPPONENT>`          | Who to race against, see [Racing](#racing)                                                      |
 | `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
 | `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
-| `--no-save`                  | Do not save tests results                                                                       |
+| `--no-save`                  | Do not save test results, from now on                                                           |
 | `--no-animations`            | Show every change at once instead of animating it                                               |
 | `--reset`                    | Resets everything back to default state                                                         |
+
+termitype remembers what you choose here for the next time, except for the text of `--words`, for
+`--race` and for `--reset`. To change it back, use the menu. Saving results, for example, is under
+`options`.
 
 ### Examples
 
@@ -195,7 +218,7 @@ termitype -l spanish                   # Use Spanish test words
 termitype -spn                         # Enable symbols, punctuation, and numbers
 termitype --results neofetch           # Use neofetch inspired results
 termitype --race colony                # Race against ghosts and bots
-termitype --no-save                    # Do not save tests results
+termitype --no-save                    # Do not save test results until you turn it on again
 termitype --hide-notifications         # Do not show notifications
 ```
 
@@ -255,14 +278,22 @@ On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the de
 
 ## Contributing
 
-> [!Warning]
-> TODO: write out the contribution guideline just in the case there's one person interested in this.
+Issues and pull requests are welcome. Before you open a pull request, run these checks:
+
+```sh
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+```
+
+Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), such as
+`fix: save a test that ends right after a break`.
 
 ## Roadmap
 
 ### Upcoming Features
 
-- [ ] **Package Distribution**: Release on Homebrew, AUR, nixpkgs, etc.
+- [ ] **nixpkgs**: Homebrew, the AUR and a flake are there already
 - [ ] **User config file**: Have a user editable config file in `$XDG_CONFIG_HOME/termitype/config.toml`
 - [ ] **Configurable Mappings**: Custom mappings
 - [ ] **Custom ASCII arts**: Allow usage of custom ASCII arts
