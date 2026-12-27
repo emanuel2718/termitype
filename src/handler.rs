@@ -428,9 +428,11 @@ impl AppHandler {
 
     pub fn handle_leaderboard_toggle(self, app: &mut App) -> Result<(), AppError> {
         // don't be opening wild leaderboard overlays if we have other overlays alreay opened.
-        if app.modal.is_some() || app.menu.is_open() || app.stats.is_some() {
+        if app.modal.is_some() || app.menu.is_open() {
             return Ok(());
         }
+        // the stats lead to the leaderboard
+        app.stats = None;
 
         if app.leaderboard.take().is_some() {
             app.tracker.unpause();
