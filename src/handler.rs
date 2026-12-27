@@ -349,8 +349,11 @@ impl AppHandler {
     }
 
     pub fn handle_copy_result(self, app: &mut App) -> Result<(), AppError> {
-        copy_to_clipboard(&share::describe_result(app))?;
-        notify_info!("result copied");
+        if copy_to_clipboard(&share::describe_result(app))? {
+            notify_info!("result copied");
+        } else {
+            notify_info!("asked the terminal to copy it");
+        }
         Ok(())
     }
 

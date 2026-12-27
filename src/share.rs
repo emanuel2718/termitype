@@ -1,7 +1,11 @@
 //! Results as text, to show them to others
 
 use crate::{app::App, race::ordinal, tui::components::results::describe_test};
-use std::io::{self, Write, stdout};
+use std::{
+    env,
+    io::{self, Write, stdout},
+    process::{Command, ExitStatus, Stdio},
+};
 
 /// More than this does not fit into a chat message
 const MAX_BARS: usize = 30;
@@ -49,12 +53,45 @@ pub fn bars(values: &[f64], max_count: usize) -> String {
     averages.into_iter().map(bar).collect()
 }
 
-/// Asks the terminal to do it, which works through SSH too. There is no answer, so there is no way
-/// to find out about terminals that can not or must not do that.
-pub fn copy_to_clipboard(text: &str) -> io::Result<()> {
+/// Returns whether it is in the clipboard for sure.
+///
+/// If there is no program for that, or if the clipboard is on another computer, it is up to the
+/// terminal. It does not answer, and some can not or must not do that.
+pub fn copy_to_clipboard(text: &str) -> io::Result<bool> {
+    let has = |name| env::var_os(name).is_some_and(|value| !value.is_empty());
+    let is_remote = has("SSH_CONNECTION") || has("SSH_TTY");
+    let programs: [(bool, &[&str]); 3] = [
+        (cfg!(target_os = "macos"), &["pbcopy"]),
+        (has("WAYLAND_DISPLAY"), &["wl-copy"]),
+        (has("DISPLAY"), &["xclip", "-selection", "clipboard"]),
+    ];
+    for (is_usable, program) in programs {
+        if is_usable && !is_remote && pipe_to(program, text).is_ok_and(|status| status.success()) {
+            return Ok(true);
+        }
+    }
     let mut stdout = stdout();
     write!(stdout, "\x1b]52;c;{}\x1b\\", base64(text.as_bytes()))?;
-    stdout.flush()
+    stdout.flush()?;
+    Ok(false)
+}
+
+fn pipe_to(program: &[&str], text: &str) -> io::Result<ExitStatus> {
+    let mut child = Command::new(program[0])
+        .args(&program[1..])
+        // without a locale pbcopy takes UTF-8 for something else
+        .env("LC_ALL", "en_US.UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // the end of the input is when it gets dropped
+    let result = child
+        .stdin
+        .take()
+        .map_or(Ok(()), |mut stdin| stdin.write_all(text.as_bytes()));
+    let status = child.wait()?;
+    result.map(|()| status)
 }
 
 pub fn base64(bytes: &[u8]) -> String {
