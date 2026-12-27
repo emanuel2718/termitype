@@ -56,8 +56,8 @@ pub struct Cli {
     #[arg(long = "cursor", value_name = "STYLE")]
     pub cursor: Option<String>,
 
-    /// Picker style variant: quake, telescope, ivy, minimal
-    #[arg(long = "picker", value_name = "STYLE")]
+    /// There is only one style by now. Still accepted, so that nobody has to change their alias
+    #[arg(long = "picker", value_name = "STYLE", hide = true)]
     pub picker: Option<String>,
 
     /// Results style variant: minimal, neofetch, graph
