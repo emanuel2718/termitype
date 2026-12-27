@@ -10,12 +10,17 @@ use crate::{
     tracker::Tracker,
 };
 use chrono::{DateTime, FixedOffset, Utc};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
-const SCHEMA_VERSION: i32 = 4;
+const SCHEMA_VERSION: i32 = 5;
 /// Dates are stored as text in UTC
 const DATE_FORMAT: &str = "%F %T%.f%:z";
+/// The one before `idx_best`
+const LAST_VERSION_WITHOUT_BEST_INDEX: i32 = 4;
+/// How long to wait for another termitype that is just saving something. The default of rusqlite
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,6 +175,15 @@ fn day_of(date: &str) -> String {
     format!("CAST(julianday({date}, 'localtime', 'start of day') + 0.5 AS INTEGER)")
 }
 
+/// Days in a row with a test
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Streak {
+    pub days: u32,
+    /// The day it was counted and the last result at that time. It is the same as long as they are
+    today: Day,
+    last_id: Option<i64>,
+}
+
 pub struct Db {
     conn: Connection,
 }
@@ -224,20 +238,38 @@ impl Db {
             )
             .unwrap_or(0);
 
-        if current_version < SCHEMA_VERSION {
-            self.create()?;
-            self.conn.execute(
-                "INSERT OR REPLACE INTO schema_version (version) VALUES (?1)",
-                params![SCHEMA_VERSION],
-            )?;
-            log_info!("DB: schema updated to version {}", SCHEMA_VERSION);
+        if current_version == LAST_VERSION_WITHOUT_BEST_INDEX {
+            // Everything works without the new index, if slower. So a file that can not be written
+            // to is still good to read, and there is no reason to wait for whoever is using it.
+            self.conn.busy_timeout(Duration::ZERO)?;
+            if let Err(err) = self.upgrade() {
+                log_info!("DB: schema not updated for now: {err}");
+            }
+            self.conn.busy_timeout(BUSY_TIMEOUT)?;
+        } else if current_version < SCHEMA_VERSION {
+            self.upgrade()?;
         }
 
         Ok(())
     }
 
-    fn create(&mut self) -> AppResult<()> {
-        self.conn.execute(
+    /// All or nothing, so that it does not matter if it gets interrupted
+    fn upgrade(&mut self) -> AppResult<()> {
+        let transaction = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        Self::create(&transaction)?;
+        transaction.execute(
+            "INSERT OR REPLACE INTO schema_version (version) VALUES (?1)",
+            params![SCHEMA_VERSION],
+        )?;
+        transaction.commit()?;
+        log_info!("DB: schema updated to version {}", SCHEMA_VERSION);
+        Ok(())
+    }
+
+    fn create(conn: &Connection) -> AppResult<()> {
+        conn.execute(
             "CREATE TABLE IF NOT EXISTS results (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 mode_kind TEXT NOT NULL,
@@ -257,7 +289,7 @@ impl Db {
         )?;
 
         // apart from the results, as nobody needs these to look at a list of results
-        self.conn.execute(
+        conn.execute(
             "CREATE TABLE IF NOT EXISTS replays (
                 result_id INTEGER PRIMARY KEY REFERENCES results (id) ON DELETE CASCADE,
                 data BLOB NOT NULL
@@ -265,33 +297,42 @@ impl Db {
             [],
         )?;
 
-        self.create_indexes()?;
+        Self::create_indexes(conn)?;
         log_debug!("DB: tables and indexes created successfully");
 
         Ok(())
     }
 
-    fn create_indexes(&mut self) -> AppResult<()> {
-        self.conn.execute(
+    fn create_indexes(conn: &Connection) -> AppResult<()> {
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_filters ON results (
                 mode_kind, mode_value, language, numbers, punctuation, symbols
             )",
             [],
         )?;
 
-        self.conn.execute(
+        // The best result is the last one in here. Not instead of the one above, where the last
+        // one is the latest.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_best ON results (
+                mode_kind, mode_value, language, numbers, punctuation, symbols, wpm
+            )",
+            [],
+        )?;
+
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_wpm ON results (wpm DESC)",
             [],
         )?;
-        self.conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_accuracy ON results (accuracy DESC)",
             [],
         )?;
-        self.conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_consistency ON results (consistency DESC)",
             [],
         )?;
-        self.conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_created_at ON results (created_at DESC)",
             [],
         )?;
@@ -324,7 +365,15 @@ impl Db {
         self.write_result(result)
     }
 
-    pub fn write_result(&mut self, result: LeaderboardResult) -> AppResult<i64> {
+    /// Either both are saved or none of them
+    pub fn save(&self, result: LeaderboardResult, replay: &Replay) -> AppResult<()> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let id = self.write_result(result)?;
+        self.write_replay(id, replay)?;
+        Ok(transaction.commit()?)
+    }
+
+    pub fn write_result(&self, result: LeaderboardResult) -> AppResult<i64> {
         self.conn.execute(
             "INSERT INTO results (
                 mode_kind,
@@ -367,7 +416,7 @@ impl Db {
         Ok(id)
     }
 
-    pub fn write_replay(&mut self, result_id: i64, replay: &Replay) -> AppResult<()> {
+    pub fn write_replay(&self, result_id: i64, replay: &Replay) -> AppResult<()> {
         self.conn.execute(
             "INSERT INTO replays (result_id, data) VALUES (?1, ?2)",
             params![result_id, replay.as_bytes()],
@@ -391,8 +440,11 @@ impl Db {
             self.conn
                 .query_row(
                     &format!(
+                        // first which one it is, so that no other replay has to be read
                         "SELECT wpm, data FROM results LEFT JOIN replays ON result_id = id
-                         WHERE {SAME_SETTINGS} ORDER BY {order} LIMIT 1"
+                         WHERE id = (
+                            SELECT id FROM results WHERE {SAME_SETTINGS} ORDER BY {order} LIMIT 1
+                         )"
                     ),
                     same_settings_params!(settings),
                     |row| {
@@ -425,9 +477,15 @@ impl Db {
         Ok(self.conn.query_row(&sql, [], |row| row.get(0))?)
     }
 
-    /// Days in a row with a test
-    pub fn streak(&self) -> AppResult<u32> {
+    /// Days in a row with a test. They are only counted again if it may not be `known` any more
+    pub fn streak(&self, known: Streak) -> AppResult<Streak> {
         let today = self.today()?;
+        let last_id = self
+            .conn
+            .query_row("SELECT MAX(id) FROM results", [], |row| row.get(0))?;
+        if (known.today, known.last_id) == (today, last_id) {
+            return Ok(known);
+        }
         let mut statement = self.conn.prepare(&format!(
             // dates are stored as text with a time zone, so sorting by them is not reliable
             "SELECT {} FROM results ORDER BY id DESC",
@@ -435,7 +493,11 @@ impl Db {
         ))?;
         // rows are only read for as long as they are part of it
         let days = statement.query_map([], |row| row.get(0))?;
-        Ok(stats::current_streak(days.map_while(Result::ok), today))
+        Ok(Streak {
+            days: stats::current_streak(days.map_while(Result::ok), today),
+            today,
+            last_id,
+        })
     }
 
     pub fn stats(&self) -> AppResult<Stats> {
@@ -624,6 +686,8 @@ mod tests {
     use super::*;
 
     use crate::config::Mode;
+    use rand::Rng;
+    use rusqlite::OpenFlags;
 
     fn create_test_db() -> Db {
         Db::new_in_memory().expect("Failed to create test database")
@@ -684,6 +748,187 @@ mod tests {
         db.write_replay(id, &Replay::default()).unwrap();
     }
 
+    /// A database of the previous version, on disk so that there can be several connections to it
+    fn create_old_db(path: &std::path::Path) -> TestSettings {
+        let mut db = Db {
+            conn: Connection::open(path).unwrap(),
+        };
+        db.init().unwrap();
+        let settings = TestSettings::new(&Config::default());
+        for wpm in [70, 72, 71] {
+            insert(&mut db, &settings, wpm, 0);
+        }
+        db.conn
+            .execute_batch("DROP INDEX idx_best; UPDATE schema_version SET version = 4;")
+            .unwrap();
+        settings
+    }
+
+    fn open(path: &std::path::Path, flags: OpenFlags) -> AppResult<Db> {
+        let conn = Connection::open_with_flags(path, flags)?;
+        let mut db = Db { conn };
+        db.init()?;
+        Ok(db)
+    }
+
+    fn version_and_best_indexes(db: &Db) -> (i32, i32) {
+        let sql =
+            "SELECT MAX(version), (SELECT COUNT(*) FROM sqlite_master WHERE name = 'idx_best')
+                   FROM schema_version";
+        db.conn
+            .query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+    }
+
+    /// The new index only makes it faster, so it must not keep anybody from their results
+    #[test]
+    fn test_upgrade_can_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let settings = create_old_db(&path);
+
+        let read_only = open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(version_and_best_indexes(&read_only), (4, 0));
+        assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
+
+        let other = Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut db = open(&path, OpenFlags::default()).unwrap();
+        assert_eq!(version_and_best_indexes(&db), (4, 0));
+        assert_eq!(db.history(&settings).unwrap().best.unwrap().wpm, 72);
+        assert_eq!(db.streak(Streak::default()).unwrap().days, 1);
+        other.execute_batch("COMMIT").unwrap();
+
+        db.init().unwrap();
+        assert_eq!(version_and_best_indexes(&db), (5, 1));
+        assert_eq!(db.best_wpm(&settings).unwrap(), Some(72));
+        assert_eq!(version_and_best_indexes(&read_only), (5, 1));
+        assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
+    }
+
+    /// Finds the best result and the latest one without looking at all of them
+    #[test]
+    fn test_nothing_has_to_be_sorted() {
+        let db = create_test_db();
+        let plan = |order: &str| -> Vec<String> {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT id FROM results WHERE {SAME_SETTINGS} ORDER BY {order}"
+            );
+            let settings = TestSettings::new(&Config::default());
+            let mut statement = db.conn.prepare(&sql).unwrap();
+            let rows = statement.query_map(same_settings_params!(settings), |row| row.get(3));
+            rows.unwrap().map(Result::unwrap).collect()
+        };
+        for (order, index) in [
+            ("wpm DESC, id DESC", "idx_best"),
+            ("id DESC", "idx_filters"),
+        ] {
+            let plan = plan(order);
+            assert!(plan.len() == 1 && plan[0].contains(index), "{plan:?}");
+        }
+    }
+
+    #[test]
+    fn test_history_of_random_results() {
+        let mut rng = rand::rng();
+        for _ in 0..30 {
+            let mut db = create_test_db();
+            let all: Vec<TestSettings> = [15, 30, 60]
+                .map(|mode_value| TestSettings {
+                    mode_value,
+                    punctuation: mode_value == 60,
+                    ..TestSettings::new(&Config::default())
+                })
+                .into();
+            let mut results: Vec<Vec<Run>> = vec![Vec::new(); all.len()];
+            // few enough speeds that there are lots of equal ones
+            let slowest = rng.random_range(0..200);
+            for _ in 0..rng.random_range(0..150) {
+                let idx = rng.random_range(0..all.len());
+                let wpm = slowest + rng.random_range(0..8);
+                let id = insert(&mut db, &all[idx], wpm, 0);
+                let replay = rng.random_bool(0.7).then(|| {
+                    let mut replay = Replay::default();
+                    replay.record(Duration::from_millis(id as u64), 1);
+                    replay
+                });
+                if let Some(replay) = &replay {
+                    db.write_replay(id, replay).unwrap();
+                }
+                results[idx].push(Run { wpm, replay });
+            }
+            // it has to be the same for those who could not get the new index yet
+            for sql in ["", "DROP INDEX idx_best"] {
+                db.conn.execute_batch(sql).unwrap();
+                for (settings, runs) in all.iter().zip(&results) {
+                    // the later one if there are several
+                    let best = runs.iter().max_by_key(|run| run.wpm).cloned();
+                    assert_eq!(db.best_wpm(settings).unwrap(), best.as_ref().map(|b| b.wpm));
+                    let recent = runs.iter().rev().take(10).map(|run| f64::from(run.wpm));
+                    let usual = recent.clone().sum::<f64>() / recent.len() as f64;
+                    let expected = History {
+                        best,
+                        last: runs.last().cloned(),
+                        usual_wpm: (!runs.is_empty()).then(|| usual.round() as u16),
+                    };
+                    assert_eq!(db.history(settings).unwrap(), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_save_all_or_nothing() {
+        let db = create_test_db();
+        let tracker = Tracker::new("a".to_string(), Mode::with_words(1));
+        let result = Db::build_result(&Config::default(), &tracker);
+        let count = |table: &str| -> i64 {
+            let sql = format!("SELECT COUNT(*) FROM {table}");
+            db.conn.query_row(&sql, [], |row| row.get(0)).unwrap()
+        };
+        db.conn
+            .execute_batch(
+                "CREATE TRIGGER full BEFORE INSERT ON replays
+                 BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
+            )
+            .unwrap();
+        assert!(db.save(result.clone(), &Replay::default()).is_err());
+        assert_eq!((count("results"), count("replays")), (0, 0));
+
+        db.conn.execute_batch("DROP TRIGGER full").unwrap();
+        db.save(result, &Replay::default()).unwrap();
+        assert_eq!((count("results"), count("replays")), (1, 1));
+    }
+
+    #[test]
+    fn test_streak_is_counted_again_if_it_may_have_changed() {
+        let mut db = create_test_db();
+        let settings = TestSettings::new(&Config::default());
+        let empty = db.streak(Streak::default()).unwrap();
+        assert_eq!(empty.days, 0);
+        insert(&mut db, &settings, 80, 2);
+        insert(&mut db, &settings, 80, 1);
+        let yesterday = db.streak(empty).unwrap();
+        assert_eq!(yesterday.days, 2);
+        insert(&mut db, &settings, 80, 0);
+        let today = db.streak(yesterday).unwrap();
+        assert_eq!(today.days, 3);
+
+        // with the same results on the same day nobody looks at them
+        let marked = Streak { days: 99, ..today };
+        assert_eq!(db.streak(marked).unwrap(), marked);
+        // after midnight they do
+        let day_before = Streak {
+            today: today.today - 1,
+            ..marked
+        };
+        assert_eq!(db.streak(day_before).unwrap(), today);
+        db.reset().unwrap();
+        assert_eq!(db.streak(today).unwrap().days, 0);
+        insert(&mut db, &settings, 80, 0);
+        assert_eq!(db.streak(today).unwrap().days, 1);
+    }
+
     #[test]
     fn test_history_has_the_same_settings() {
         let mut db = create_test_db();
@@ -729,7 +974,7 @@ mod tests {
     fn test_stats() {
         let mut db = create_test_db();
         assert_eq!(db.stats().unwrap().tests, 0);
-        assert_eq!(db.streak().unwrap(), 0);
+        assert_eq!(db.streak(Streak::default()).unwrap().days, 0);
 
         let mut settings = TestSettings::new(&Config::default());
         settings.mode_value = 30;
@@ -740,7 +985,7 @@ mod tests {
         settings.mode_value = 50;
         insert(&mut db, &settings, 100, 0);
 
-        assert_eq!(db.streak().unwrap(), 2);
+        assert_eq!(db.streak(Streak::default()).unwrap().days, 2);
         // the same moments in other time zones
         for (hours, idx) in [(-11, 5), (13, 6), (5, 7)] {
             let zone = chrono::FixedOffset::east_opt(hours * 3600).unwrap();
@@ -760,7 +1005,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(db.streak().unwrap(), 2);
+        assert_eq!(db.streak(Streak::default()).unwrap().days, 2);
         let stats = db.stats().unwrap();
         assert_eq!((stats.streak, stats.longest_streak), (2, 4));
         assert_eq!((stats.tests, stats.best_wpm), (7, 100));
@@ -801,7 +1046,7 @@ mod tests {
 
     #[test]
     fn test_date_survives_the_database() {
-        let mut db = create_test_db();
+        let db = create_test_db();
         let tracker = Tracker::new("a".to_string(), Mode::with_words(1));
         let result = Db::build_result(&Config::default(), &tracker);
         let created_at = result.created_at.timestamp();

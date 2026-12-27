@@ -18,7 +18,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let x = put(frame, x, y, end, second, bold.fg(theme.fg())) + 2;
 
     let best = app.best_wpm().map(|best| ("best ", best.to_string()));
-    let streak = Some(app.streak)
+    let streak = Some(app.streak.days)
         .filter(|days| *days > 0)
         .map(|days| ("streak ", days.to_string()));
     let mut end = end;
