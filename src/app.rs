@@ -3,9 +3,9 @@ use crate::{
     builders::lexicon_builder::Lexicon,
     config::{Config, Mode},
     constants::db_file,
-    db::{Db, LeaderboardResult, Streak, TestSettings},
+    db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
     desktop,
-    error::AppError,
+    error::{AppError, AppResult},
     handler::AppHandler,
     input::{Input, InputContext},
     leaderboard::Leaderboard,
@@ -41,6 +41,9 @@ const MIN_WORDS_AHEAD: usize = 50;
 /// were meant for the test
 const DEBOUNCE: Duration = Duration::from_millis(500);
 const DEBOUNCE_PAUSE: Duration = Duration::from_millis(350);
+
+/// How long to wait before trying again to save a result
+const SAVE_RETRY: Duration = Duration::from_secs(1);
 
 /// Each missed word shows up this often when practicing
 const PRACTICE_REPETITIONS: usize = 4;
@@ -124,7 +127,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
         screen.flush(output)?;
 
         // the results are on screen already, and keys are ignored for a moment after a test
-        if app.save_pending_result() | app.prepare_race(true) {
+        if app.save_pending_results() | app.prepare_race(true) {
             renderer.render(&mut screen, &mut app);
             screen.flush(output)?;
         }
@@ -175,6 +178,14 @@ fn handle_key_event(
     Ok(true)
 }
 
+#[derive(Debug)]
+struct PendingResult {
+    result: LeaderboardResult,
+    replay: Replay,
+    settings: TestSettings,
+    test_id: u64,
+}
+
 /// Compares a result to the best one before it with the same settings
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Record {
@@ -217,7 +228,10 @@ pub struct App {
     needs_race: bool,
     /// Changes with every new test
     test_id: u64,
-    pending_result: Option<(LeaderboardResult, Replay)>,
+    /// Results that are not saved yet. More than one only if another program blocks the database
+    pending_results: Vec<PendingResult>,
+    /// When to try again. None if nobody tried yet
+    retry_at: Option<Instant>,
     last_ignored_key: Option<Instant>,
     /// Number of notifications on screen
     shown_notifications: usize,
@@ -255,7 +269,8 @@ impl App {
             history: None,
             needs_race: true,
             test_id: 0,
-            pending_result: None,
+            pending_results: Vec::new(),
+            retry_at: None,
             last_ignored_key: None,
             shown_notifications: notifications::count(),
         }
@@ -270,16 +285,20 @@ impl App {
     /// Opens the database with the results. Most sessions end before it is needed, so nobody has
     /// to wait for it on startup.
     pub fn open_db(&mut self) -> Option<&mut Db> {
-        if self.db.is_none() {
-            match Db::new(db_file()) {
-                Ok(db) => self.db = Some(db),
-                Err(err) => {
-                    log_error!("DB: Failed to initialize local database with: {err}");
-                    notify_error!("could not open the database");
-                }
-            }
+        if let Err(err) = self.try_open_db(None) {
+            log_error!("DB: Failed to initialize local database with: {err}");
+            notify_error!("could not open the database");
         }
         self.db.as_mut()
+    }
+
+    fn try_open_db(&mut self, timeout: Option<Duration>) -> AppResult<&mut Db> {
+        let db = match (self.db.take(), timeout) {
+            (Some(db), None) => db,
+            (_, Some(timeout)) => Db::with_timeout(db_file(), timeout)?,
+            (None, None) => Db::new(db_file())?,
+        };
+        Ok(self.db.insert(db))
     }
 
     /// How long nothing changes on screen without a key press. None if nothing ever will
@@ -293,7 +312,12 @@ impl App {
         let until_move = self
             .race_time()
             .and_then(|(race, elapsed)| race.time_to_next_move(elapsed));
-        [self.tracker.time_to_next_second(), until_expiry, until_move]
+        let until_retry = self
+            .retry_at
+            .filter(|_| !self.tracker.is_typing())
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let until_second = self.tracker.time_to_next_second();
+        [until_second, until_expiry, until_move, until_retry]
             .into_iter()
             .flatten()
             .min()
@@ -527,33 +551,66 @@ impl App {
             return;
         }
         let result = Db::build_result(&self.config, &self.tracker);
-        self.pending_result = Some((result, self.tracker.replay.clone()));
+        self.pending_results.push(PendingResult {
+            result,
+            replay: self.tracker.replay.clone(),
+            settings: TestSettings::new(&self.config),
+            test_id: self.test_id,
+        });
+        self.retry_at = None;
     }
 
-    /// Returns true if there was one, because then there is something new to show about it
-    pub fn save_pending_result(&mut self) -> bool {
-        let Some((result, replay)) = self.pending_result.take() else {
+    /// Returns true if there was one, because then there is something new to show about it.
+    ///
+    /// If another program blocks the database, then the result is kept until it is done. Somebody
+    /// who is typing must not notice any of that.
+    pub fn save_pending_results(&mut self) -> bool {
+        let is_early = self.retry_at.is_some_and(|at| Instant::now() < at);
+        let is_urgent = self.should_quit;
+        if self.pending_results.is_empty() || !is_urgent && (is_early || self.tracker.is_typing()) {
             return false;
-        };
-        let settings = TestSettings::new(&self.config);
-        let Some(db) = self.open_db() else {
-            return true;
-        };
-        let wpm = result.wpm;
-        let previous = db.best_wpm(&settings);
-        match db.save(result, &replay) {
-            Ok(()) => {
-                // the next race is against this one, if it was good enough
-                self.history = None;
-                self.needs_race = true;
-                self.record = previous.ok().map(|previous| Record { wpm, previous });
-            }
-            Err(err) => {
-                log_error!("DB: Failed trying to save results with error: {err}");
-                notify_error!("could not save the result")
+        }
+        let is_first_try = self.retry_at.take().is_none();
+        for pending in std::mem::take(&mut self.pending_results) {
+            match self.save(&pending, is_urgent.then_some(PATIENT_TIMEOUT)) {
+                Ok(record) => {
+                    // the next race is against this one, if it was good enough
+                    self.history = None;
+                    if pending.test_id == self.test_id {
+                        self.needs_race = true;
+                        self.record = record;
+                    }
+                }
+                Err(err) if err.is_busy() && !is_urgent => {
+                    if is_first_try {
+                        notify_info!("saving as soon as the database is free");
+                    }
+                    self.pending_results.push(pending);
+                    self.retry_at = Some(Instant::now() + SAVE_RETRY);
+                }
+                Err(err) => {
+                    log_error!("DB: Failed trying to save results with error: {err}");
+                    notify_error!("could not save the result")
+                }
             }
         }
         true
+    }
+
+    fn save(
+        &mut self,
+        pending: &PendingResult,
+        timeout: Option<Duration>,
+    ) -> AppResult<Option<Record>> {
+        let db = self.try_open_db(timeout)?;
+        let wpm = pending.result.wpm;
+        let record = match db.best_wpm(&pending.settings) {
+            Ok(previous) => Some(Record { wpm, previous }),
+            Err(err) if err.is_busy() => return Err(err),
+            Err(_) => None,
+        };
+        db.save(pending.result.clone(), &pending.replay)?;
+        Ok(record)
     }
 
     fn is_too_short(&self) -> bool {
@@ -769,7 +826,7 @@ mod tests {
         assert!(!app.prepare_race(true));
 
         finish(&mut app, words);
-        assert!(app.save_pending_result());
+        assert!(app.save_pending_results());
         assert!(app.prepare_race(true));
         assert!(app.best_wpm().is_some());
         assert_eq!(app.streak.days, 1);
@@ -782,13 +839,46 @@ mod tests {
         assert!(race.racers[0].is_ghost && !race.has_track);
     }
 
+    #[test]
+    fn test_results_wait_for_a_database_in_use() {
+        let words = "one two three four five six seven eight nine ten";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = app_with_db(words);
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        assert_eq!(app.pending_results.len(), 1);
+        assert!(
+            app.time_to_next_change()
+                .is_some_and(|time| time <= SAVE_RETRY)
+        );
+        assert!(!app.save_pending_results(), "too early");
+
+        // the next test goes on without any of that
+        app.restart().unwrap();
+        app.type_char('o');
+        app.retry_at = Some(Instant::now());
+        assert!(!app.save_pending_results());
+        other.execute_batch("ROLLBACK").unwrap();
+        app.restart().unwrap();
+        assert!(app.save_pending_results());
+        assert!(app.pending_results.is_empty());
+        assert!(app.record.is_none(), "it belongs to the last test");
+        let count = "SELECT COUNT(*) FROM results JOIN replays ON result_id = results.id";
+        assert_eq!(other.query_row(count, [], |row| row.get(0)), Ok(1));
+    }
+
     /// The ghost needs the recorded run, even if nobody did when the best result was looked up
     #[test]
     fn test_choosing_a_ghost_later() {
         let words = "one two three four five six seven eight nine ten";
         let mut app = app_with_db(words);
         finish(&mut app, words);
-        assert!(app.save_pending_result());
+        assert!(app.save_pending_results());
         let replay = app.tracker.replay.clone();
         assert_eq!(app.config.current_opponent(), Opponent::Nobody);
         app.restart().unwrap();
@@ -832,7 +922,7 @@ mod tests {
         let mut app = app_with_db("one two three four five six seven eight nine ten");
         app.prepare_race(true);
         finish(&mut app, "one twx three fxur five six seven eight nine ten");
-        assert!(app.save_pending_result());
+        assert!(app.save_pending_results());
         let missed: Vec<String> = app.missed_words().collect();
         assert_eq!(missed, ["two", "four"]);
 
@@ -846,7 +936,7 @@ mod tests {
         // it does not count, and the next test is a normal one again
         let text = app.lexicon.words.clone();
         finish(&mut app, &text);
-        assert!(!app.save_pending_result());
+        assert!(!app.save_pending_results());
         app.restart().unwrap();
         assert!(!app.is_practice());
         assert!(app.lexicon.words.ends_with("nine ten"));

@@ -12,15 +12,18 @@ use crate::{
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 const SCHEMA_VERSION: i32 = 5;
 /// Dates are stored as text in UTC
 const DATE_FORMAT: &str = "%F %T%.f%:z";
 /// The one before `idx_best`
 const LAST_VERSION_WITHOUT_BEST_INDEX: i32 = 4;
-/// How long to wait for another termitype that is just saving something. The default of rusqlite
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long to wait for another termitype that is just saving something. Nothing can be typed until
+/// then
+const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+/// The same if there is nothing else left to do
+pub const PATIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -195,16 +198,25 @@ impl Db {
     }
 
     pub fn new(filename: &str) -> AppResult<Self> {
+        Self::with_timeout(filename, BUSY_TIMEOUT)
+    }
+
+    /// Waits this long if another program is using the database, now and later
+    pub fn with_timeout(filename: &str, timeout: Duration) -> AppResult<Self> {
         let dir = config_dir()?;
         if !dir.exists() {
             std::fs::create_dir_all(&dir)?;
         }
 
-        let path = dir.join(filename);
-        let connection = Connection::open(&path)?;
+        Self::open(&dir.join(filename), timeout)
+    }
+
+    pub(crate) fn open(path: &Path, timeout: Duration) -> AppResult<Self> {
+        let connection = Connection::open(path)?;
+        connection.busy_timeout(timeout)?;
         let mut db = Self { conn: connection };
 
-        db.init()?;
+        db.init(timeout)?;
 
         Ok(db)
     }
@@ -214,12 +226,12 @@ impl Db {
         let connection = Connection::open_in_memory()?;
         let mut db = Self { conn: connection };
 
-        db.init()?;
+        db.init(BUSY_TIMEOUT)?;
 
         Ok(db)
     }
 
-    fn init(&mut self) -> AppResult<()> {
+    fn init(&mut self, timeout: Duration) -> AppResult<()> {
         self.conn.execute("PRAGMA foreign_keys = ON", [])?;
         // in KiB. Everything that is read is small, and it is hardly ever read twice
         self.conn.execute_batch("PRAGMA cache_size = -256")?;
@@ -245,7 +257,7 @@ impl Db {
             if let Err(err) = self.upgrade() {
                 log_info!("DB: schema not updated for now: {err}");
             }
-            self.conn.busy_timeout(BUSY_TIMEOUT)?;
+            self.conn.busy_timeout(timeout)?;
         } else if current_version < SCHEMA_VERSION {
             self.upgrade()?;
         }
@@ -737,7 +749,7 @@ mod tests {
         db.conn
             .execute_batch("DROP TABLE replays; DELETE FROM schema_version; INSERT INTO schema_version VALUES (3);")
             .unwrap();
-        db.init().unwrap();
+        db.init(BUSY_TIMEOUT).unwrap();
 
         let run = Some(Run {
             wpm: 71,
@@ -753,7 +765,7 @@ mod tests {
         let mut db = Db {
             conn: Connection::open(path).unwrap(),
         };
-        db.init().unwrap();
+        db.init(BUSY_TIMEOUT).unwrap();
         let settings = TestSettings::new(&Config::default());
         for wpm in [70, 72, 71] {
             insert(&mut db, &settings, wpm, 0);
@@ -767,7 +779,7 @@ mod tests {
     fn open(path: &std::path::Path, flags: OpenFlags) -> AppResult<Db> {
         let conn = Connection::open_with_flags(path, flags)?;
         let mut db = Db { conn };
-        db.init()?;
+        db.init(BUSY_TIMEOUT)?;
         Ok(db)
     }
 
@@ -799,7 +811,7 @@ mod tests {
         assert_eq!(db.streak(Streak::default()).unwrap().days, 1);
         other.execute_batch("COMMIT").unwrap();
 
-        db.init().unwrap();
+        db.init(BUSY_TIMEOUT).unwrap();
         assert_eq!(version_and_best_indexes(&db), (5, 1));
         assert_eq!(db.best_wpm(&settings).unwrap(), Some(72));
         assert_eq!(version_and_best_indexes(&read_only), (5, 1));
