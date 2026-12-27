@@ -736,6 +736,20 @@ mod tests {
         assert!(app.tracker.is_typing());
     }
 
+    #[test]
+    fn test_arrows_keep_your_own_words() {
+        let mut input = Input::new();
+        let mut app = app_with_db("zebra yak");
+        for key in [KeyCode::Right, KeyCode::Left, KeyCode::Up, KeyCode::Down] {
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            handle_key_event(&mut input, &mut app, event).unwrap();
+            assert_eq!(app.lexicon.words, "zebra yak");
+        }
+        // it takes a choice in the menu
+        app.handler.handle_set_words(&mut app, 25).unwrap();
+        assert_eq!(app.tracker.words.len(), 25);
+    }
+
     fn app_with_db(words: &str) -> App {
         let mut config = Config::default();
         let count = words.split(' ').count();
