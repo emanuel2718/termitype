@@ -142,14 +142,8 @@ impl Cli {
         }
 
         if let Some(words) = &self.words
-            && !words.is_empty()
-            && words.trim().is_empty()
-        {
-            return Err("There is no word in the custom words".to_string());
-        }
-
-        if let Some(c) = &self.words
-            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT).contains(&c.len())
+            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT)
+                .contains(&words.split_whitespace().count())
         {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
@@ -245,9 +239,9 @@ mod tests {
     #[test]
     fn test_validate_words_should_respect_count_rules() {
         // good
-        let normal_text = "*".repeat(MAX_CUSTOM_WORD_COUNT);
+        let normal_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT);
         let empty_text = "".to_string();
-        let long_text = "*".repeat(MAX_CUSTOM_WORD_COUNT + 1);
+        let long_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT + 1);
         let cli = Cli {
             time: None,
             words: Some(normal_text),
