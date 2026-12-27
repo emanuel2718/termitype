@@ -120,6 +120,12 @@ results take 0.65 and confetti 1.8. Then there are no frames any more, so an idl
 CPU at all. A key never waits for an animation: its letter is sent at once, and the next frame
 carries on from there. See `src/tui/renderer.rs`.
 
+**Frames do not pile up.** Over a slow connection 60 frames per second can be more than what gets
+through, and then letters have to wait behind all of them. So there is a tiny question behind each
+frame, which terminals answer when they get to it. When the answers are late, frames are left out
+until the connection has caught up. There are no questions while you are just typing, and a terminal
+that does not answer gets every frame. See `src/tui/pace.rs`.
+
 **Races do not get in the way.** A racer is nothing but a position and the time of its next step.
 The app sleeps until then, and at least 40 ms, so there are at most 25 updates per second, however
 many take part. Only the cells between the old and the new position are written. A recorded test

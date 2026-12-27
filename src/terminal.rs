@@ -13,6 +13,8 @@ pub enum Event {
     Key(KeyEvent),
     /// Whether the terminal can show images. There is no answer if it does not even know what that is
     CanShowImages(bool),
+    /// The terminal has seen everything up to a question. See `tui::pace`
+    Alright,
 }
 
 #[cfg(unix)]
@@ -27,6 +29,7 @@ mod unix {
     use super::{
         Event,
         decode::{Decoded, decode},
+        first_of,
     };
     use std::{
         fs::File,
@@ -35,11 +38,14 @@ mod unix {
         os::fd::{AsRawFd, FromRawFd, IntoRawFd},
         ptr,
         sync::atomic::{AtomicBool, Ordering},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     /// Longer than any key or answer
     const MAX_PENDING: usize = 256;
+
+    /// The rest of an answer is there after this time, or else it was the escape key
+    const SPLIT: Duration = Duration::from_millis(20);
 
     static DID_RESIZE: AtomicBool = AtomicBool::new(false);
 
@@ -54,6 +60,8 @@ mod unix {
         /// The part of the buffer that is not decoded yet
         start: usize,
         end: usize,
+        /// Since when there is an escape character that may be the start of an answer
+        escape_at: Option<Instant>,
         sleep: Sleep,
     }
 
@@ -89,12 +97,15 @@ mod unix {
                 buffer: [0; 1024],
                 start: 0,
                 end: 0,
+                escape_at: None,
                 sleep,
             })
         }
 
         /// Sleeps until something arrives, the size changes, or the time is up
         pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+            let until_escape = self.escape_at.map(|at| SPLIT.saturating_sub(at.elapsed()));
+            let timeout = first_of([timeout, until_escape]);
             let is_ready = match &self.sleep {
                 Sleep::Pselect(mask) => pselect(self.tty.as_raw_fd(), timeout, mask),
                 #[cfg(target_os = "macos")]
@@ -132,8 +143,16 @@ mod unix {
             &self.buffer[self.start..self.end]
         }
 
-        pub fn take(&mut self) -> Option<Event> {
+        /// If an answer is expected then an escape character on its own may be the start of it
+        pub fn take(&mut self, expects_answer: bool) -> Option<Event> {
             loop {
+                if expects_answer && self.pending() == b"\x1b" {
+                    let since = *self.escape_at.get_or_insert_with(Instant::now);
+                    if since.elapsed() < SPLIT {
+                        return None;
+                    }
+                }
+                self.escape_at = None;
                 match decode(self.pending()) {
                     Decoded::Event(length, event) => {
                         self.start += length;
@@ -354,7 +373,7 @@ mod other {
             &[]
         }
 
-        pub fn take(&mut self) -> Option<Event> {
+        pub fn take(&mut self, _expects_answer: bool) -> Option<Event> {
             self.queue.pop_front()
         }
 
@@ -487,6 +506,9 @@ mod decode {
             return Decoded::Incomplete;
         };
         let length = end + 3;
+        if &bytes[..=end] == b"0n" {
+            return Decoded::Event(length, Event::Alright);
+        }
         let mut numbers = bytes[..end].split(|byte| *byte == b';').map(|number| {
             // there may be details after a colon
             let number = number.split(|byte| *byte == b':').next();
@@ -635,7 +657,7 @@ mod decode {
                 .into_iter()
                 .filter_map(|event| match event {
                     Event::Key(key) => Some(key.code),
-                    Event::CanShowImages(_) => None,
+                    Event::CanShowImages(_) | Event::Alright => None,
                 })
                 .collect();
             let expected = [
@@ -654,6 +676,7 @@ mod decode {
             assert_eq!(decode_all(b"\x1b_Gi=7;OK\x1b\\"), [is_fine]);
             let is_not = Event::CanShowImages(false);
             assert_eq!(decode_all(b"\x1b_Gi=7;ENOTSUP:no\x1b\\"), [is_not]);
+            assert_eq!(decode_all(b"\x1b[0n"), [Event::Alright]);
             // others that nobody asked for
             assert_eq!(decode_all(b"\x1b[?62;22c\x1b[24;80R\x1b[I"), []);
         }
@@ -669,6 +692,7 @@ mod decode {
                 "\x1bOA",
                 "\x1b[3~",
                 "\x1b_Gi=7;OK\x1b\\",
+                "\x1b[0n",
             ] {
                 let bytes = bytes.as_bytes();
                 let first = if bytes[0] == ESC { 2 } else { 1 };

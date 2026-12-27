@@ -472,16 +472,32 @@ impl Screen {
         }
     }
 
+    /// Bytes that are not sent yet
+    pub const fn pending(&self) -> usize {
+        self.encoder.out.len()
+    }
+
     /// Sends everything that changed since the last call. Does not write at all if nothing did.
     pub fn flush(&mut self, terminal: &mut impl Write) -> io::Result<()> {
+        self.flush_between(b"", b"", terminal)
+    }
+
+    /// The same, with something in front of it and behind it
+    pub fn flush_between(
+        &mut self,
+        before: &[u8],
+        after: &[u8],
+        terminal: &mut impl Write,
+    ) -> io::Result<()> {
         let out = &mut self.encoder.out;
         if out.is_empty() {
             return Ok(());
         }
-        if out.len() > SYNC_THRESHOLD {
-            out.splice(..0, BEGIN_SYNC.iter().copied());
-            out.extend_from_slice(END_SYNC);
-        }
+        let is_large = out.len() > SYNC_THRESHOLD;
+        let begin = if is_large { BEGIN_SYNC } else { b"" };
+        out.splice(..0, before.iter().chain(begin).copied());
+        out.extend_from_slice(if is_large { END_SYNC } else { b"" });
+        out.extend_from_slice(after);
         terminal.write_all(out)?;
         out.clear();
         terminal.flush()

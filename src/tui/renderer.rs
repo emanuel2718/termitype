@@ -76,6 +76,8 @@ pub struct Renderer {
     /// The theme that is being replaced
     old_theme: Option<Theme>,
     next_frame_at: Option<Instant>,
+    /// There is something to show that takes a frame, but there was none since then
+    needs_frame: bool,
     recolor: Animation,
     focus: Animation,
     appear: Animation,
@@ -97,25 +99,53 @@ impl Renderer {
         self.render_at(screen, app, Instant::now());
     }
 
-    pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
-        let theme = theme::current_theme();
-        let is_only_typing =
-            app.tracker.is_typing() && !app.is_anything_open() && !notifications::has_any();
-
-        if is_only_typing
-            && !self.is_frame_due(now)
-            && let Some(scene) = self.scene
-            && scene.screen_area == screen.area()
-            && scene.theme_revision == theme.revision()
-        {
-            screen.patch(|patch| {
-                let cursor = typing_area::render_changes(patch, app, &theme, scene.typing_area);
-                race_track::render_changes(patch, app, &theme, scene.track_area);
-                cursor
-            });
-            return;
+    /// Returns false if it did not take a complete frame
+    pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) -> bool {
+        let is_frame = self.is_frame_due(now) || !self.render_changes(screen, app);
+        if is_frame {
+            self.render_frame(screen, app, now);
         }
+        is_frame
+    }
 
+    /// The same for when there can not be a frame now. If it takes one then that is due from now on,
+    /// and nothing else is shown before it
+    pub fn render_without_frame(&mut self, screen: &mut Screen, app: &mut App) {
+        self.needs_frame = self.needs_frame || !self.render_changes(screen, app);
+    }
+
+    /// Whether what is on the screen is out of date
+    pub const fn needs_frame(&self) -> bool {
+        self.needs_frame
+    }
+
+    pub const fn request_frame(&mut self) {
+        self.needs_frame = true;
+    }
+
+    /// Brings the screen up to date if nothing but the text and the race changed. Returns false if
+    /// that is not enough
+    fn render_changes(&mut self, screen: &mut Screen, app: &mut App) -> bool {
+        let theme = theme::current_theme();
+        let scene = self.scene.filter(|scene| {
+            is_only_typing(app)
+                && scene.screen_area == screen.area()
+                && scene.theme_revision == theme.revision()
+        });
+        let Some(scene) = scene else {
+            return false;
+        };
+        screen.patch(|patch| {
+            let cursor = typing_area::render_changes(patch, app, &theme, scene.typing_area);
+            race_track::render_changes(patch, app, &theme, scene.track_area);
+            cursor
+        });
+        true
+    }
+
+    fn render_frame(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
+        self.needs_frame = false;
+        let theme = theme::current_theme();
         self.notice_changes(app, &theme, now);
         let recolored = ease_out(self.recolor.progress(now));
         let shown_theme = match &self.old_theme {
@@ -142,7 +172,7 @@ impl Renderer {
         self.next_frame_at = is_moving.then(|| now + motion::FRAME_INTERVAL);
 
         let area = screen.area();
-        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| {
+        self.scene = (is_only_typing(app) && !layout::is_too_smol(area)).then(|| {
             let layout = create_main_layout(area, app.config.current_line_count());
             Scene {
                 screen_area: area,
@@ -159,19 +189,22 @@ impl Renderer {
             Some(moment) if moment.stage == Stage::Typing => self.scene.is_some(),
             Some(moment) => moment.stage == Stage::Idle && !app.is_anything_open(),
             None => false,
-        };
+        } && !self.needs_frame;
         if is_text_visible && let Some(letter) = typing_area::next_letter(app) {
             screen.prepare_echo(letter, Ink::new(theme::current_theme().fg()));
         }
     }
 
-    /// Whether it is time to go on with an animation
+    /// Whether something is not on the screen yet, or it is time to go on with an animation
     pub fn is_frame_due(&self, now: Instant) -> bool {
-        self.next_frame_at.is_some_and(|at| at <= now)
+        self.needs_frame || self.next_frame_at.is_some_and(|at| at <= now)
     }
 
     /// None if nothing is moving
     pub fn time_to_next_frame(&self, now: Instant) -> Option<Duration> {
+        if self.needs_frame {
+            return Some(Duration::ZERO);
+        }
         Some(self.next_frame_at?.saturating_duration_since(now))
     }
 
@@ -248,6 +281,10 @@ impl Renderer {
             confetti: Some(self.celebrate.progress(now)).filter(|progress| *progress < 1.0),
         }
     }
+}
+
+fn is_only_typing(app: &App) -> bool {
+    app.tracker.is_typing() && !app.is_anything_open() && !notifications::has_any()
 }
 
 fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
