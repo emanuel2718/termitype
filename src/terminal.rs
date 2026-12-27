@@ -27,6 +27,7 @@ mod unix {
     use super::{
         Event,
         decode::{Decoded, decode},
+        first_of,
     };
     use std::{
         fs::File,
@@ -35,11 +36,14 @@ mod unix {
         os::fd::{AsRawFd, FromRawFd, IntoRawFd},
         ptr,
         sync::atomic::{AtomicBool, AtomicI32, Ordering},
-        time::Duration,
+        time::{Duration, Instant},
     };
 
     /// Longer than any key or answer
     const MAX_PENDING: usize = 256;
+
+    /// How long to wait for the rest of a key
+    const MAX_SPLIT: Duration = Duration::from_millis(20);
 
     static DID_RESIZE: AtomicBool = AtomicBool::new(false);
 
@@ -68,6 +72,8 @@ mod unix {
         /// The part of the buffer that is not decoded yet
         start: usize,
         end: usize,
+        /// Since when there is an escape character after the end. See `hold_back`
+        held_since: Option<Instant>,
         sleep: Sleep,
     }
 
@@ -103,12 +109,30 @@ mod unix {
                 buffer: [0; 1024],
                 start: 0,
                 end: 0,
+                held_since: None,
                 sleep,
             })
         }
 
+        #[cfg(test)]
+        pub fn from_file(file: File) -> Self {
+            Self {
+                tty: std::mem::ManuallyDrop::new(file),
+                buffer: [0; 1024],
+                start: 0,
+                end: 0,
+                held_since: None,
+                // SAFETY: a set without any signals is all zeros
+                sleep: Sleep::Pselect(unsafe { std::mem::zeroed() }),
+            }
+        }
+
         /// Sleeps until something arrives, the size changes, or the time is up
         pub fn wait(&mut self, timeout: Option<Duration>) -> io::Result<()> {
+            let until_rest = self
+                .held_since
+                .map(|since| MAX_SPLIT.saturating_sub(since.elapsed()));
+            let timeout = first_of([timeout, until_rest]);
             let is_ready = match &self.sleep {
                 Sleep::Pselect(mask) => pselect(self.tty.as_raw_fd(), timeout, mask),
                 #[cfg(target_os = "macos")]
@@ -116,13 +140,22 @@ mod unix {
             };
             match is_ready {
                 Ok(true) => self.read(),
-                Ok(false) => Ok(()),
+                Ok(false) => {
+                    let is_over = |since: Instant| since.elapsed() >= MAX_SPLIT;
+                    if self.held_since.take_if(|since| is_over(*since)).is_some() {
+                        self.end += 1;
+                    }
+                    Ok(())
+                }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
                 Err(err) => Err(err),
             }
         }
 
         fn read(&mut self) -> io::Result<()> {
+            if self.held_since.take().is_some() {
+                self.end += 1;
+            }
             self.buffer.copy_within(self.start..self.end, 0);
             self.end -= self.start;
             self.start = 0;
@@ -134,10 +167,21 @@ mod unix {
                 Ok(0) => Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(length) => {
                     self.end += length;
+                    self.hold_back(length);
                     Ok(())
                 }
                 Err(err) if err.kind() == io::ErrorKind::Interrupted => Ok(()),
                 Err(err) => Err(err),
+            }
+        }
+
+        /// When a lot arrives at once it may be cut off anywhere, for example if somebody holds an
+        /// arrow key while we are busy. An escape character at the end is a key of its own then, or
+        /// the first part of one.
+        fn hold_back(&mut self, length: usize) {
+            if length > 1 && self.buffer[self.end - 1] == b'\x1b' {
+                self.end -= 1;
+                self.held_since = Some(Instant::now());
             }
         }
 
@@ -246,6 +290,66 @@ mod unix {
             }
             before
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::unix::Events;
+    use super::*;
+    use crossterm::event::KeyCode;
+    use std::{
+        fs::File,
+        io::Write,
+        os::fd::{FromRawFd, OwnedFd},
+    };
+
+    fn pipe() -> (File, File) {
+        let mut ends = [0; 2];
+        // SAFETY: there is space for two descriptors, and nobody else owns them
+        let [reader, writer] = unsafe {
+            assert_eq!(libc::pipe(ends.as_mut_ptr()), 0);
+            ends.map(|end| OwnedFd::from_raw_fd(end))
+        };
+        (reader.into(), writer.into())
+    }
+
+    fn take_all(events: &mut Events) -> Vec<KeyCode> {
+        events.wait(Some(Duration::from_secs(5))).unwrap();
+        std::iter::from_fn(|| events.take())
+            .filter_map(|event| match event {
+                Event::Key(key) => Some(key.code),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The buffer has space for 341 arrow keys and one byte
+    #[test]
+    fn test_many_keys_at_once() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        writer.write_all(&b"\x1b[C".repeat(1000)).unwrap();
+        let mut count = 0;
+        while count < 1000 {
+            let codes = take_all(&mut events);
+            assert!(!codes.is_empty(), "stuck after {count}");
+            assert!(codes.iter().all(|code| *code == KeyCode::Right));
+            count += codes.len();
+        }
+        assert_eq!(count, 1000);
+    }
+
+    #[test]
+    fn test_escape_after_other_keys() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        writer.write_all(b"a\x1b").unwrap();
+        assert_eq!(take_all(&mut events), [KeyCode::Char('a')]);
+        assert_eq!(take_all(&mut events), [KeyCode::Esc]);
+        // on its own there is nothing to wait for
+        writer.write_all(b"\x1b").unwrap();
+        assert_eq!(take_all(&mut events), [KeyCode::Esc]);
     }
 }
 
