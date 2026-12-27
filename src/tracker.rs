@@ -834,7 +834,9 @@ impl Tracker {
     /// True if nobody touched the keyboard for the last seconds of the test
     pub fn is_afk(&self) -> bool {
         let speeds = &self.wpm_snapshots.snapshots;
-        speeds.len() >= AFK_SECONDS
+        // keys that came after the last snapshot are in none of them
+        self.keys_this_second == 0
+            && speeds.len() >= AFK_SECONDS
             && speeds[speeds.len() - AFK_SECONDS..]
                 .iter()
                 .all(|speed| *speed == 0.0)
@@ -2241,6 +2243,23 @@ mod tests {
         age(&mut tracker, 1.0);
         assert!(tracker.check_completion());
         assert!(tracker.is_afk());
+    }
+
+    /// It must not matter which part of a second the last key falls into
+    #[test]
+    fn test_last_key_after_a_break_is_not_afk() {
+        for secs in [6.0, 6.2, 6.49, 6.51, 6.9] {
+            for (input, last) in [("aaaa bbb", "b"), ("aaaa bbbx", " "), ("aaaa bbb", "x ")] {
+                let mut tracker = typed("aaaa bbbb", input);
+                age(&mut tracker, secs);
+                type_str(&mut tracker, last);
+                assert!(tracker.check_completion());
+                assert!(
+                    !tracker.is_afk(),
+                    "{input:?}, {last:?} after {secs} seconds"
+                );
+            }
+        }
     }
 
     #[test]
