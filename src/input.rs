@@ -52,7 +52,9 @@ impl Input {
         }
 
         if let Some(action) = global_keymap().get_action_from(&event) {
-            return Self::wrap_input_result(action, false);
+            // nobody types this by accident after the end of a test
+            let is_quit = action == Action::Quit;
+            return Self::wrap_input_result(action, is_quit);
         }
 
         if Self::is_restart(&event, &ctx) {
@@ -168,6 +170,31 @@ mod tests {
         let result = input.handle(event, InputContext::Idle);
 
         assert_eq!(result.action, Action::Quit);
+    }
+
+    #[test]
+    fn test_quitting_is_never_ignored() {
+        let mut input = Input::new();
+        for ctx in [
+            InputContext::Idle,
+            InputContext::Typing,
+            InputContext::Completed,
+            InputContext::Modal,
+            InputContext::Menu { searching: false },
+            InputContext::Menu { searching: true },
+            InputContext::Leaderboard,
+            InputContext::Stats,
+        ] {
+            for key in ['c', 'z'] {
+                let event = create_event(KeyModifiers::CONTROL, KeyCode::Char(key));
+                let result = input.handle(event, ctx);
+                assert_eq!(result.action, Action::Quit);
+                assert!(result.skip_debounce, "ctrl+{key} in {ctx:?}");
+            }
+        }
+        // this one may still belong to the test that just ended
+        let event = create_event(KeyModifiers::NONE, KeyCode::Char('q'));
+        assert!(!input.handle(event, InputContext::Completed).skip_debounce);
     }
 
     #[test]
