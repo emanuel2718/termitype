@@ -47,25 +47,26 @@ pub fn fuzzy_match(text: &str, pattern: &str) -> bool {
 }
 
 /// How well a text matches what somebody searches for. Lower is better, None is not at all.
+/// Expects both in lower case.
 pub fn match_rank(text: &str, pattern: &str) -> Option<u8> {
-    let (text, pattern) = (text.to_lowercase(), pattern.to_lowercase());
+    // whatever matches better has the letters in order as well, and most texts do not match
+    if !fuzzy_match(text, pattern) {
+        return None;
+    }
     if text == pattern {
         return Some(0);
     }
-    if text.starts_with(&pattern) {
+    if text.starts_with(pattern) {
         return Some(1);
     }
     let is_word_start = |(at, _)| {
         let before: Option<char> = text[..at].chars().next_back();
         before.is_none_or(|chr| !chr.is_alphanumeric())
     };
-    if text.match_indices(&pattern).any(is_word_start) {
+    if text.match_indices(pattern).any(is_word_start) {
         return Some(2);
     }
-    if text.contains(&pattern) {
-        return Some(3);
-    }
-    fuzzy_match(&text, &pattern).then_some(4)
+    Some(if text.contains(pattern) { 3 } else { 4 })
 }
 
 #[cfg(test)]
@@ -137,7 +138,7 @@ mod tests {
             "Neon Orchid",
             "Gruvbox",
         ];
-        let ranks = texts.map(|text| match_rank(text, "nord"));
+        let ranks = texts.map(|text| match_rank(&text.to_lowercase(), "nord"));
         let expected = [Some(0), Some(1), Some(2), Some(3), Some(4), None];
         assert_eq!(ranks, expected);
         assert_eq!(match_rank("ñandú", "ú"), Some(3));

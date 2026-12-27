@@ -197,43 +197,68 @@ impl MenuContent {
     }
 
     pub fn items(&self, query: &str) -> Vec<&MenuItem> {
-        if query.is_empty() {
-            self.items.iter().collect()
-        } else {
-            let mut matches: Vec<(u8, &MenuItem)> = self
-                .items
-                .iter()
-                .filter(|item| !item.is_disabled)
-                .filter_map(|item| Some((self.rank(item, query)?, item)))
-                .collect();
-            // keeps the order of those that match equally well
-            matches.sort_by_key(|(rank, _)| *rank);
-            matches.into_iter().map(|(_, item)| item).collect()
-        }
+        let matches = self.matches(query);
+        matches.into_iter().map(|idx| &self.items[idx]).collect()
     }
 
-    /// How well an item matches a search. The best ones have the lowest rank
-    fn rank(&self, item: &MenuItem, query: &str) -> Option<u8> {
+    /// Where the items are that match a search, the best ones first
+    fn matches(&self, query: &str) -> Vec<usize> {
+        if query.is_empty() {
+            return (0..self.items.len()).collect();
+        }
+        let query = query.to_lowercase();
+        // one for all items, there are hundreds of them in the command palette
+        let mut text = String::new();
+        let mut matches: Vec<(u8, usize)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.is_disabled)
+            .filter_map(|(idx, item)| Some((self.rank(item, &query, &mut text)?, idx)))
+            .collect();
+        // keeps the order of those that match equally well
+        matches.sort_by_key(|(rank, _)| *rank);
+        matches.into_iter().map(|(_, idx)| idx).collect()
+    }
+
+    /// How well an item matches a search in lower case. The best ones have the lowest rank.
+    /// `text` is only there to be used again
+    fn rank(&self, item: &MenuItem, query: &str, text: &mut String) -> Option<u8> {
         // whoever searches for a name wants that, and not everything that has something to do with
         // it. So anything else comes after the names.
         const OTHER: u8 = 10;
-        let label = if self.is_cmd_palette {
-            item.get_description()
-        } else {
-            item.get_label()
+        let mut rank_of = |parts: &[&str]| {
+            text.clear();
+            text.extend(parts.iter().copied());
+            if text.is_ascii() {
+                text.make_ascii_lowercase();
+            } else {
+                *text = text.to_lowercase();
+            }
+            match_rank(text, query)
         };
-        let tag = item.get_tag();
-        let label_rank = match_rank(&label, query);
-        let tag_rank = match_rank(&tag, query).map(|rank| rank + OTHER);
+        let label = match &item.description {
+            Some(description) if self.is_cmd_palette => description,
+            _ => &item.label,
+        };
+        let label_rank = match item.shortcut {
+            Some(key) if !self.is_cmd_palette => {
+                rank_of(&[label, " [", key.encode_utf8(&mut [0; 4]), "]"])
+            }
+            _ => rank_of(&[label]),
+        };
+        if label_rank.is_some() {
+            return label_rank;
+        }
+        let tag = item.tag.as_deref().unwrap_or_default();
+        let tag_rank = rank_of(&[tag]);
         let full_rank = if self.is_cmd_palette {
-            match_rank(&format!("{tag}: {label}"), query).map(|rank| rank + OTHER)
+            rank_of(&[tag, ": ", label])
         } else {
             None
         };
-        [label_rank, tag_rank, full_rank]
-            .into_iter()
-            .flatten()
-            .min()
+        let other_rank = [tag_rank, full_rank].into_iter().flatten().min();
+        other_rank.map(|rank| rank + OTHER)
     }
 
     pub fn find_by_shortcut(&self, shortcut: char) -> Option<(usize, &MenuItem)> {
@@ -247,9 +272,9 @@ impl MenuContent {
         self.visualizer.is_some()
     }
 
-    pub fn nav(&mut self, motion: MenuMotion, ui_height: usize, query: Option<&str>) {
-        let query = query.unwrap_or("");
-        if query.is_empty() {
+    /// While searching there are only the `matches` to move through
+    pub fn nav(&mut self, motion: MenuMotion, ui_height: usize, matches: Option<&[usize]>) {
+        let Some(matches) = matches else {
             if self.items.is_empty() {
                 return;
             }
@@ -259,31 +284,16 @@ impl MenuContent {
                 Self::calculate_new_index(motion, self.current_index, len, ui_height);
 
             Self::update_scroll_offset(self, self.current_index, ui_height);
-        } else {
-            // nav while searching
-            let filtered_items: Vec<MenuItem> = self.items(query).into_iter().cloned().collect();
-            if filtered_items.is_empty() {
-                return;
-            }
-
-            let current_filtered_index = Self::get_current_filtered_index(self, &filtered_items);
-            let new_filtered_index = Self::calculate_new_index(
-                motion,
-                current_filtered_index,
-                filtered_items.len(),
-                ui_height,
-            );
-
-            Self::update_menu_indices(self, &filtered_items, new_filtered_index);
-            Self::update_scroll_offset(self, current_filtered_index, ui_height);
+            return;
+        };
+        if matches.is_empty() {
+            return;
         }
-    }
-
-    fn get_current_filtered_index(menu: &MenuContent, filtered_items: &[MenuItem]) -> usize {
-        filtered_items
-            .iter()
-            .position(|item| *item == menu.items[menu.current_index])
-            .unwrap_or(0)
+        let is_current = |idx: &usize| *idx == self.current_index;
+        let position = matches.iter().position(is_current).unwrap_or(0);
+        let new_position = Self::calculate_new_index(motion, position, matches.len(), ui_height);
+        self.current_index = matches[new_position];
+        Self::update_scroll_offset(self, position, ui_height);
     }
 
     fn calculate_new_index(
@@ -325,21 +335,6 @@ impl MenuContent {
         }
     }
 
-    fn update_menu_indices(
-        menu: &mut MenuContent,
-        filtered_items: &[MenuItem],
-        new_filtered_index: usize,
-    ) {
-        if let Some(item) = filtered_items.get(new_filtered_index) {
-            for (original_idx, original_item) in menu.items.iter().enumerate() {
-                if *item == *original_item {
-                    menu.set_current_index(original_idx);
-                    break;
-                }
-            }
-        }
-    }
-
     pub fn update_scroll_offset(
         menu: &mut MenuContent,
         current_filtered_index: usize,
@@ -364,6 +359,10 @@ pub struct Menu {
     stack: Vec<MenuContent>,
     search_query: String,
     search_mode: bool,
+    /// What the search finds in the current menu, as every frame needs that. The items of a menu
+    /// never change, so this only does when there is something else to search for or another menu
+    /// on top. Out of date while there is no search query, as nothing uses it then
+    matches: Vec<usize>,
     pub ui_height: usize,
 }
 
@@ -379,8 +378,14 @@ impl Menu {
             stack: Vec::new(),
             search_query: String::new(),
             search_mode: false,
+            matches: Vec::new(),
             ui_height: 10,
         }
+    }
+
+    fn find_matches(&mut self) {
+        let menu = self.stack.last();
+        self.matches = menu.map_or_else(Vec::new, |menu| menu.matches(&self.search_query));
     }
 
     pub fn is_open(&self) -> bool {
@@ -401,6 +406,7 @@ impl Menu {
         if is_cmd_palette {
             self.init_search();
         }
+        self.find_matches();
         Ok(())
     }
 
@@ -420,6 +426,7 @@ impl Menu {
         } else {
             self.stack.clear();
         }
+        self.find_matches();
         Ok(())
     }
 
@@ -441,22 +448,22 @@ impl Menu {
 
     pub fn current_index(&self) -> Option<usize> {
         let current_menu = self.current_menu()?;
-        if self.has_search_query() {
-            let items = self.current_items();
-            if let Some(curr) = current_menu.current_item() {
-                items.iter().position(|&item| item == curr).or(Some(0))
-            } else {
-                Some(0)
-            }
-        } else {
-            Some(current_menu.current_index())
+        if !self.has_search_query() {
+            return Some(current_menu.current_index());
         }
+        let is_current = |idx: &usize| *idx == current_menu.current_index;
+        self.matches.iter().position(is_current).or(Some(0))
     }
 
     pub fn current_items(&self) -> Vec<&MenuItem> {
-        self.current_menu()
-            .map(|menu| menu.items(&self.search_query))
-            .unwrap_or_default()
+        let Some(menu) = self.current_menu() else {
+            return Vec::new();
+        };
+        if !self.has_search_query() {
+            return menu.items.iter().collect();
+        }
+        debug_assert_eq!(self.matches, menu.matches(&self.search_query));
+        self.matches.iter().map(|idx| &menu.items[*idx]).collect()
     }
 
     pub fn search_query(&self) -> &str {
@@ -501,46 +508,19 @@ impl Menu {
         !self.search_query().is_empty()
     }
 
-    // NOTE: this is getting kinda hary just saying
     pub fn update_search(&mut self, query: String) {
-        self.search_query = query.clone();
-        let ui_height = self.ui_height;
-        // when the search change try to keep current selection
-        if let Some(menu) = self.current_menu_mut() {
+        self.search_query = query;
+        self.find_matches();
+        let best = self.matches.first().copied().unwrap_or(0);
+        if let Some(menu) = self.stack.last_mut() {
             if menu.is_cmd_palette {
                 // enter runs the best match, whatever that is by now
-                menu.reset_selection(ui_height);
-                let best = menu.items(&query).first().copied().cloned();
-                if let Some(idx) =
-                    best.and_then(|best| menu.items.iter().position(|item| *item == best))
-                {
-                    menu.set_current_index(idx);
-                }
+                menu.reset_selection(self.ui_height);
+                menu.set_current_index(best);
             } else {
-                let items = menu.items(&query);
-                if items.is_empty() {
-                    menu.set_current_index(0);
-                } else {
-                    // does the current item still in the new results?
-                    if let Some(current_item) = menu.current_item() {
-                        if items.iter().any(|&item| {
-                            item.label == current_item.label && item.action == current_item.action
-                        }) {
-                            // it is, keep it selected
-                        } else {
-                            // the current item is not in the new resutls, select the first rresult
-                            if let Some(first_item) = items.first() {
-                                for (original_idx, original_item) in menu.items.iter().enumerate() {
-                                    if first_item.label == original_item.label
-                                        && first_item.action == original_item.action
-                                    {
-                                        menu.set_current_index(original_idx);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
+                // when the search changes try to keep the current selection
+                if !self.matches.contains(&menu.current_index) {
+                    menu.set_current_index(best);
                 }
                 menu.scroll_offset = 0;
             }
@@ -555,15 +535,9 @@ impl Menu {
     }
 
     pub fn navigate(&mut self, motion: MenuMotion) {
-        let viewport_height = self.ui_height;
-        let query = if self.has_search_query() {
-            Some(self.search_query.clone())
-        } else {
-            None
-        };
-
-        if let Some(menu) = self.current_menu_mut() {
-            menu.nav(motion, viewport_height, query.as_deref());
+        let matches = self.has_search_query().then_some(self.matches.as_slice());
+        if let Some(menu) = self.stack.last_mut() {
+            menu.nav(motion, self.ui_height, matches);
         }
     }
 
@@ -598,6 +572,7 @@ mod tests {
         config::Setting,
         theme::{self},
     };
+    use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
 
     #[test]
     fn test_open_menu() {
@@ -745,10 +720,10 @@ mod tests {
         ];
         let mut content = MenuContent::new("Title", MenuContext::Root, items, None, false);
 
-        content.nav(MenuMotion::Up, 10, Some("t"));
+        content.nav(MenuMotion::Up, 10, Some(&content.matches("t")));
         assert_eq!(content.current_index, 1); // wraps to last filtered item (`test`)
 
-        content.nav(MenuMotion::Down, 10, Some("t"));
+        content.nav(MenuMotion::Down, 10, Some(&content.matches("t")));
         assert_eq!(content.current_index, 0); // wraps back to first filtered item (`termitype`)
     }
 
@@ -914,11 +889,11 @@ mod tests {
         ];
         let mut content = MenuContent::new("Title", MenuContext::Root, items, None, false);
 
-        content.nav(MenuMotion::Down, 10, Some("t"));
+        content.nav(MenuMotion::Down, 10, Some(&content.matches("t")));
         // must only have `termitype` and `test` as items, in that order
         assert_eq!(content.current_index, 1); // move to `test`
 
-        content.nav(MenuMotion::Down, 10, Some("r"));
+        content.nav(MenuMotion::Down, 10, Some(&content.matches("r")));
         assert_eq!(content.current_index, 0); // termitype
     }
 
@@ -1092,5 +1067,281 @@ mod tests {
         menu.close().unwrap();
         menu.open(MenuContext::Root, &config).unwrap();
         assert!(!menu.is_searching());
+    }
+
+    /// The search the simple way: ranks everything again whenever somebody asks, and compares whole
+    /// items instead of where they are
+    mod simple {
+        use super::*;
+        use crate::common::strings::fuzzy_match;
+
+        fn match_rank(text: &str, pattern: &str) -> Option<u8> {
+            let (text, pattern) = (text.to_lowercase(), pattern.to_lowercase());
+            let mut found = text.match_indices(&pattern);
+            let is_word_start = |(at, _)| !text[..at].ends_with(char::is_alphanumeric);
+            if text == pattern {
+                Some(0)
+            } else if text.starts_with(&pattern) {
+                Some(1)
+            } else if found.any(is_word_start) {
+                Some(2)
+            } else if text.contains(&pattern) {
+                Some(3)
+            } else {
+                fuzzy_match(&text, &pattern).then_some(4)
+            }
+        }
+
+        pub fn items<'a>(menu: &'a MenuContent, query: &str) -> Vec<&'a MenuItem> {
+            if query.is_empty() {
+                return menu.items.iter().collect();
+            }
+            let rank = |item: &MenuItem| {
+                let tag = item.get_tag();
+                let (label, full) = if menu.is_cmd_palette {
+                    let label = item.get_description();
+                    (label.clone(), format!("{tag}: {label}"))
+                } else {
+                    (item.get_label(), tag.clone())
+                };
+                let other = [tag, full].map(|text| match_rank(&text, query).map(|rank| rank + 10));
+                let ranks = [match_rank(&label, query), other[0], other[1]];
+                ranks.into_iter().flatten().min()
+            };
+            let items = menu.items.iter().filter(|item| !item.is_disabled);
+            let mut items: Vec<_> = items.filter(|item| rank(item).is_some()).collect();
+            items.sort_by_key(|item| rank(item));
+            items
+        }
+
+        pub fn current_index(menu: &MenuContent, query: &str) -> usize {
+            let current = menu.current_item().unwrap();
+            let mut items = items(menu, query).into_iter();
+            items.position(|item| item == current).unwrap_or(0)
+        }
+
+        /// Selects an item, or the first one if there is none
+        fn select(menu: &mut MenuContent, item: Option<MenuItem>) {
+            let is_item = |other: &MenuItem| Some(other) == item.as_ref();
+            menu.current_index = menu.items.iter().position(is_item).unwrap_or(0);
+        }
+
+        pub fn search(menu: &mut MenuContent, query: &str) {
+            let items = items(menu, query);
+            let is_gone = !items.contains(&menu.current_item().unwrap());
+            let best = items.first().copied().cloned();
+            if is_gone || menu.is_cmd_palette {
+                select(menu, best);
+            }
+            menu.scroll_offset = 0;
+        }
+
+        pub fn navigate(menu: &mut MenuContent, motion: MenuMotion, height: usize, query: &str) {
+            let items = items(menu, query);
+            if items.is_empty() {
+                return;
+            }
+            let position = current_index(menu, query);
+            let new = MenuContent::calculate_new_index(motion, position, items.len(), height);
+            let item = items[new].clone();
+            select(menu, Some(item));
+            let position = if query.is_empty() { new } else { position };
+            MenuContent::update_scroll_offset(menu, position, height);
+        }
+    }
+
+    const ALL_MENUS: [MenuContext; 13] = [
+        MenuContext::Root,
+        MenuContext::Options,
+        MenuContext::Themes,
+        MenuContext::Time,
+        MenuContext::Words,
+        MenuContext::Language,
+        MenuContext::Cursor,
+        MenuContext::Ascii,
+        MenuContext::VisibleLines,
+        MenuContext::Leaderboard,
+        MenuContext::Race,
+        MenuContext::About,
+        MenuContext::CommandPalette,
+    ];
+
+    /// Items that are harder to search than the real ones
+    fn odd_items() -> Vec<MenuItem> {
+        let names = [
+            "ΟΔΟΣ",
+            "ΟΔΟΣ Σ",
+            "İstanbul",
+            "Straße",
+            "ÑANDÚ",
+            "日本語",
+            "\u{212a}",
+            "",
+            " ",
+            "a",
+            "A: a",
+            "é",
+        ];
+        let mut items = Vec::new();
+        for (idx, name) in names.into_iter().enumerate() {
+            let mut item = MenuItem::action(name, Action::SetTime(idx as u16));
+            item.tag = [None, Some("Σ"), Some("tag"), Some("")][idx % 4].map(String::from);
+            item.description = (idx % 3 == 0).then(|| format!("{name} Tag: ΑΣ"));
+            item.shortcut = [None, Some('Σ'), Some('T')][idx % 3];
+            items.push(item.disabled(idx % 5 == 4));
+        }
+        items
+    }
+
+    /// Mostly parts of what is there, but in any case, with letters missing or with some too many
+    fn random_query(rng: &mut StdRng, items: &[MenuItem]) -> String {
+        let mut query = String::new();
+        for _ in 0..rng.random_range(1..=3) {
+            let item = items.choose(rng).unwrap();
+            let text = [item.get_label(), item.get_description(), item.get_tag()];
+            let chars: Vec<char> = text.choose(rng).unwrap().chars().collect();
+            let start = rng.random_range(0..=chars.len());
+            let end = rng.random_range(start..=chars.len());
+            let keep = [0.5, 1.0].choose(rng).copied().unwrap();
+            let kept = chars[start..end].iter().filter(|_| rng.random_bool(keep));
+            query.extend(kept);
+            if rng.random_bool(0.3) {
+                query.push(random_char(rng));
+            }
+            if rng.random_bool(0.5) {
+                break;
+            }
+        }
+        match rng.random_range(0..6) {
+            0 => query.to_uppercase(),
+            1 => query.to_lowercase(),
+            2 if rng.random_bool(0.1) => query.repeat(200),
+            _ => query,
+        }
+    }
+
+    fn random_char(rng: &mut StdRng) -> char {
+        let chars: Vec<char> = "aeinorstDTL  :-_[]19éÉσςΣİıß\u{212a}日\u{307}\u{200b}😀"
+            .chars()
+            .collect();
+        *chars.choose(rng).unwrap()
+    }
+
+    #[test]
+    fn searches_find_the_same_as_the_simple_way() {
+        let mut rng = StdRng::seed_from_u64(1);
+        let config = Config::default();
+        let mut menus: Vec<MenuContent> = ALL_MENUS
+            .map(|ctx| menu_builder::build_menu_from_context(ctx, &config))
+            .into();
+        for ctx in [MenuContext::Root, MenuContext::CommandPalette] {
+            menus.push(MenuContent::new("Odd", ctx, odd_items(), None, false));
+        }
+        for menu in menus {
+            for _ in 0..60 {
+                let query = random_query(&mut rng, &menu.items);
+                let (found, expected) = (menu.items(&query), simple::items(&menu, &query));
+                assert_eq!(found, expected, "{query:?} in {}", menu.title);
+            }
+        }
+    }
+
+    /// We only look at where an item is, which is not enough if there are two of the same
+    #[test]
+    fn no_menu_has_an_item_twice() {
+        let config = Config::default();
+        for ctx in ALL_MENUS {
+            let menu = menu_builder::build_menu_from_context(ctx, &config);
+            for (idx, item) in menu.items.iter().enumerate() {
+                let is_same =
+                    |other: &MenuItem| other.label == item.label && other.action == item.action;
+                assert_eq!(menu.items.iter().position(is_same), Some(idx), "{item:?}");
+            }
+        }
+    }
+
+    /// Whatever somebody does in the menus, it always shows what a new search would
+    #[test]
+    fn the_matches_are_never_out_of_date() {
+        let mut rng = StdRng::seed_from_u64(2);
+        let config = Config::default();
+        let mut menu = Menu::new();
+        for step in 0..1500 {
+            if !menu.is_open() {
+                let ctx = ALL_MENUS.choose(&mut rng).unwrap();
+                menu.open(ctx.clone(), &config).unwrap();
+            }
+            menu.ui_height = rng.random_range(1..20);
+            let height = menu.ui_height;
+            // what only touches the current menu is done once more, the simple way
+            let mut expected = menu.current_menu().unwrap().clone();
+            let mut is_same_menu = true;
+            let action = rng.random_range(0..100);
+            match action {
+                0..30 => {
+                    let letter = if rng.random_bool(0.8) {
+                        random_query(&mut rng, &expected.items).chars().next()
+                    } else {
+                        Some(random_char(&mut rng))
+                    };
+                    let mut query = menu.search_query().to_string();
+                    query.extend(letter);
+                    simple::search(&mut expected, &query);
+                    menu.update_search(query);
+                }
+                30..45 => {
+                    let mut query = menu.search_query().to_string();
+                    if query.pop().is_some() {
+                        simple::search(&mut expected, &query);
+                    }
+                    menu.backspace_search();
+                }
+                45..85 => {
+                    let motion = [
+                        MenuMotion::Up,
+                        MenuMotion::Down,
+                        MenuMotion::PageUp,
+                        MenuMotion::PageDown,
+                        MenuMotion::Home,
+                        MenuMotion::End,
+                    ];
+                    let motion = motion.choose(&mut rng).unwrap().clone();
+                    simple::navigate(&mut expected, motion.clone(), height, menu.search_query());
+                    menu.navigate(motion);
+                }
+                _ => {
+                    is_same_menu = false;
+                    match action {
+                        // whether or not there is still something in the search field
+                        85..88 => {
+                            let ctx = ALL_MENUS.choose(&mut rng).unwrap();
+                            menu.open(ctx.clone(), &config).unwrap();
+                        }
+                        88..91 => menu.back().unwrap(),
+                        91..93 => menu.init_search(),
+                        93..95 => menu.exit_search(),
+                        95..97 => menu.clear_search(),
+                        97 => menu.close().unwrap(),
+                        _ => _ = menu.select(&config).unwrap(),
+                    }
+                }
+            }
+
+            let query = menu.search_query();
+            let Some(content) = menu.current_menu() else {
+                assert!(menu.current_items().is_empty());
+                assert_eq!(menu.current_index(), None);
+                continue;
+            };
+            let context = format!("{query:?} in {}, step {step}", content.title);
+            if is_same_menu {
+                assert_eq!(content.current_index, expected.current_index, "{context}");
+                assert_eq!(content.scroll_offset, expected.scroll_offset, "{context}");
+            }
+            let items = simple::items(content, query);
+            assert_eq!(menu.current_items(), items, "{context}");
+            let index = simple::current_index(content, query);
+            assert_eq!(menu.current_index(), Some(index), "{context}");
+        }
     }
 }
