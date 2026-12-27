@@ -118,8 +118,9 @@ Results from older versions have no recording, so their ghosts move at a steady 
 `<C-s>` opens your stats: the streak, a calendar with all days, the best result for each length and
 where it is going. The current streak and the result to beat are at the top of the screen.
 
-After a test, `p` practices the words that you missed, and `c` copies the result as text. Copying
-needs a terminal that supports OSC 52.
+After a test, `p` practices the words that you missed, and `c` copies the result as text. Through
+SSH, on Windows, or without `wl-copy` or `xclip` on Linux, copying needs a terminal that supports
+OSC 52.
 
 ## Mappings
 

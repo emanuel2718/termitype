@@ -12,7 +12,7 @@ use crate::{
 };
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
-use std::time::Duration;
+use std::{cmp::Ordering::Equal, time::Duration};
 
 /// The screen does not have to follow every single letter of every racer
 const MIN_INTERVAL: Duration = Duration::from_millis(40);
@@ -250,6 +250,10 @@ pub struct Racer {
     pace: f64,
     driver: Driver,
     next: Option<Step>,
+    /// When it got to where it is
+    arrived_at: Duration,
+    /// The exact speed, once the race is over
+    speed: Option<f64>,
 }
 
 impl Racer {
@@ -281,6 +285,8 @@ impl Racer {
             pace: 12.0 / wpm,
             driver,
             next: None,
+            arrived_at: Duration::ZERO,
+            speed: None,
         };
         racer.next = racer.next_step(Step::default());
         racer
@@ -324,6 +330,7 @@ impl Racer {
         let before = self.position;
         while let Some(step) = self.next.filter(|step| step.at <= elapsed) {
             self.position = step.position.min(end);
+            self.arrived_at = step.at;
             self.next = if self.position == end {
                 None
             } else {
@@ -331,6 +338,27 @@ impl Racer {
             };
         }
         self.position != before
+    }
+
+    /// A bot is only about as fast as it says. What counts is how long it takes to the end, or how
+    /// far it gets, or else somebody could be behind it all the time and still win.
+    fn measure(&mut self, goal: Goal) {
+        if self.is_ghost {
+            return;
+        }
+        let (letters, time) = match goal {
+            Goal::Letters(count) => {
+                let mut rest = self.clone();
+                rest.advance(Duration::MAX, count);
+                (count, rest.arrived_at)
+            }
+            Goal::Time(limit) => (self.position, limit),
+        };
+        if !time.is_zero() {
+            let speed = letters as f64 * 12.0 / time.as_secs_f64();
+            self.wpm = speed.round() as u16;
+            self.speed = Some(speed);
+        }
     }
 }
 
@@ -421,6 +449,9 @@ impl Race {
     /// The last move, however short ago the one before it was
     pub fn finish(&mut self, elapsed: Duration, your_position: usize) {
         self.advance(elapsed, your_position);
+        for racer in &mut self.racers {
+            racer.measure(self.goal);
+        }
     }
 
     /// Letters that you are ahead of the first one of the others
@@ -475,14 +506,27 @@ impl Race {
             wpm: your_wpm.round() as u16,
             is_you: true,
         };
-        let others = self.racers.iter().map(|racer| Standing {
-            name: racer.name,
-            wpm: racer.wpm,
-            is_you: false,
+        // a tie is yours, unless a bot is faster by less than what the numbers show
+        let is_ahead = |racer: &Racer| {
+            racer.wpm > you.wpm
+                || racer.wpm == you.wpm && racer.speed.is_some_and(|speed| speed > your_wpm)
+        };
+        let mut others: Vec<&Racer> = self.racers.iter().collect();
+        others.sort_by(|a, b| {
+            b.wpm
+                .cmp(&a.wpm)
+                .then(b.speed.partial_cmp(&a.speed).unwrap_or(Equal))
         });
-        // you are the first of them, so a tie is yours
-        let mut standings: Vec<Standing> = [you].into_iter().chain(others).collect();
-        standings.sort_by_key(|standing| std::cmp::Reverse(standing.wpm));
+        let place = others.iter().filter(|racer| is_ahead(racer)).count();
+        let mut standings: Vec<Standing> = others
+            .into_iter()
+            .map(|racer| Standing {
+                name: racer.name,
+                wpm: racer.wpm,
+                is_you: false,
+            })
+            .collect();
+        standings.insert(place, you);
         standings
     }
 }
@@ -642,6 +686,33 @@ mod tests {
             updates += 1;
         }
         assert!(updates <= 250, "{updates}");
+    }
+
+    /// Whoever makes no mistakes ends up where the race showed them
+    #[test]
+    fn test_the_result_is_what_the_race_showed() {
+        const LETTERS: usize = 150;
+        const TIME: Duration = Duration::from_secs(30);
+        for goal in [Goal::Letters(LETTERS), Goal::Time(TIME)] {
+            for speed in 0..400 {
+                let wpm = 70.0 + f64::from(speed) / 40.0;
+                let pace = 12.0 / wpm;
+                let mut race = race(Opponent::Bot(Caste::Soldier), &History::default(), goal);
+                let (time, position) = match goal {
+                    Goal::Letters(count) => (Duration::from_secs_f64(count as f64 * pace), count),
+                    Goal::Time(time) => (time, (time.as_secs_f64() / pace) as usize),
+                };
+                race.finish(time, position);
+                let wpm = position as f64 * 12.0 / time.as_secs_f64();
+                let bot = &race.racers[0];
+                let is_bot_ahead = match goal {
+                    Goal::Letters(_) => bot.place.is_some() && bot.arrived_at < time,
+                    Goal::Time(_) => bot.position > position,
+                };
+                let standings = race.standings(wpm);
+                assert_eq!(standings[0].is_you, !is_bot_ahead, "{standings:?} {bot:?}");
+            }
+        }
     }
 
     #[test]

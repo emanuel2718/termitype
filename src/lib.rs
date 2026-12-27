@@ -51,8 +51,8 @@ pub fn start() -> anyhow::Result<()> {
     logger::init()?;
 
     if args.reset {
-        reset_persistence()?;
         reset_database()?;
+        reset_persistence()?;
         println!("[ OK ] Successfully reset termitype back to default state.");
         return Ok(());
     }
