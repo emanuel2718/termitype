@@ -23,7 +23,7 @@ use crate::{
         caret,
         components::{race_track::TrackView, typing_area::TypingView},
         renderer::Renderer,
-        screen::Screen,
+        screen::{Screen, can_erase},
     },
     variants::CursorVariant,
 };
@@ -63,6 +63,9 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     let mut screen = Screen::new(width, height);
     if env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal") {
         screen.close_gaps();
+    }
+    if env::var("TERM").is_ok_and(|name| can_erase(&name)) {
+        screen.erase_blanks();
     }
 
     let can_animate = !app.config.should_hide_animations();
