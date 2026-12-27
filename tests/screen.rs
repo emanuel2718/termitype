@@ -11,7 +11,8 @@ use termitype::{
     app::{App, Record},
     cli::Cli,
     config::{Config, Mode},
-    menu::MenuContext,
+    handler::AppHandler,
+    menu::{MenuContext, MenuMotion},
     theme,
     tui::{renderer::Renderer, screen::Screen},
     variants::CursorVariant,
@@ -593,6 +594,93 @@ fn typing_during_an_animation() {
     }
     terminal.finish_animations();
     terminal.assert_is_up_to_date("after the animation");
+}
+
+/// Over a slow connection most frames have to wait. That must not change what is there in the end,
+/// and letters have to show up in the right place until then
+#[test]
+fn frames_can_wait() {
+    let _theme = use_theme();
+    let text = "the quick brown fox jumps over the lazy dog";
+    let mut rng = StdRng::seed_from_u64(5);
+    let (mut waited, mut typed) = (0, 0);
+    for session in 0..40 {
+        let mut any_size = || (rng.random_range(40..110), rng.random_range(10..35));
+        let (mut size, mut other_size) = (any_size(), any_size());
+        let mut terminal = Terminal::animated(text, size);
+        terminal.render();
+        let mut now = Instant::now();
+        for _ in 0..120 {
+            let app = &mut terminal.app;
+            let mut needs_redraw = true;
+            match rng.random_range(0..40) {
+                0 => app.restart().unwrap(),
+                1 => {
+                    let handler = AppHandler;
+                    handler.handle_menu_open(app, MenuContext::Themes).unwrap();
+                }
+                2..=4 if app.menu.is_open() => {
+                    AppHandler
+                        .handle_menu_navigate(app, MenuMotion::Down)
+                        .unwrap();
+                }
+                5..=6 if app.menu.is_open() => AppHandler.handle_menu_close(app).unwrap(),
+                7 => {
+                    std::mem::swap(&mut size, &mut other_size);
+                    let (width, height) = size;
+                    terminal.screen.resize(width, height);
+                    terminal.emulator.screen_mut().set_size(height, width);
+                }
+                8..=9 => drop(app.tracker.backspace()),
+                10..=30 if !app.is_anything_open() && !app.tracker.is_complete() => {
+                    let tracker = &app.tracker;
+                    let expected = tracker.tokens.get(tracker.current_pos).map(|t| t.target);
+                    app.type_char(expected.unwrap_or('x'));
+                    app.tracker.check_completion();
+                }
+                _ => needs_redraw = false,
+            }
+
+            // this is what the app does
+            now += Duration::from_millis(rng.random_range(0..40));
+            let Terminal {
+                app,
+                renderer,
+                screen,
+                ..
+            } = &mut terminal;
+            let is_behind = rng.random_bool(0.8);
+            if !is_behind {
+                if needs_redraw || renderer.is_frame_due(now) {
+                    renderer.render_at(screen, app, now);
+                }
+            } else if needs_redraw {
+                renderer.render_without_frame(screen, app);
+            }
+            if renderer.needs_frame() {
+                assert!(is_behind && renderer.is_frame_due(now));
+                assert_eq!(renderer.time_to_next_frame(now), Some(Duration::ZERO));
+                waited += 1;
+                continue;
+            }
+            terminal.update.clear();
+            terminal.screen.flush(&mut terminal.update).unwrap();
+            terminal.emulator.process(&terminal.update);
+            if is_behind && !terminal.update.is_empty() {
+                typed += 1;
+                let cursor = terminal.screen.cursor().unwrap();
+                let shown = terminal.emulator.screen().cursor_position();
+                assert_eq!((cursor.y, cursor.x), shown, "session {session}");
+            }
+        }
+        while terminal.renderer.time_to_next_frame(now).is_some() {
+            now += Duration::from_millis(17);
+            terminal.render_at(now);
+        }
+        terminal.assert_is_up_to_date(&format!("session {session}"));
+        theme::cancel_theme_preview();
+    }
+    assert!(waited > 100 && typed > 100, "{waited} {typed}");
 }
 
 /// An app that nobody uses must not do anything, no matter what is on the screen

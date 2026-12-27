@@ -22,6 +22,7 @@ use crate::{
     tui::{
         caret,
         components::{race_track::TrackView, typing_area::TypingView},
+        pace::Pace,
         renderer::Renderer,
         screen::Screen,
     },
@@ -72,6 +73,9 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     }
     renderer.render(&mut screen, &mut app);
     screen.flush(output)?;
+    let mut pace = Pace::default();
+    // nothing moves before the first key. Without questions until then it is safe to quit right away
+    let mut has_key = false;
 
     log_debug!("The config: {config:?}");
 
@@ -81,14 +85,21 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
 
         let mut needs_redraw = false;
         while !app.should_quit
-            && let Some(event) = events.take()
+            && let Some(event) = events.take(pace.time_to_last_answer(Instant::now()).is_some())
         {
             needs_redraw |= match event {
-                Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
+                Event::Key(key) => {
+                    has_key = true;
+                    handle_key_event(&mut input, &mut app, key)?
+                }
                 Event::CanShowImages(false) => false,
                 Event::CanShowImages(true) => {
                     screen.use_caret(cell_size().unwrap_or_default());
                     true
+                }
+                Event::Alright => {
+                    pace.answer(Instant::now());
+                    false
                 }
             };
         }
@@ -115,28 +126,52 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
         needs_redraw |= app.advance_race();
         needs_redraw |= app.prepare_race(false);
         needs_redraw |= app.did_notifications_change();
-        needs_redraw |= renderer.is_frame_due(Instant::now());
 
-        if needs_redraw {
-            renderer.render(&mut screen, &mut app);
+        let now = Instant::now();
+        let mut is_frame = false;
+        if !pace.is_behind(now) {
+            if needs_redraw || renderer.is_frame_due(now) {
+                is_frame = renderer.render_at(&mut screen, &mut app, now);
+            }
+        } else if needs_redraw {
+            renderer.render_without_frame(&mut screen, &mut app);
         }
-        screen.move_caret(Instant::now());
-        screen.flush(output)?;
+        screen.move_caret(now);
+        if is_frame && has_key && !app.should_quit {
+            pace.flush(&mut screen, output)?;
+        } else if !renderer.needs_frame() {
+            screen.flush(output)?;
+        }
 
         // the results are on screen already, and keys are ignored for a moment after a test
         if app.save_pending_result() | app.prepare_race(true) {
-            renderer.render(&mut screen, &mut app);
-            screen.flush(output)?;
+            renderer.request_frame();
         }
 
         if !app.should_quit {
             let now = Instant::now();
             renderer.prepare_echo(&mut screen, &app);
+            let until_frame = pace.time_left(now);
             events.wait(first_of([
                 app.time_to_next_change(),
-                renderer.time_to_next_frame(now),
+                until_frame.or_else(|| renderer.time_to_next_frame(now)),
                 screen.time_to_next_move(now),
             ]))?;
+        }
+    }
+
+    // the shell would take an answer that is still on the way for something that was typed
+    let quit_at = Instant::now();
+    loop {
+        // it may have arrived together with the key
+        while let Some(event) = events.take(true) {
+            if event == Event::Alright {
+                pace.answer(Instant::now());
+            }
+        }
+        let left = pace.time_to_quit(quit_at, Instant::now());
+        if left.is_none() || events.wait(left).is_err() {
+            break;
         }
     }
     Ok(())
