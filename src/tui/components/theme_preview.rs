@@ -2,7 +2,7 @@
 
 use crate::{
     common::color::mix,
-    theme::{Theme, ThemeColor},
+    theme::Theme,
     tui::{
         helpers::{put, put_right, width, wrap_text},
         screen::{Canvas, Frame, Ink},
@@ -118,7 +118,7 @@ fn render_text(
 /// Then no cell ever has to show more than two of them.
 fn render_chart(frame: &mut Frame, theme: &Theme, area: Rect) {
     const EIGHTHS: [char; 8] = ['█', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
-    let bg = theme.get(ThemeColor::Background);
+    let bg = theme.background();
     let layer = |idx: usize| {
         let strength = GLOW.get(idx).or(GLOW.last()).copied().unwrap_or_default();
         mix(bg, theme.main(), strength)

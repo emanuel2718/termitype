@@ -3,26 +3,13 @@
 //! This file has no dependencies because it is compiled twice: as part of the crate, and into the
 //! build script, which turns all bundled themes into a table so that nothing is parsed at runtime.
 
-/// Number of colors a theme consists of
-pub const COLOR_COUNT: usize = 14;
+/// Number of colors a theme consists of: background, text, accent, and the palette of the terminal
+pub const COLOR_COUNT: usize = PALETTE_START + 16;
+/// Where the palette starts. The colors before it are the background, the text and the accent
+pub const PALETTE_START: usize = 3;
 
-/// The keys of a color scheme that are used, in the order of `ThemeColor`
-const KEYS: [&str; COLOR_COUNT] = [
-    "background",
-    "foreground",
-    "palette7", // NOTE: originally was palette8
-    "palette10",
-    "palette4",
-    "palette5",
-    "palette6",
-    "palette2",
-    "palette1",
-    "palette3",
-    "cursor-color",
-    "cursor-text",
-    "selection-background",
-    "selection-foreground",
-];
+/// The color of the cursor is what comes closest to an accent in a scheme for terminals
+const KEYS: [&str; PALETTE_START] = ["background", "foreground", "cursor-color"];
 
 /// Reads the colors of a theme. If a key is there more than once the last one wins.
 ///
@@ -38,20 +25,25 @@ pub fn parse(scheme: &str) -> Result<[[u8; 3]; COLOR_COUNT], String> {
             continue;
         };
         let (key, value) = (key.trim(), value.trim());
-        let (key, value) = match value.split_once('=') {
-            Some((idx, color)) if key == "palette" => (format!("palette{}", idx.trim()), color),
-            _ => (key.to_string(), value),
+        let (slot, color) = match value.split_once('=') {
+            Some((idx, color)) if key == "palette" => {
+                let idx = idx.trim().parse::<usize>().ok().filter(|idx| *idx < 16);
+                (idx.map(|idx| PALETTE_START + idx), color.trim())
+            }
+            _ => (KEYS.iter().position(|wanted| *wanted == key), value),
         };
-        if let Some(slot) = KEYS.iter().position(|wanted| *wanted == key) {
-            let color = parse_hex(value.trim())
-                .ok_or_else(|| format!("Invalid color for {key}: {value}"))?;
+        if let Some(slot) = slot {
+            let color = parse_hex(color).ok_or_else(|| format!("Invalid color: {line}"))?;
             colors[slot] = Some(color);
         }
     }
 
     let mut result = [[0; 3]; COLOR_COUNT];
     for (slot, color) in colors.into_iter().enumerate() {
-        result[slot] = color.ok_or_else(|| format!("Missing required color: {}", KEYS[slot]))?;
+        result[slot] = color.ok_or_else(|| match KEYS.get(slot) {
+            Some(key) => format!("Missing required color: {key}"),
+            None => format!("Missing required color: palette {}", slot - PALETTE_START),
+        })?;
     }
     Ok(result)
 }

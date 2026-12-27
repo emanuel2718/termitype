@@ -2,7 +2,7 @@
 
 use crate::{
     common::color::mix,
-    theme::{Theme, ThemeColor},
+    theme::Theme,
     tracker::Summary,
     tui::{
         helpers::{put, put_right, width},
@@ -65,7 +65,7 @@ pub fn render(
     let visible = (f64::from(plot.width) * reveal).round() as u16;
     let raw_line = Curve::new(&raw).draw(plot, top, 1);
     let wpm_line = Curve::new(&wpm).draw(plot, top, 2);
-    let bg = theme.get(ThemeColor::Background);
+    let bg = theme.background();
     for column in 0..visible {
         let x = plot.x + column;
         let mut is_below = false;

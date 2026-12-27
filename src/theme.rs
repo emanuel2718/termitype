@@ -1,7 +1,7 @@
 use crate::{
     common::{
-        color::{self, mix},
-        colorscheme::{self, COLOR_COUNT},
+        color::{colorfulness, contrast, difference, mix, mix_to_contrast},
+        colorscheme::{self, COLOR_COUNT, PALETTE_START},
     },
     config::Config,
     constants::DEFAULT_THEME,
@@ -30,45 +30,6 @@ fn next_theme_revision() -> u64 {
 
 fn fallback_theme_handle() -> ThemeHandle {
     FALLBACK_THEME.clone()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ThemeColor {
-    Background = 0,
-    Foreground,
-    Muted,
-    Accent,
-    Info,
-    Primary,
-    Highlight,
-    Success,
-    Error,
-    Warning,
-    Cursor,
-    CursorText,
-    SelectionBg,
-    SelectionFg,
-}
-
-impl ThemeColor {
-    pub fn all() -> &'static [Self] {
-        &[
-            ThemeColor::Background,
-            ThemeColor::Foreground,
-            ThemeColor::Muted,
-            ThemeColor::Accent,
-            ThemeColor::Info,
-            ThemeColor::Primary,
-            ThemeColor::Highlight,
-            ThemeColor::Success,
-            ThemeColor::Error,
-            ThemeColor::Warning,
-            ThemeColor::Cursor,
-            ThemeColor::CursorText,
-            ThemeColor::SelectionBg,
-            ThemeColor::SelectionFg,
-        ]
-    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, PartialOrd)]
@@ -119,47 +80,118 @@ impl std::str::FromStr for ColorSupport {
     }
 }
 
-/// The part a color plays in the interface. All of them come from the colors of the theme, so that
-/// every one of the bundled themes gets the same hierarchy: one color to look at, text, and two
-/// steps of things that are there but do not ask for attention.
+/// What the colors of the interface are for.
+///
+/// A color scheme says what blue looks like, but not what to use it for, and some of its colors can
+/// hardly be seen on its own background. So nothing in the interface uses a color of the scheme
+/// directly. These rules turn any scheme into the same hierarchy: text, one color to look at, and a
+/// few steps of things that are there but do not ask for attention.
 #[derive(Debug, Clone, Copy)]
 struct Roles {
+    text: Color,
     main: Color,
     sub: Color,
     faint: Color,
     surface: Color,
+    error: Color,
     extra: Color,
+    success: Color,
+    warning: Color,
+    info: Color,
 }
 
 impl Roles {
-    /// Main colors have to be readable, which not every color of every theme is
-    const MIN_MAIN_CONTRAST: f64 = 3.0;
-    const MIN_SUB_CONTRAST: f64 = 3.0;
+    /// Text needs this much to be twice as strong as what is not typed yet
+    const TEXT_CONTRAST: f64 = 6.0;
+    /// The least that everything else with a meaning needs
+    const MIN_CONTRAST: f64 = 3.0;
+    /// Easy to read, so there is no reason to look for something better
+    const GOOD_CONTRAST: f64 = 4.5;
+    /// Two colors that are closer than this look the same
+    const MIN_DIFFERENCE: u32 = 40 * 40;
+    /// For schemes without any color that stands out as a mistake
+    const RED: Color = Color::Rgb(0xe0, 0x3c, 0x46);
 
     fn new(colors: &[Color; COLOR_COUNT]) -> Self {
-        let get = |color: ThemeColor| colors[color as usize];
-        let (bg, fg) = (get(ThemeColor::Background), get(ThemeColor::Foreground));
-        let main = [
-            ThemeColor::Highlight,
-            ThemeColor::Accent,
-            ThemeColor::Primary,
-            ThemeColor::Info,
-        ]
-        .map(get)
-        .into_iter()
-        .find(|color| color::contrast(*color, bg) >= Self::MIN_MAIN_CONTRAST)
-        .unwrap_or(fg);
-        let sub = [0.45, 0.52, 0.6, 0.7]
-            .map(|amount| mix(bg, fg, amount))
+        let [bg, fg, accent, palette @ ..] = *colors;
+        let differs = |a, b| difference(a, b) >= Self::MIN_DIFFERENCE;
+
+        let text = Self::text(bg, fg, &palette);
+        let shade = |to, wanted| mix_to_contrast(bg, to, bg, wanted);
+        let lift = |color| mix_to_contrast(color, text, bg, Self::MIN_CONTRAST);
+        // Most schemes have each color twice. The bright one is for when the other one is too dark,
+        // but in some of them it is just another gray.
+        let hue = |idx: usize| {
+            [palette[idx], palette[idx + 8]]
+                .into_iter()
+                .find(|color| {
+                    colorfulness(*color) >= 20 && contrast(*color, bg) >= Self::GOOD_CONTRAST
+                })
+                .unwrap_or_else(|| lift(palette[idx]))
+        };
+
+        // half of the way between the background and the text, as the eye sees it
+        let sub = shade(text, contrast(text, bg).sqrt().max(Self::MIN_CONTRAST));
+        let error = [hue(1), lift(Self::RED)]
             .into_iter()
-            .find(|color| color::contrast(*color, bg) >= Self::MIN_SUB_CONTRAST)
-            .unwrap_or(fg);
+            .find(|color| differs(*color, text) && differs(*color, sub))
+            .unwrap_or(Self::RED);
+        // pale colors look too much like text, but they are better than nothing
+        let accents = [lift(accent), hue(6), hue(4), hue(5), hue(3), hue(2)];
+        let main = [40, 20]
+            .into_iter()
+            .flat_map(|least| accents.map(|color| (least, color)))
+            .find(|(least, color)| {
+                let others = [text, sub, error];
+                colorfulness(*color) >= *least && others.iter().all(|used| differs(*color, *used))
+            })
+            .map_or(text, |(_, color)| color);
         Self {
+            text,
             main,
             sub,
-            faint: mix(bg, fg, 0.18),
-            surface: mix(bg, fg, 0.07),
-            extra: mix(get(ThemeColor::Error), bg, 0.4),
+            faint: shade(text, 1.6),
+            surface: shade(text, 1.15),
+            error,
+            extra: shade(error, contrast(error, bg).sqrt().max(2.2)),
+            success: hue(2),
+            warning: hue(3),
+            info: hue(4),
+        }
+    }
+
+    /// The text of the scheme, unless it is too dim. Then one of the grays may be better.
+    fn text(bg: Color, fg: Color, palette: &[Color; 16]) -> Color {
+        let mut text = fg;
+        if contrast(fg, bg) < Self::GOOD_CONTRAST {
+            for gray in [15, 7, 0, 8].map(|idx| palette[idx]) {
+                if contrast(text, bg) < Self::TEXT_CONTRAST
+                    && contrast(gray, bg) > contrast(text, bg)
+                {
+                    text = gray;
+                }
+            }
+        }
+        let strongest = [Color::Rgb(255, 255, 255), Color::Rgb(0, 0, 0)]
+            .into_iter()
+            .max_by(|a, b| contrast(*a, bg).total_cmp(&contrast(*b, bg)))
+            .unwrap_or(fg);
+        mix_to_contrast(text, strongest, bg, Self::TEXT_CONTRAST)
+    }
+
+    /// The same for each pair of colors
+    fn zip(&self, other: &Self, f: impl Fn(Color, Color) -> Color) -> Self {
+        Self {
+            text: f(self.text, other.text),
+            main: f(self.main, other.main),
+            sub: f(self.sub, other.sub),
+            faint: f(self.faint, other.faint),
+            surface: f(self.surface, other.surface),
+            error: f(self.error, other.error),
+            extra: f(self.extra, other.extra),
+            success: f(self.success, other.success),
+            warning: f(self.warning, other.warning),
+            info: f(self.info, other.info),
         }
     }
 }
@@ -167,6 +199,7 @@ impl Roles {
 #[derive(Debug, Clone)]
 pub struct Theme {
     pub id: Arc<str>,
+    /// As they are in the color scheme. See `Roles` for what to use
     colors: [Color; COLOR_COUNT],
     roles: Roles,
     /// Leaves the background to the terminal, which may be transparent
@@ -187,10 +220,6 @@ impl Theme {
 
     pub fn revision(&self) -> u64 {
         self.revision
-    }
-
-    pub fn get(&self, color: ThemeColor) -> Color {
-        self.colors[color as usize]
     }
 
     pub fn from_colorscheme(name: impl Into<Arc<str>>, colorscheme: &str) -> Result<Self> {
@@ -221,27 +250,37 @@ impl Theme {
         Self {
             id: Arc::from("Fallback"),
             colors: [
-                Color::Black,        // Background
-                Color::White,        // Foreground
-                Color::Gray,         // Muted
-                Color::LightMagenta, // Accent
-                Color::Cyan,         // Info
-                Color::LightCyan,    // Primary
-                Color::LightGreen,   // Highlight
-                Color::Green,        // Success
-                Color::Red,          // Error
-                Color::LightYellow,  // Warning
-                Color::White,        // Cursor
-                Color::Black,        // CursorText
-                Color::DarkGray,     // SelectionBg
-                Color::White,        // SelectionFg
+                Color::Black, // background
+                Color::White, // text
+                Color::LightCyan,
+                Color::Black,
+                Color::Red,
+                Color::Green,
+                Color::Yellow,
+                Color::Blue,
+                Color::Magenta,
+                Color::Cyan,
+                Color::Gray,
+                Color::DarkGray,
+                Color::LightRed,
+                Color::LightGreen,
+                Color::LightYellow,
+                Color::LightBlue,
+                Color::LightMagenta,
+                Color::LightCyan,
+                Color::White,
             ],
             roles: Roles {
+                text: Color::White,
                 main: Color::LightCyan,
                 sub: Color::DarkGray,
                 faint: Color::DarkGray,
                 surface: Color::Black,
+                error: Color::Red,
                 extra: Color::LightRed,
+                success: Color::Green,
+                warning: Color::LightYellow,
+                info: Color::Cyan,
             },
             is_see_through: false,
             revision: 0,
@@ -256,7 +295,9 @@ impl Theme {
         }
         Self {
             id: target.id.clone(),
-            roles: self.roles.blend(&target.roles, amount),
+            roles: self
+                .roles
+                .zip(&target.roles, |from, to| mix(from, to, amount)),
             colors,
             is_see_through: target.is_see_through,
             revision: next_theme_revision(),
@@ -268,16 +309,10 @@ impl Theme {
         if amount <= 0.0 {
             return self.clone();
         }
-        let bg = self.get(ThemeColor::Background);
+        let bg = self.background();
         let blank = Self {
             colors: [bg; COLOR_COUNT],
-            roles: Roles {
-                main: bg,
-                sub: bg,
-                faint: bg,
-                surface: bg,
-                extra: bg,
-            },
+            roles: self.roles.zip(&self.roles, |_, _| bg),
             ..self.clone()
         };
         self.blend(&blank, amount)
@@ -304,67 +339,38 @@ impl Theme {
         self.roles.extra
     }
 
+    /// The text itself, and everything else that is there to be read
+    pub fn fg(&self) -> Color {
+        self.roles.text
+    }
+    pub fn error(&self) -> Color {
+        self.roles.error
+    }
+    pub fn success(&self) -> Color {
+        self.roles.success
+    }
+    pub fn warning(&self) -> Color {
+        self.roles.warning
+    }
+    pub fn info(&self) -> Color {
+        self.roles.info
+    }
+
+    /// What to draw on
     pub fn bg(&self) -> Color {
         if self.is_see_through {
             Color::Reset
         } else {
-            self.get(ThemeColor::Background)
+            self.background()
         }
     }
-    pub fn fg(&self) -> Color {
-        self.get(ThemeColor::Foreground)
+    /// The background of the scheme, even if the terminal shows something else. For mixing colors
+    pub fn background(&self) -> Color {
+        self.colors[0]
     }
-    pub fn muted(&self) -> Color {
-        self.get(ThemeColor::Muted)
-    }
-    pub fn accent(&self) -> Color {
-        self.get(ThemeColor::Accent)
-    }
-    pub fn info(&self) -> Color {
-        self.get(ThemeColor::Info)
-    }
-    pub fn primary(&self) -> Color {
-        self.get(ThemeColor::Primary)
-    }
-    pub fn highlight(&self) -> Color {
-        self.get(ThemeColor::Highlight)
-    }
-    pub fn success(&self) -> Color {
-        self.get(ThemeColor::Success)
-    }
-    pub fn error(&self) -> Color {
-        self.get(ThemeColor::Error)
-    }
-    pub fn warning(&self) -> Color {
-        self.get(ThemeColor::Warning)
-    }
-    pub fn cursor(&self) -> Color {
-        self.get(ThemeColor::Cursor)
-    }
-    pub fn cursor_text(&self) -> Color {
-        self.get(ThemeColor::CursorText)
-    }
-    pub fn selection_bg(&self) -> Color {
-        self.get(ThemeColor::SelectionBg)
-    }
-    pub fn selection_fg(&self) -> Color {
-        self.get(ThemeColor::SelectionFg)
-    }
-
-    pub fn border(&self) -> Color {
-        self.faint()
-    }
-}
-
-impl Roles {
-    fn blend(&self, target: &Self, amount: f64) -> Self {
-        Self {
-            main: mix(self.main, target.main, amount),
-            sub: mix(self.sub, target.sub, amount),
-            faint: mix(self.faint, target.faint, amount),
-            surface: mix(self.surface, target.surface, amount),
-            extra: mix(self.extra, target.extra, amount),
-        }
+    /// One of the 16 colors of the terminal, just as it is in the scheme. It may not be readable
+    pub fn palette(&self, idx: usize) -> Color {
+        self.colors[PALETTE_START + idx]
     }
 }
 
@@ -619,83 +625,113 @@ pub fn randomize_theme() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
 
     const COLORSCHEME: &str = r#"
 background = #000000
 foreground = #ffffff
-palette0 = #000000
-palette1 = #ff0000
-palette2 = #00ff00
-palette3 = #ffff00
-palette4 = #0000ff
-palette5 = #ff00ff
-palette6 = #00ffff
-palette7 = #ffffff
-palette8 = #808080
-palette9 = #ff8080
-palette10 = #80ff80
-palette11 = #ffff80
-palette12 = #8080ff
-palette13 = #ff80ff
-cursor-color = #ffffff
+cursor-color = #00ffff
 cursor-text = #000000
-selection-background = #808080
-selection-foreground = #ffffff
+palette = 0=#000000
+palette = 1=#ff0000
+palette = 2=#00ff00
+palette = 3=#ffff00
+palette = 4=#0000ff
+palette = 5=#ff00ff
+palette = 6=#00ffff
+palette = 7=#ffffff
+palette = 8=#808080
+palette = 9=#ff8080
+palette = 10=#80ff80
+palette = 11=#ffff80
+palette = 12=#8080ff
+palette = 13=#ff80ff
+palette = 14=#80ffff
+palette = 15=#ffffff
 "#;
 
-    #[test]
-    fn test_all_theme_colors() {
-        let all_colors = ThemeColor::all();
-        assert_eq!(all_colors.len(), COLOR_COUNT);
-        assert_eq!(all_colors[0], ThemeColor::Background);
-    }
-
-    #[test]
-    fn test_get_theme() {
-        let theme = Theme::fallback();
-        assert_eq!(theme.get(ThemeColor::Background), Color::Black);
+    fn themes() -> impl Iterator<Item = ThemeHandle> {
+        let names = crate::assets::list_themes().into_iter();
+        names.map(|name| ThemeManager::new().get_theme(&name).unwrap())
     }
 
     #[test]
     fn test_parse_colorscheme() {
         let theme = Theme::from_colorscheme("test1", COLORSCHEME).unwrap();
         assert_eq!(theme.id.as_ref(), "test1");
-        assert_eq!(
-            theme.get(ThemeColor::Background),
-            Color::from_str("#000000").unwrap()
-        );
-        assert_eq!(
-            theme.get(ThemeColor::SelectionBg),
-            Color::from_str("#808080").unwrap()
-        );
-        assert_eq!(
-            theme.get(ThemeColor::CursorText),
-            Color::from_str("#000000").unwrap()
-        );
+        assert_eq!(theme.background(), Color::Rgb(0, 0, 0));
+        assert_eq!(theme.fg(), Color::Rgb(255, 255, 255));
+        assert_eq!(theme.main(), Color::Rgb(0, 255, 255));
+        assert_eq!(theme.palette(8), Color::Rgb(0x80, 0x80, 0x80));
+        assert_eq!(theme.palette(15), Color::Rgb(255, 255, 255));
     }
 
     #[test]
     fn test_parse_incomplete_colorscheme() {
         let content = "background = #000000\nforeground = #ffffff";
         assert!(Theme::from_colorscheme("test", content).is_err());
+        let (content, _) = COLORSCHEME.split_once("palette = 15").unwrap();
+        assert!(Theme::from_colorscheme("test", content).is_err());
     }
 
     #[test]
     fn test_every_theme_is_readable() {
-        for name in crate::assets::list_themes() {
-            let theme = ThemeManager::new().get_theme(&name).unwrap();
-            let bg = theme.get(ThemeColor::Background);
-            // a theme can not do better than its own text
-            let limit = color::contrast(theme.fg(), bg);
-            for (role, color, wanted) in [("main", theme.main(), 3.0), ("sub", theme.sub(), 3.0)] {
-                let contrast = color::contrast(color, bg);
+        for theme in themes() {
+            let name = theme.id();
+            let bg = theme.background();
+            for (role, color, wanted) in [
+                ("text", theme.fg(), 6.0),
+                ("main", theme.main(), 3.0),
+                ("sub", theme.sub(), 3.0),
+                ("error", theme.error(), 3.0),
+                ("extra", theme.extra(), 1.7),
+                ("success", theme.success(), 3.0),
+                ("warning", theme.warning(), 3.0),
+                ("info", theme.info(), 3.0),
+                ("faint", theme.faint(), 1.5),
+                ("surface", theme.surface(), 1.1),
+            ] {
+                // no color can do better than black and white, and mixing rounds a little
+                let limit = [Color::Rgb(0, 0, 0), Color::Rgb(255, 255, 255)]
+                    .map(|color| contrast(color, bg))
+                    .into_iter()
+                    .fold(0.0, f64::max);
+                let contrast = contrast(color, bg);
                 assert!(
-                    contrast >= f64::min(wanted, limit),
+                    contrast >= f64::min(wanted, limit) - 0.05,
                     "{name}: {role} has a contrast of {contrast:.1}"
                 );
             }
         }
+    }
+
+    /// The whole point of a typing test
+    #[test]
+    fn test_typed_letters_stand_out_in_every_theme() {
+        for theme in themes() {
+            let name = theme.id();
+            let typed = contrast(theme.fg(), theme.sub());
+            assert!(
+                typed >= 1.8,
+                "{name}: typed is only {typed:.1} times pending"
+            );
+            for (role, color) in [("typed", theme.fg()), ("pending", theme.sub())] {
+                let distance = difference(theme.error(), color);
+                assert!(
+                    distance >= Roles::MIN_DIFFERENCE,
+                    "{name}: a mistake looks like {role} letters"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_themes_keep_their_character() {
+        let main = |name| ThemeManager::new().get_theme(name).unwrap().main();
+        assert_eq!(main("tokyonight"), Color::Rgb(0x7d, 0xcf, 0xff));
+        assert_eq!(main("Termitype Dark"), Color::Rgb(0xff, 0x5d, 0x00));
+        let is_gray = |theme: &ThemeHandle| theme.main() == theme.fg();
+        let grays = themes().filter(is_gray).count();
+        assert!(grays <= 20, "{grays} themes have no color to look at");
     }
 
     #[test]
@@ -703,11 +739,12 @@ selection-foreground = #ffffff
         let manager = ThemeManager::new();
         let from = manager.get_theme("tokyonight").unwrap();
         let to = manager.get_theme("Catppuccin Latte").unwrap();
-        for color in ThemeColor::all() {
-            assert_eq!(from.blend(&to, 0.0).get(*color), from.get(*color));
-            assert_eq!(from.blend(&to, 1.0).get(*color), to.get(*color));
+        for (amount, theme) in [(0.0, &from), (1.0, &to)] {
+            let blended = from.blend(&to, amount);
+            assert_eq!(blended.colors, theme.colors);
+            assert_eq!(blended.main(), theme.main());
+            assert_eq!(blended.fg(), theme.fg());
         }
-        assert_eq!(from.blend(&to, 1.0).main(), to.main());
         assert_eq!(from.faded(1.0).main(), from.bg());
         assert_eq!(from.faded(1.0).bg(), from.bg());
     }
@@ -718,6 +755,6 @@ selection-foreground = #ffffff
             .unwrap()
             .see_through();
         assert_eq!(theme.bg(), Color::Reset);
-        assert_eq!(theme.get(ThemeColor::Background), Color::Rgb(0, 0, 0));
+        assert_eq!(theme.background(), Color::Rgb(0, 0, 0));
     }
 }

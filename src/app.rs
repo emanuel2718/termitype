@@ -713,6 +713,16 @@ mod tests {
     }
 
     #[test]
+    fn test_the_stats_lead_to_the_leaderboard() {
+        let mut app = App::new(&Config::default());
+        app.stats = Some(Stats::default());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(app.stats.is_none() && app.leaderboard.is_some());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(app.stats.is_none() && app.leaderboard.is_none());
+    }
+
+    #[test]
     fn test_arrows_choose_the_test_until_it_starts() {
         let mut input = Input::new();
         let mut app = App::new(&Config::default());

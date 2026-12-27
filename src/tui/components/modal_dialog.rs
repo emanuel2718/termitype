@@ -1,5 +1,4 @@
 use crate::{
-    common::color::mix,
     modal::{Modal, ModalContext, ModalKind},
     theme::Theme,
     tui::{
@@ -51,8 +50,7 @@ pub fn render(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
         ModalKind::Confirmation => "yes",
     };
     let hints = [Hint::new("enter", confirm), Hint::new("esc", "cancel")];
-    let cap = mix(theme.surface(), theme.sub(), 0.25);
-    render_hints(frame, row(last), theme, cap, &hints);
+    render_hints(frame, row(last), theme.fg(), theme.sub(), &hints);
 }
 
 fn render_input(

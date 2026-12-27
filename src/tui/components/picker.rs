@@ -7,7 +7,7 @@ use crate::{
     common::color::mix,
     config::{Config, Mode},
     menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuVisualizer},
-    theme::{self, Theme, ThemeColor},
+    theme::{self, Theme},
     tui::{
         components::theme_preview,
         helpers::{Hint, draw_box, fill, put, put_right, put_shortened, render_hints, width},
@@ -88,8 +88,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             &HINTS
         };
         let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-        let cap = mix(theme.surface(), theme.sub(), 0.25);
-        render_hints(frame, row, theme, cap, hints);
+        render_hints(frame, row, theme.fg(), theme.sub(), hints);
     }
     let list = Rect {
         y: inner.y + 2,
@@ -223,7 +222,7 @@ fn render_item(
     if let MenuAction::Action(Action::SetTheme(name)) = &item.action
         && let Ok(theme) = theme::theme_manager().get_theme(name)
     {
-        let background = theme.get(ThemeColor::Background);
+        let background = theme.background();
         for color in [theme.fg(), theme.main(), background] {
             end = put_right(frame, area.x, y, end, "●", style(color)) - 1;
         }
