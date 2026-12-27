@@ -25,6 +25,8 @@ const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 /// The same if there is nothing else left to do
 pub const PATIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
+/// How many ids to look up at once if it takes a sort to find them
+const MIN_IDS_AHEAD: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LeaderboardResult {
@@ -119,6 +121,18 @@ impl LeaderboardColumn {
             LeaderboardColumn::CreatedAt => "created_at",
         }
     }
+
+    /// Whether there is an index that has the results in the order of this column
+    pub const fn has_index(&self) -> bool {
+        matches!(
+            self,
+            LeaderboardColumn::ModeKind
+                | LeaderboardColumn::Wpm
+                | LeaderboardColumn::Accuracy
+                | LeaderboardColumn::Consistency
+                | LeaderboardColumn::CreatedAt
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +174,32 @@ impl Default for LeaderboardQuery {
             sort_order: SortOrder::Descending,
         }
     }
+}
+
+/// What `read_result` needs
+const RESULT_COLUMNS: &str = "id, mode_kind, mode_value, language, wpm, raw_wpm, accuracy,
+    consistency, error_count, numbers, symbols, punctuation,
+    unixepoch(created_at), unixepoch(created_at, 'localtime')";
+
+fn read_result(row: &rusqlite::Row) -> rusqlite::Result<LeaderboardResult> {
+    let created_at = local_time(row.get(12)?, row.get(13)?)
+        .ok_or(rusqlite::Error::IntegralValueOutOfRange(12, 0))?;
+
+    Ok(LeaderboardResult {
+        id: Some(row.get(0)?),
+        mode_kind: row.get(1)?,
+        mode_value: row.get(2)?,
+        language: row.get(3)?,
+        wpm: row.get::<_, f64>(4)?.round() as u16,
+        raw_wpm: row.get::<_, f64>(5).unwrap_or(0.0).round() as u16,
+        accuracy: row.get(6)?,
+        consistency: row.get::<_, f64>(7)?.round() as u16,
+        error_count: row.get(8)?,
+        numbers: row.get(9)?,
+        symbols: row.get(10)?,
+        punctuation: row.get(11)?,
+        created_at,
+    })
 }
 
 /// Builds a date from two unix timestamps. The second one is what the first one would be if the
@@ -595,6 +635,11 @@ impl Db {
         ).unwrap();
     }
 
+    #[cfg(test)]
+    pub fn execute(&self, sql: &str) {
+        self.conn.execute_batch(sql).unwrap();
+    }
+
     pub fn query_data(&self, query: &LeaderboardQuery) -> AppResult<LeaderboardState> {
         if !self.is_valid_column(&query.sort_by) {
             return Err(AppError::TermiDB(format!(
@@ -604,26 +649,10 @@ impl Db {
         }
         let sort_direction = query.sort_order.to_value();
         let sort_col = query.sort_by.to_value();
-        let count: usize = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM results", [], |row| row.get(0))?;
+        let count = self.count()?;
 
         let sql_payload = format!(
-            "SELECT
-                id,
-                mode_kind,
-                mode_value,
-                language,
-                wpm,
-                raw_wpm,
-                accuracy,
-                consistency,
-                error_count,
-                numbers,
-                symbols,
-                punctuation,
-                unixepoch(created_at),
-                unixepoch(created_at, 'localtime')
+            "SELECT {RESULT_COLUMNS}
               FROM results
              ORDER BY {} {}
              LIMIT {} OFFSET {}",
@@ -632,28 +661,8 @@ impl Db {
 
         let mut statement = self.conn.prepare(&sql_payload)?;
 
-        let results: Result<Vec<LeaderboardResult>, rusqlite::Error> = statement
-            .query_map([], |row| {
-                let created_at = local_time(row.get(12)?, row.get(13)?)
-                    .ok_or(rusqlite::Error::IntegralValueOutOfRange(12, 0))?;
-
-                Ok(LeaderboardResult {
-                    id: Some(row.get(0)?),
-                    mode_kind: row.get(1)?,
-                    mode_value: row.get(2)?,
-                    language: row.get(3)?,
-                    wpm: row.get::<_, f64>(4)?.round() as u16,
-                    raw_wpm: row.get::<_, f64>(5).unwrap_or(0.0).round() as u16,
-                    accuracy: row.get(6)?,
-                    consistency: row.get::<_, f64>(7)?.round() as u16,
-                    error_count: row.get(8)?,
-                    numbers: row.get(9)?,
-                    symbols: row.get(10)?,
-                    punctuation: row.get(11)?,
-                    created_at,
-                })
-            })?
-            .collect();
+        let results: Result<Vec<LeaderboardResult>, rusqlite::Error> =
+            statement.query_map([], read_result)?.collect();
         let results = results?;
         let has_more = query.offset + results.len() < count;
 
@@ -662,6 +671,61 @@ impl Db {
             has_more,
             data: results,
         })
+    }
+
+    /// The same as `query_data`, but faster if it is used for one page after the other.
+    ///
+    /// Without an index, all results have to be sorted to find out which ones are on a page. So the
+    /// ids of those on the next pages are kept in `ids_ahead`, which has to be empty at first and
+    /// whenever the order changes.
+    pub fn query_next(
+        &self,
+        query: &LeaderboardQuery,
+        ids_ahead: &mut std::vec::IntoIter<i64>,
+    ) -> AppResult<LeaderboardState> {
+        // most lists are never scrolled, and the first few are found without sorting the rest
+        if query.offset == 0 || query.sort_by.has_index() {
+            return self.query_data(query);
+        }
+        if ids_ahead.len() == 0 {
+            // as many as there are already, as those have to be sorted again as well
+            let count = query.offset.max(MIN_IDS_AHEAD);
+            *ids_ahead = self.sorted_ids(query, count)?.into_iter();
+        }
+
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {RESULT_COLUMNS} FROM results WHERE id = ?1"
+        ))?;
+        let results = ids_ahead.filter_map(|id| {
+            // it may have been deleted in the meantime
+            let result = statement.query_row([id], read_result).optional();
+            result.transpose()
+        });
+        let data = results.take(query.limit).collect::<Result<Vec<_>, _>>()?;
+        let count = self.count()?;
+        Ok(LeaderboardState {
+            count,
+            has_more: query.offset + data.len() < count,
+            data,
+        })
+    }
+
+    /// Results with the same value are in the order they were saved in, whatever the direction.
+    /// That is how `query_data` has them as well if there is no index.
+    fn sorted_ids(&self, query: &LeaderboardQuery, count: usize) -> AppResult<Vec<i64>> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id FROM results ORDER BY {} {}, id LIMIT {count} OFFSET {}",
+            query.sort_by.to_value(),
+            query.sort_order.to_value(),
+            query.offset
+        ))?;
+        let ids = statement.query_map([], |row| row.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    }
+
+    fn count(&self) -> AppResult<usize> {
+        let sql = "SELECT COUNT(*) FROM results";
+        Ok(self.conn.query_row(sql, [], |row| row.get(0))?)
     }
 
     fn is_valid_column(&self, column: &LeaderboardColumn) -> bool {
@@ -1125,6 +1189,34 @@ mod tests {
 
         assert_eq!(state.data[0].wpm, 80);
         assert_eq!(state.data[1].wpm, 70);
+    }
+
+    /// Pages are read in a different way if there is no index
+    #[test]
+    fn test_columns_with_an_index() {
+        let db = create_test_db();
+        for column in [
+            LeaderboardColumn::ModeKind,
+            LeaderboardColumn::ModeValue,
+            LeaderboardColumn::Language,
+            LeaderboardColumn::Wpm,
+            LeaderboardColumn::RawWpm,
+            LeaderboardColumn::Accuracy,
+            LeaderboardColumn::Consistency,
+            LeaderboardColumn::ErrorCount,
+            LeaderboardColumn::Numbers,
+            LeaderboardColumn::Symbols,
+            LeaderboardColumn::Punctuation,
+            LeaderboardColumn::CreatedAt,
+        ] {
+            let name = column.to_value();
+            let sql = format!("EXPLAIN QUERY PLAN SELECT * FROM results ORDER BY {name} LIMIT 25");
+            let mut statement = db.conn.prepare(&sql).unwrap();
+            let steps = statement.query_map([], |row| row.get("detail")).unwrap();
+            let steps: Vec<String> = steps.collect::<Result<_, _>>().unwrap();
+            let has_to_sort = steps.iter().any(|step| step.contains("TEMP B-TREE"));
+            assert_eq!(column.has_index(), !has_to_sort, "{name}: {steps:?}");
+        }
     }
 
     #[test]
