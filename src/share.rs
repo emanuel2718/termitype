@@ -22,8 +22,8 @@ pub fn describe_result(app: &App) -> String {
         let place = ordinal(place.unwrap_or_default() + 1);
         text.push_str(&format!(" · {place} of {}", standings.len()));
     }
-    if app.streak > 1 {
-        text.push_str(&format!(" · {} day streak", app.streak));
+    if app.streak.days > 1 {
+        text.push_str(&format!(" · {} day streak", app.streak.days));
     }
     let speeds: Vec<f64> = summary.snapshots.iter().copied().collect();
     if speeds.len() > 1 {

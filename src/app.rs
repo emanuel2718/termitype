@@ -3,7 +3,7 @@ use crate::{
     builders::lexicon_builder::Lexicon,
     config::{Config, Mode},
     constants::db_file,
-    db::{Db, LeaderboardResult, TestSettings},
+    db::{Db, LeaderboardResult, Streak, TestSettings},
     desktop,
     error::AppError,
     handler::AppHandler,
@@ -211,8 +211,7 @@ pub struct App {
     /// The words are those that had mistakes the last time
     is_practice: bool,
     pub race: Option<Race>,
-    /// Days in a row with a test
-    pub streak: u32,
+    pub streak: Streak,
     /// Earlier results with these settings. None if they have to be looked up
     history: Option<(TestSettings, History)>,
     needs_race: bool,
@@ -252,7 +251,7 @@ impl App {
             record: None,
             is_practice: false,
             race: None,
-            streak: 0,
+            streak: Streak::default(),
             history: None,
             needs_race: true,
             test_id: 0,
@@ -362,10 +361,11 @@ impl App {
         if self.db.is_none() && !Db::exists(db_file()) {
             return History::default();
         }
+        let known_streak = self.streak;
         let Some(db) = self.open_db() else {
             return History::default();
         };
-        let streak = db.streak();
+        let streak = db.streak(known_streak);
         let history = db.history(settings);
         for err in [streak.as_ref().err(), history.as_ref().err()]
             .into_iter()
@@ -541,10 +541,7 @@ impl App {
         };
         let wpm = result.wpm;
         let previous = db.best_wpm(&settings);
-        let saved = db
-            .write_result(result)
-            .and_then(|id| db.write_replay(id, &replay));
-        match saved {
+        match db.save(result, &replay) {
             Ok(()) => {
                 // the next race is against this one, if it was good enough
                 self.history = None;
@@ -775,7 +772,7 @@ mod tests {
         assert!(app.save_pending_result());
         assert!(app.prepare_race(true));
         assert!(app.best_wpm().is_some());
-        assert_eq!(app.streak, 1);
+        assert_eq!(app.streak.days, 1);
 
         app.restart().unwrap();
         // now it is known already
@@ -783,6 +780,30 @@ mod tests {
         let race = app.race.as_ref().unwrap();
         assert_eq!(race.racers.len(), 1);
         assert!(race.racers[0].is_ghost && !race.has_track);
+    }
+
+    /// The ghost needs the recorded run, even if nobody did when the best result was looked up
+    #[test]
+    fn test_choosing_a_ghost_later() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.save_pending_result());
+        let replay = app.tracker.replay.clone();
+        assert_eq!(app.config.current_opponent(), Opponent::Nobody);
+        app.restart().unwrap();
+        assert!(app.prepare_race(true));
+        assert!(app.race.is_none());
+
+        for opponent in [Opponent::Best, Opponent::Last] {
+            app.handler.handle_set_opponent(&mut app, opponent).unwrap();
+            app.prepare_race(true);
+            assert!(app.race.as_ref().unwrap().racers[0].is_ghost);
+            let (_, history) = app.history.as_ref().unwrap();
+            for run in [&history.best, &history.last] {
+                assert_eq!(run.as_ref().unwrap().replay.as_ref(), Some(&replay));
+            }
+        }
     }
 
     #[test]
