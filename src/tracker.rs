@@ -770,23 +770,50 @@ impl Tracker {
         }
     }
 
-    /// What became of the letters of the text
+    /// What became of the letters of the text. The space that leaves a wrong word is a letter too:
+    /// it takes the place of the first one that is missing, or comes after the extra ones.
     fn char_counts(&self) -> CharCounts {
         let mut counts = CharCounts {
             correct: self.correct_word_chars(),
             ..CharCounts::default()
         };
         for token in &self.tokens[..self.current_pos] {
-            // the space after a word that was left too early is not one of its letters
             if token.is_extra_token() {
                 counts.extra += 1;
             } else if token.is_skipped {
-                counts.missed += usize::from(token.target != ' ');
+                counts.missed += 1;
             } else if token.is_wrong {
                 counts.incorrect += 1;
             }
         }
+        let last = self.words.len().saturating_sub(1);
+        for (idx, word) in self.words[..self.completed_words()].iter().enumerate() {
+            if word.is_clean() {
+                continue;
+            }
+            // either the space itself, or an extra letter in its place
+            let is_early = word.extra_count == 0 && self.is_left_early(idx);
+            if is_early {
+                counts.missed -= 1;
+            }
+            if is_early || idx < last {
+                counts.incorrect += 1;
+            } else {
+                counts.extra += 1;
+            }
+        }
         counts
+    }
+
+    /// Whether a completed word was left before its last letter
+    fn is_left_early(&self, idx: usize) -> bool {
+        let end = self
+            .words
+            .get(idx + 1)
+            .map_or(self.tokens.len(), |next| next.start);
+        self.tokens[..end]
+            .last()
+            .is_some_and(|token| token.is_skipped)
     }
 
     pub fn completed_words(&self) -> usize {
@@ -2295,9 +2322,21 @@ mod tests {
             missed,
         };
         assert_eq!(counts("one two", "one two"), expected(7, 0, 0, 0));
-        assert_eq!(counts("one two", "oxe two"), expected(3, 1, 0, 0));
-        assert_eq!(counts("one two", "onexx two"), expected(3, 0, 2, 0));
-        assert_eq!(counts("one two", "o two"), expected(3, 0, 0, 2));
+        assert_eq!(counts("one two", "oxe two"), expected(3, 2, 0, 0));
+        assert_eq!(counts("one two", "onexx two"), expected(3, 1, 2, 0));
+        assert_eq!(counts("one two", "o two"), expected(3, 1, 0, 2));
+        // there is no space in the text after the last word
+        assert_eq!(counts("one two", "one twx "), expected(4, 1, 1, 0));
+        assert_eq!(counts("one two", "one twxoo "), expected(4, 1, 3, 0));
+        assert_eq!(counts("one two", "one t "), expected(4, 1, 0, 1));
+        // these are the numbers of monkeytype.com
+        assert_eq!(
+            counts(
+                "only call like open nation seem because now early develop",
+                "only calx like openn nation seem because now early develop",
+            ),
+            expected(47, 3, 1, 0)
+        );
         // what was corrected does not count
         assert_eq!(counts("one two", "ox<ne two"), expected(7, 0, 0, 0));
     }

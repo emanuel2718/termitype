@@ -31,6 +31,7 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 | **Raw WPM** counts everything that was typed. | Similar |
 | **Accuracy** is the share of key presses that were right. A correction does not undo the mistake. | Corrected mistakes did not count. |
 | **Consistency** is Monkeytype's `kogasa` curve of the variation of the raw speed in each second. | A straight line that ends at zero, over the average speed since the start instead of the speed in each second. |
+| **Characters** are `correct/incorrect/extra/missed`. The space that leaves a wrong word is one of the incorrect ones. | It was not counted. |
 | Speed is measured at each full second. If a test ends between two, the last part counts from half a second on. | Whenever a frame happened to be drawn. |
 | The live WPM changes once a second and starts at 0. | It showed 120 after one letter. |
 | A test does not count if it has less than 15 seconds or 10 words, if nothing was typed in the last 5 seconds, or if it is a repetition of the same words. | Such results went to the leaderboard. |
