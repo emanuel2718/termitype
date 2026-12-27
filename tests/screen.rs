@@ -666,3 +666,143 @@ fn everything_fits_on_every_screen() {
         }
     }
 }
+
+/// The rows of the screen as text
+fn rows(terminal: &Terminal) -> Vec<String> {
+    let screen = terminal.emulator.screen();
+    let (_, width) = screen.size();
+    screen.rows(0, width).collect()
+}
+
+fn find(terminal: &Terminal, text: &str) -> Option<(usize, usize)> {
+    let rows = rows(terminal).into_iter().enumerate();
+    rows.filter_map(|(y, row)| {
+        let start = row.find(text)?;
+        Some((row[..start].chars().count(), y))
+    })
+    .next()
+}
+
+fn show_results(words: &str, size: (u16, u16), prepare: impl Fn(&mut App)) -> Terminal {
+    let count = words.split_whitespace().count();
+    let mut terminal = Terminal::new(Some(words), Mode::with_words(count), size);
+    prepare(&mut terminal.app);
+    terminal.type_str(words);
+    assert!(terminal.app.tracker.check_completion());
+    terminal.render();
+    terminal
+}
+
+#[test]
+fn the_text_starts_at_the_same_place_in_every_test() {
+    let _theme = use_theme();
+    for size in [(80, 24), (100, 30), (60, 16), (120, 50)] {
+        let long = "first ".repeat(100);
+        for words in ["first", "first second", long.trim()] {
+            let mut terminal =
+                Terminal::new(Some(words), Mode::with_words(words.len() / 6 + 1), size);
+            terminal.render();
+            let place = find(&terminal, "first");
+            let mut other = Terminal::new(Some(long.trim()), Mode::with_words(100), size);
+            other.render();
+            assert_eq!(place, find(&other, "first"), "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn the_speed_stays_where_it_is() {
+    let _theme = use_theme();
+    let words = "a ".repeat(120);
+    let mut terminal = Terminal::new(Some(words.trim()), Mode::with_words(120), (80, 24));
+    let mut columns = Vec::new();
+    for _ in 0..115 {
+        terminal.type_str("a ");
+        terminal.render();
+        let row = rows(&terminal)
+            .into_iter()
+            .find(|row| row.contains("/120"))
+            .unwrap();
+        let after = row.find("/120").unwrap() + 4;
+        let speed = row[after..].find(|chr: char| chr.is_ascii_digit()).unwrap();
+        columns.push(after + speed);
+    }
+    columns.dedup();
+    assert_eq!(columns.len(), 1, "{columns:?}");
+}
+
+/// Only the picture changes if there is another one, and only the view if that changes
+#[test]
+fn nothing_jumps_on_the_results() {
+    use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
+    let _theme = use_theme();
+    for size in [(80, 24), (94, 30), (150, 50)] {
+        let labels = [
+            "termitype",
+            "OS:",
+            "Duration:",
+            "↑↓ art",
+            "tab next",
+            "esc menu",
+        ];
+        let mut places = termitype::ascii::list_ascii().into_iter().map(|art| {
+            let terminal = show_results("hello world", size, |app| {
+                app.config.change_results_variant(Neofetch);
+                app.config.change_ascii_art(art.clone());
+            });
+            labels.map(|label| find(&terminal, label).unwrap_or_else(|| panic!("{art}: {label}")))
+        });
+        let first = places.next().unwrap();
+        assert!(places.all(|place| place == first), "{size:?}");
+
+        for variant in [Graph, Minimal, Neofetch] {
+            let terminal = show_results("hello world", size, |app| {
+                app.config.change_results_variant(variant);
+            });
+            for (label, place) in labels.iter().zip(first).skip(4) {
+                assert_eq!(find(&terminal, label), Some(place), "{variant:?} {size:?}");
+            }
+        }
+    }
+}
+
+/// The colors are below the text, so they are the last thing to fit
+#[test]
+fn neofetch_fits_on_the_usual_terminal() {
+    let _theme = use_theme();
+    let terminal = show_results("hello world", (80, 24), |app| {
+        let neofetch = termitype::variants::ResultsVariant::Neofetch;
+        app.config.change_results_variant(neofetch);
+    });
+    let theme = theme::current_theme();
+    let shown: Vec<vt100::Color> = (0..24)
+        .flat_map(|y| (0..80).map(move |x| (y, x)))
+        .filter_map(|(y, x)| terminal.emulator.screen().cell(y, x))
+        .filter(|cell| cell.contents() == "█")
+        .map(|cell| cell.fgcolor())
+        .collect();
+    for idx in 1..8 {
+        assert!(shown.contains(&to_vt100(theme.palette(idx))), "color {idx}");
+    }
+}
+
+/// The footer is the same line before and after a test, and nothing but the text is there during it
+#[test]
+fn the_footer_is_gone_while_typing() {
+    let _theme = use_theme();
+    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
+    for size in [(80, 24), (118, 30), (60, 20)] {
+        let mut terminal = Terminal::new(Some("hello"), Mode::with_words(1), size);
+        let labels = ["esc menu", "tab ", version.as_str()];
+        terminal.render();
+        let before = labels.map(|label| find(&terminal, label));
+        assert!(before.iter().all(Option::is_some), "{size:?}");
+        terminal.type_str("hell");
+        terminal.render();
+        assert_eq!(labels.map(|label| find(&terminal, label)), [None; 3]);
+        terminal.type_str("o");
+        assert!(terminal.app.tracker.check_completion());
+        terminal.render();
+        assert_eq!(labels.map(|label| find(&terminal, label)), before);
+    }
+}

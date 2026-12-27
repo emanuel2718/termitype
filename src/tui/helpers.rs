@@ -96,7 +96,7 @@ pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
 /// What a key does
 #[derive(Debug, Clone, Copy)]
 pub struct Hint {
-    /// What is on the cap. Keys that go together, such as `←→`, share one
+    /// Keys that go together, such as `←→`, are a single one
     pub key: &'static str,
     pub label: &'static str,
 }
@@ -106,16 +106,20 @@ impl Hint {
         Self { key, label }
     }
 
-    fn width(&self) -> u16 {
-        width(self.key) + 3 + width(self.label)
+    pub fn width(&self) -> u16 {
+        width(self.key) + 1 + width(self.label)
+    }
+
+    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: Color, label: Color) {
+        let end = x + self.width();
+        let x = put(frame, x, y, end, self.key, key) + 1;
+        put(frame, x, y, end, self.label, label);
     }
 }
 
 /// Renders as many of the hints as there is space for, starting with the first ones. Together they
 /// reach from the left to the right edge, like everything else in the column.
-///
-/// Keys look like the caps of a keyboard, for which it takes a color that is not the background.
-pub fn render_hints(frame: &mut Frame, area: Rect, theme: &Theme, cap: Color, hints: &[Hint]) {
+pub fn render_hints(frame: &mut Frame, area: Rect, key: Color, label: Color, hints: &[Hint]) {
     const MIN_GAP: u16 = 2;
     let mut total = 0;
     let mut count = 0;
@@ -128,18 +132,12 @@ pub fn render_hints(frame: &mut Frame, area: Rect, theme: &Theme, cap: Color, hi
         count += 1;
     }
 
-    let end = area.right();
     let slack = area.width - total;
     let mut used = 0;
     for (idx, hint) in (0..count).zip(hints) {
         // what is left over is spread out, so that no gap is more than one wider than another
         let gaps = (slack * idx).checked_div(count - 1).unwrap_or(0);
-        let x = area.x + used + gaps;
-        let style = Style::new().fg(theme.fg()).bg(cap);
-        let x = put(frame, x, area.y, end, " ", style);
-        let x = put(frame, x, area.y, end, hint.key, style);
-        let x = put(frame, x, area.y, end, " ", style) + 1;
-        put(frame, x, area.y, end, hint.label, theme.sub());
+        hint.render(frame, area.x + used + gaps, area.y, key, label);
         used += hint.width();
     }
 }

@@ -26,6 +26,43 @@ pub fn contrast(a: Color, b: Color) -> f64 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
+/// As little of the way from one color to the other as it takes to get this contrast to the
+/// background. All of it if even that is not enough.
+pub fn mix_to_contrast(from: Color, to: Color, bg: Color, wanted: f64) -> Color {
+    if contrast(from, bg) >= wanted {
+        return from;
+    }
+    let (mut low, mut high) = (0.0, 1.0);
+    for _ in 0..8 {
+        let middle = (low + high) / 2.0;
+        if contrast(mix(from, to, middle), bg) < wanted {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    mix(from, to, high)
+}
+
+/// How far apart two colors are, squared
+pub fn difference(a: Color, b: Color) -> u32 {
+    match (a, b) {
+        (Color::Rgb(r, g, b), Color::Rgb(r2, g2, b2)) => [(r, r2), (g, g2), (b, b2)]
+            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
+            .iter()
+            .sum(),
+        (a, b) => u32::from(a != b),
+    }
+}
+
+/// How far a color is from being gray
+pub fn colorfulness(color: Color) -> u8 {
+    match color {
+        Color::Rgb(r, g, b) => r.max(g).max(b) - r.min(g).min(b),
+        _ => u8::MAX,
+    }
+}
+
 fn luminance(color: Color) -> Option<f64> {
     let Color::Rgb(r, g, b) = color else {
         return None;
@@ -63,5 +100,17 @@ mod tests {
         assert!((contrast(BLACK, WHITE) - 21.0).abs() < 1e-9);
         assert!((contrast(WHITE, WHITE) - 1.0).abs() < 1e-9);
         assert_eq!(contrast(BLACK, WHITE), contrast(WHITE, BLACK));
+    }
+
+    #[test]
+    fn test_mix_to_contrast() {
+        for wanted in [1.2, 3.0, 7.0, 20.0] {
+            let color = mix_to_contrast(BLACK, WHITE, BLACK, wanted);
+            let contrast = contrast(color, BLACK);
+            assert!(contrast >= wanted && contrast < wanted * 1.1, "{contrast}");
+        }
+        assert_eq!(mix_to_contrast(WHITE, BLACK, BLACK, 3.0), WHITE);
+        assert_eq!(mix_to_contrast(BLACK, WHITE, WHITE, 3.0), BLACK);
+        assert_eq!(mix_to_contrast(BLACK, BLACK, BLACK, 3.0), BLACK);
     }
 }

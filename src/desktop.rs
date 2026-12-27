@@ -14,22 +14,28 @@ pub const THEME_NAME: &str = "omarchy";
 /// Where the current theme is, below the home directory. It moved in version 4.
 const CURRENT_DIRS: [&str; 2] = [".local/state/omarchy/current", ".config/omarchy/current"];
 
-/// What the colors of `ThemeColor` are called, in the same order. The first name that is there wins
+/// What the colors of a theme are called, in the same order as in `colorscheme`. The first name that
+/// is there wins
 const KEYS: [&[&str]; COLOR_COUNT] = [
     &["background", "bg", "color0"],
     &["foreground", "fg", "color7"],
-    &["dark_foreground", "muted", "color8"],
-    &["accent", "blue", "color4"],
+    &["accent", "cursor", "blue", "color4"],
+    &["color0", "background", "bg"],
+    &["red", "color1"],
+    &["green", "color2"],
+    &["yellow", "color3"],
     &["blue", "color4"],
     &["magenta", "color5"],
-    &["accent", "cyan", "color6"],
-    &["green", "color2"],
-    &["red", "color1"],
-    &["yellow", "color3"],
-    &["cursor", "bright_foreground", "foreground", "fg"],
-    &["background", "bg", "color0"],
-    &["selection_background", "selection", "color8", "muted"],
-    &["selection_foreground", "foreground", "fg"],
+    &["cyan", "color6", "accent", "blue"],
+    &["color7", "foreground", "fg"],
+    &["color8", "dark_foreground", "muted", "selection"],
+    &["color9", "bright_red", "red"],
+    &["color10", "bright_green", "green"],
+    &["color11", "bright_yellow", "yellow"],
+    &["color12", "bright_blue", "blue"],
+    &["color13", "bright_magenta", "magenta"],
+    &["color14", "bright_cyan", "cyan", "accent", "blue"],
+    &["color15", "bright_foreground", "foreground", "fg"],
 ];
 
 fn current_dir() -> Option<PathBuf> {
@@ -159,7 +165,6 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::ThemeColor;
     use ratatui::style::Color;
 
     const COLORS: &str = r##"
@@ -183,10 +188,9 @@ magenta = "#ad8ee6"
         assert_eq!(theme.bg(), Color::Rgb(0x1a, 0x1b, 0x26));
         assert_eq!(theme.error(), Color::Rgb(0xf7, 0x76, 0x8e));
         assert_eq!(theme.main(), Color::Rgb(0x7a, 0xa2, 0xf7));
-        // there is no `dark_foreground`, and `cursor` is another one of the names
-        assert_eq!(theme.get(ThemeColor::Muted), Color::Rgb(0x41, 0x48, 0x68));
-        assert_eq!(theme.cursor(), Color::Rgb(0xc0, 0xca, 0xf5));
-        assert_eq!(theme.selection_bg(), Color::Rgb(0x29, 0x2e, 0x42));
+        // there is no `color8`, and `muted` is another one of the names
+        assert_eq!(theme.palette(8), Color::Rgb(0x41, 0x48, 0x68));
+        assert_eq!(theme.palette(15), Color::Rgb(0xc0, 0xca, 0xf5));
     }
 
     #[test]
@@ -197,7 +201,7 @@ magenta = "#ad8ee6"
         let toml = format!("foreground = '#ffffff'\n{colors}");
         let theme = Theme::from_rgb(THEME_NAME, &parse(&toml).unwrap());
         assert_eq!(theme.fg(), Color::Rgb(255, 255, 255));
-        assert_eq!(theme.success(), Color::Rgb(0, 0, 2));
+        assert_eq!(theme.palette(2), Color::Rgb(0, 0, 2));
     }
 
     #[test]

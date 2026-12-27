@@ -220,11 +220,10 @@ pub fn render_changes(
     let viewport = app
         .typing_view
         .update(&app.tracker, changes.layout_from, area.width, max_lines);
-    let top = area.y + top_padding(viewport.line_count as u16 + HEADER_HEIGHT, area.height);
-
-    let bottom = area
-        .bottom()
-        .min(top + HEADER_HEIGHT + viewport.line_count as u16);
+    // a short text starts where a long one does, so that nothing moves from one test to the next
+    let height = max_lines as u16 + HEADER_HEIGHT;
+    let top = area.y + top_padding(height, area.height);
+    let bottom = area.bottom().min(top + height);
 
     let mut shown = app.typing_view.shown.take();
     let is_in_place = changes.layout_from.is_none()
@@ -266,10 +265,13 @@ pub fn render_changes(
     };
 
     let mut cursor = None;
-    for row in 0..viewport.line_count {
-        let y = top + HEADER_HEIGHT + row as u16;
-        if y >= area.bottom() {
-            break;
+    for (row, y) in (top + HEADER_HEIGHT..bottom).enumerate() {
+        if row >= viewport.line_count {
+            // there may have been a line before a word got shorter
+            if tokens == EVERYTHING {
+                clear(canvas, area.x..area.right(), y);
+            }
+            continue;
         }
         let line = viewport.first_line + row;
         let line_area = Rect { y, ..area };
@@ -488,10 +490,15 @@ fn render_progress(
     } = progress;
     let mut text = [0; 64];
     let mut rest = &mut text[..];
-    // there is enough space for all numbers, and if not then they are cut off
+    // Numbers get longer and shorter, and what comes after them must not move. There is enough space
+    // for all of them, and if not then they are cut off.
     let _ = match app.tracker.mode {
-        Mode::Time(_) => write!(rest, "{count}"),
-        Mode::Words(_) => write!(rest, "{count}/{}", app.tracker.words.len()),
+        Mode::Time(secs) => write!(rest, "{count:<0$}", digits(secs)),
+        Mode::Words(_) => {
+            let total = app.tracker.words.len();
+            let missing = digits(total).saturating_sub(digits(count));
+            write!(rest, "{count}/{total}{:missing$}", "")
+        }
     };
     let length = 64 - rest.len();
     let progress = str::from_utf8(&text[..length]).unwrap_or_default();
@@ -506,7 +513,7 @@ fn render_progress(
         x
     } else {
         let mut rest = &mut text[..];
-        let _ = write!(rest, "  {wpm:.0}");
+        let _ = write!(rest, "  {wpm:<3.0}");
         let length = 64 - rest.len();
         let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
         put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
@@ -527,6 +534,10 @@ fn render_progress(
     };
     let x = put_str(canvas, x, area, "  ", Ink::new(color));
     put_str(canvas, x, area, &standing, Ink::new(color))
+}
+
+fn digits(number: usize) -> usize {
+    number.checked_ilog10().unwrap_or(0) as usize + 1
 }
 
 /// Returns the column after the text

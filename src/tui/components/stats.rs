@@ -45,9 +45,8 @@ pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     };
     let title = Style::new().fg(theme.main()).bold();
     put(frame, inner.x, inner.y, inner.right(), "stats", title);
-    let cap = mix(theme.surface(), theme.sub(), 0.25);
     let hints = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-    render_hints(frame, hints, theme, cap, &HINTS);
+    render_hints(frame, hints, theme.fg(), theme.sub(), &HINTS);
 
     let mut y = inner.y + 2;
     render_numbers(

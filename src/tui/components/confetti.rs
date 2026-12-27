@@ -1,6 +1,6 @@
 use crate::{
     common::color::mix,
-    theme::{Theme, ThemeColor},
+    theme::Theme,
     tui::{
         motion,
         screen::{Canvas, Frame, Ink},
@@ -58,7 +58,7 @@ pub fn render(frame: &mut Frame, theme: &Theme, progress: f64) {
         };
         if is_blank(x) && is_blank(x + 1) && is_blank(x.wrapping_sub(1)) {
             let color = colors[piece as usize % colors.len()];
-            let color = mix(color, theme.get(ThemeColor::Background), fading);
+            let color = mix(color, theme.background(), fading);
             let shape = SHAPES[piece as usize / 2 % SHAPES.len()];
             frame.put(x, y, shape, Ink::new(color));
         }

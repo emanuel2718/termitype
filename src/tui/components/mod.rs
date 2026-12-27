@@ -1,6 +1,7 @@
 pub mod chart;
 pub mod confetti;
 pub mod digits;
+pub mod footer;
 pub mod leaderboard;
 pub mod modal_dialog;
 pub mod mode_bar;

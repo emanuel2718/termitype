@@ -4,10 +4,10 @@ use crate::{
     theme::{self, Theme},
     tui::{
         components::{
-            confetti, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
+            confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
             race_track, results, size_warning, stats, title, typing_area,
         },
-        helpers::{Hint, fill, render_hints},
+        helpers::fill,
         layout::{self, create_main_layout, create_results_layout},
         motion::{self, Animation, ease_out},
         screen::{Frame, Ink, Screen},
@@ -18,15 +18,6 @@ use std::time::{Duration, Instant};
 
 /// How much of everything else is gone while a menu or something like that is open
 const BEHIND_OVERLAY: f64 = 0.85;
-
-const IDLE_HINTS: [Hint; 6] = [
-    Hint::new("tab", "restart"),
-    Hint::new("esc", "menu"),
-    Hint::new("←→", "length"),
-    Hint::new("↑↓", "mode"),
-    Hint::new("ctrl+r", "race"),
-    Hint::new("ctrl+c", "quit"),
-];
 
 /// Identifies what is on the screen apart from the text to type. As long as it stays the same,
 /// updating the typing area is all it takes to get from one frame to the next.
@@ -308,7 +299,7 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
 /// |                        |
 /// |  <race_track>          |
 /// |                        |
-/// |  <hints>               |
+/// |  <footer>              |
 ///  ------------------------
 ///
 /// If the screen is small then those go first.
@@ -329,8 +320,7 @@ fn render_test_screen(
             mode_bar::render(frame, &app.config, &theme, area);
         }
         if let Some(area) = layout.hints {
-            let cap = theme.surface();
-            render_hints(frame, area, &theme, cap, &IDLE_HINTS);
+            footer::render(frame, app, &theme, area);
         }
     }
 

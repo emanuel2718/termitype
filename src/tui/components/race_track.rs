@@ -5,6 +5,7 @@
 
 use crate::{
     app::App,
+    common::color::difference,
     race::ordinal,
     theme::Theme,
     tui::{
@@ -44,9 +45,11 @@ pub fn colors(theme: &Theme) -> [Color; MAX_RACERS] {
         theme.info(),
         theme.success(),
         theme.warning(),
-        theme.primary(),
-        theme.accent(),
-        theme.highlight(),
+        theme.palette(5),
+        theme.palette(6),
+        theme.palette(10),
+        theme.palette(12),
+        theme.palette(13),
     ];
     let rotated = rotate(theme.main());
     let mut taken = [theme.main(); MAX_RACERS + 1];
@@ -79,8 +82,8 @@ fn rotate(color: Color) -> [Color; 5] {
     };
     let (low, high) = (r.min(g).min(b), r.max(g).max(b));
     // there is nothing to rotate in a gray, and little to see if it is dark
-    let high = high.max(180);
-    let low = low.min(high / 3);
+    let high = high.max(200);
+    let low = low.min(high / 4);
     let middle = low + (high - low) / 2;
     [
         Color::Rgb(low, high, middle),
@@ -89,16 +92,6 @@ fn rotate(color: Color) -> [Color; 5] {
         Color::Rgb(low, middle, high),
         Color::Rgb(high, middle, low),
     ]
-}
-
-fn difference(a: Color, b: Color) -> u32 {
-    match (a, b) {
-        (Color::Rgb(r, g, b), Color::Rgb(r2, g2, b2)) => [(r, r2), (g, g2), (b, b2)]
-            .map(|(a, b)| u32::from(a.abs_diff(b)).pow(2))
-            .iter()
-            .sum(),
-        (a, b) => u32::from(a != b),
-    }
 }
 
 /// Renders all of the lanes

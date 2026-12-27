@@ -125,9 +125,8 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
     let has_hints = inner.height >= 10;
     if has_hints {
-        let cap = mix(theme.surface(), theme.sub(), 0.25);
         let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-        render_hints(frame, row, theme, cap, &HINTS);
+        render_hints(frame, row, theme.fg(), theme.sub(), &HINTS);
     }
     let table = Rect {
         y: inner.y + 2,
