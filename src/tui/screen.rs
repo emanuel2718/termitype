@@ -15,7 +15,10 @@
 //!
 //! Either way nothing is sent before [`Screen::flush`], which does so with a single write.
 
-use super::caret::{Caret, Placement};
+use super::{
+    caret::{Caret, Placement},
+    colors,
+};
 use crate::variants::CursorVariant;
 use ratatui::{
     buffer::{Buffer, Cell},
@@ -214,9 +217,9 @@ pub struct Screen {
     caret: Option<Caret>,
     /// Whether it can take the place of the cursor
     is_caret_fine: bool,
-    /// None if they are whatever the terminal uses
-    cursor_color: Option<Color>,
-    background: Option<Color>,
+    /// None if they were never changed, and `Some(None)` if they are whatever the terminal uses
+    cursor_color: Option<Option<Color>>,
+    background: Option<Option<Color>>,
     echo: Echo,
 }
 
@@ -403,19 +406,21 @@ impl Screen {
             return;
         }
         for (shown, color, code) in [
-            (&mut self.cursor_color, cursor, 12),
-            (&mut self.background, background, 11),
+            (&mut self.cursor_color, cursor, colors::CURSOR),
+            (&mut self.background, background, colors::BACKGROUND),
         ] {
             let color = Some(color).filter(|color| matches!(color, Color::Rgb(..)));
-            if *shown == color {
+            if shown.unwrap_or_default() == color {
                 continue;
             }
-            *shown = color;
+            if shown.replace(color).is_none() {
+                self.encoder.push(format_args!("{}", colors::prepare(code)));
+            }
             match color {
                 Some(Color::Rgb(r, g, b)) => self
                     .encoder
                     .push(format_args!("\x1b]{code};#{r:02x}{g:02x}{b:02x}\x1b\\")),
-                _ => self.encoder.push(format_args!("\x1b]1{code}\x1b\\")),
+                _ => self.encoder.push(format_args!("{}", colors::restore(code))),
             }
         }
     }

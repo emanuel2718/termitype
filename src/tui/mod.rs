@@ -1,4 +1,5 @@
 pub mod caret;
+pub mod colors;
 pub mod components;
 pub mod helpers;
 pub mod layout;

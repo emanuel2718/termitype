@@ -69,9 +69,6 @@ pub fn start() -> anyhow::Result<()> {
     result
 }
 
-/// Undoes `Screen::set_terminal_colors`
-const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]112\x1b\\";
-
 /// Asks for clicks and the wheel, which then do nothing. Most terminals send arrow keys for the wheel
 /// otherwise, and those change the settings. Movements of the mouse would only wake us up
 #[cfg(unix)]
@@ -119,7 +116,9 @@ impl TerminalGuard {
             RELEASE_MOUSE,
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,
-            Print(RESET_COLORS),
+            // undoes `Screen::set_terminal_colors`
+            Print(tui::colors::restore(tui::colors::BACKGROUND)),
+            Print(tui::colors::restore(tui::colors::CURSOR)),
             Show
         );
         let _ = io::stdout().flush();

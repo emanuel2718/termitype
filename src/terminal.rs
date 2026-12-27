@@ -13,6 +13,8 @@ pub enum Event {
     Key(KeyEvent),
     /// Whether the terminal can show images. There is no answer if it does not even know what that is
     CanShowImages(bool),
+    /// The color of the background or of the cursor. See `tui::colors`
+    Color(u8, (u8, u8, u8)),
 }
 
 #[cfg(unix)]
@@ -588,6 +590,7 @@ mod decode {
                 None => Decoded::Nothing(3),
             },
             [b'_', b'G', rest @ ..] => decode_answer(rest),
+            [b']', rest @ ..] if is_color(rest) => decode_color(rest),
             _ => match decode(bytes) {
                 Decoded::Event(length, Event::Key(mut event)) => {
                     event.modifiers |= KeyModifiers::ALT;
@@ -705,6 +708,46 @@ mod decode {
         Decoded::Event(end + 5, Event::CanShowImages(is_ok))
     }
 
+    /// The start of an answer about the background or the cursor. Without the rest it could be a key
+    /// that is pressed together with alt too, but that one does nothing
+    fn is_color(bytes: &[u8]) -> bool {
+        let starts_with = |answer: &[u8]| {
+            let length = bytes.len().min(answer.len());
+            bytes[..length] == answer[..length]
+        };
+        starts_with(b"11;rgb") || starts_with(b"12;rgb")
+    }
+
+    /// Decodes what comes after `ESC ]`: a number, `;`, and a color such as `rgb:ffff/8080/0000`,
+    /// where the first two digits of each part are enough
+    fn decode_color(bytes: &[u8]) -> Decoded {
+        let Some(end) = bytes.iter().position(|byte| matches!(*byte, ESC | 0x07)) else {
+            return Decoded::Incomplete;
+        };
+        let length = match bytes[end..] {
+            [ESC] => return Decoded::Incomplete,
+            [ESC, b'\\', ..] => end + 4,
+            [ESC, ..] => return Decoded::Nothing(end + 2),
+            _ => end + 3,
+        };
+        let parse = || {
+            let (code, color) = str::from_utf8(&bytes[..end]).ok()?.split_once(';')?;
+            let mut parts = color.split_once(':')?.1.split('/').map(|part| {
+                let digits = part.get(..2)?;
+                u8::from_str_radix(digits, 16).ok()
+            });
+            let mut next = || parts.next().flatten();
+            Some(Event::Color(
+                code.parse().ok()?,
+                (next()?, next()?, next()?),
+            ))
+        };
+        match parse() {
+            Some(event) => Decoded::Event(length, event),
+            None => Decoded::Nothing(length),
+        }
+    }
+
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -783,7 +826,7 @@ mod decode {
                 .into_iter()
                 .filter_map(|event| match event {
                     Event::Key(key) => Some(key.code),
-                    Event::CanShowImages(_) => None,
+                    Event::CanShowImages(_) | Event::Color(..) => None,
                 })
                 .collect();
             let expected = [
@@ -802,6 +845,18 @@ mod decode {
             assert_eq!(decode_all(b"\x1b_Gi=7;OK\x1b\\"), [is_fine]);
             let is_not = Event::CanShowImages(false);
             assert_eq!(decode_all(b"\x1b_Gi=7;ENOTSUP:no\x1b\\"), [is_not]);
+            for (bytes, color) in [
+                (
+                    &b"\x1b]11;rgb:1a1a/1b1b/2626\x1b\\"[..],
+                    (11, (0x1a, 0x1b, 0x26)),
+                ),
+                (b"\x1b]12;rgb:ff/80/00\x07", (12, (0xff, 0x80, 0))),
+                (b"\x1b]11;rgba:0000/0000/ffff/8000\x07", (11, (0, 0, 0xff))),
+            ] {
+                assert_eq!(decode_all(bytes), [Event::Color(color.0, color.1)]);
+            }
+            let events = decode_all(b"\x1b]11;rgb:what\x07\x1b]12;rgb:\x1b\\a");
+            assert_eq!(events, [press(KeyModifiers::NONE, KeyCode::Char('a'))]);
             // others that nobody asked for
             assert_eq!(decode_all(b"\x1b[?62;22c\x1b[24;80R\x1b[I"), []);
         }
@@ -835,6 +890,8 @@ mod decode {
                 "\x1b[<64;10;5M",
                 "\x1b[M A!",
                 "\x1b_Gi=7;OK\x1b\\",
+                "\x1b]11;rgb:1a1a/1b1b/2626\x1b\\",
+                "\x1b]12;rgb:1a1a/1b1b/2626\x07",
             ] {
                 let bytes = bytes.as_bytes();
                 let first = if bytes[0] == ESC { 2 } else { 1 };
@@ -849,7 +906,8 @@ mod decode {
             use rand::{Rng, SeedableRng, rngs::StdRng};
             let mut rng = StdRng::seed_from_u64(3);
             let common = [
-                ESC, b'[', b'O', b'_', b'G', b';', b':', b'?', b'~', b'u', 0xc3, 0xf0,
+                ESC, b'[', b'O', b'_', b'G', b']', b'1', b'\\', b';', b':', b'?', b'~', b'u', 0xc3,
+                0xf0,
             ];
             for _ in 0..20_000 {
                 let bytes: Vec<u8> = (0..rng.random_range(1..12))

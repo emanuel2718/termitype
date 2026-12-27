@@ -20,7 +20,7 @@ use crate::{
     theme,
     tracker::Tracker,
     tui::{
-        caret,
+        caret, colors,
         components::{race_track::TrackView, typing_area::TypingView},
         renderer::Renderer,
         screen::Screen,
@@ -89,6 +89,10 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
                 Event::CanShowImages(false) => false,
+                Event::Color(code, color) => {
+                    colors::answer(code, color);
+                    false
+                }
                 Event::CanShowImages(true) => {
                     screen.use_caret(cell_size().unwrap_or_default());
                     true
