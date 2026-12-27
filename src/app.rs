@@ -16,7 +16,7 @@ use crate::{
     race::{Goal, History, Race},
     replay::Replay,
     stats::Stats,
-    terminal::{Event, Events, first_of},
+    terminal::{Event, Events, first_of, stopped_by},
     theme,
     tracker::Tracker,
     tui::{
@@ -76,6 +76,9 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     log_debug!("The config: {config:?}");
 
     while !app.should_quit {
+        if stopped_by().is_some() {
+            app.quit()?;
+        }
         // A key is answered before anything else. Nearly always it is the one that we expect
         screen.echo(events.pending(), output)?;
 

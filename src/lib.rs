@@ -59,8 +59,14 @@ pub fn start() -> anyhow::Result<()> {
 
     let config = Config::new(args)?;
 
-    let _guard = TerminalGuard::new(&config)?;
-    app::run(&mut terminal::output()?, &config)
+    let guard = TerminalGuard::new(&config)?;
+    let result = app::run(&mut terminal::output()?, &config);
+    drop(guard);
+    if let Some(signal) = terminal::stopped_by() {
+        // what a shell reports for a process that was ended by a signal
+        std::process::exit(128 + signal);
+    }
+    result
 }
 
 /// Undoes `Screen::set_terminal_colors`

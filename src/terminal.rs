@@ -16,10 +16,10 @@ pub enum Event {
 }
 
 #[cfg(unix)]
-pub use unix::Events;
+pub use unix::{Events, stopped_by};
 
 #[cfg(not(unix))]
-pub use other::Events;
+pub use other::{Events, stopped_by};
 
 /// Sleeping is a single system call, which ends when there is something to do
 #[cfg(unix)]
@@ -34,7 +34,7 @@ mod unix {
         mem::MaybeUninit,
         os::fd::{AsRawFd, FromRawFd, IntoRawFd},
         ptr,
-        sync::atomic::{AtomicBool, Ordering},
+        sync::atomic::{AtomicBool, AtomicI32, Ordering},
         time::Duration,
     };
 
@@ -45,6 +45,20 @@ mod unix {
 
     extern "C" fn on_resize(_: libc::c_int) {
         DID_RESIZE.store(true, Ordering::Relaxed);
+    }
+
+    /// Signals that ask us to end. Ctrl+C is not one of them, because it arrives as a key
+    const STOP_SIGNALS: [libc::c_int; 2] = [libc::SIGTERM, libc::SIGINT];
+
+    static STOPPED_BY: AtomicI32 = AtomicI32::new(0);
+
+    extern "C" fn on_stop(signal: libc::c_int) {
+        STOPPED_BY.store(signal, Ordering::Relaxed);
+    }
+
+    /// The signal that asked us to end
+    pub fn stopped_by() -> Option<i32> {
+        Some(STOPPED_BY.load(Ordering::Relaxed)).filter(|signal| *signal != 0)
     }
 
     pub struct Events {
@@ -75,15 +89,15 @@ mod unix {
                 // SAFETY: it was just given up by the only owner
                 unsafe { File::from_raw_fd(tty.into_raw_fd()) }
             };
-            catch_resizes()?;
+            catch_signals()?;
             #[cfg(target_os = "macos")]
             let sleep = match super::kqueue::Kqueue::new(tty.as_raw_fd()) {
                 Ok(kqueue) => Sleep::Kqueue(kqueue),
                 // it does not accept `/dev/tty`
-                Err(_) => Sleep::Pselect(block_resizes()),
+                Err(_) => Sleep::Pselect(block_signals()),
             };
             #[cfg(not(target_os = "macos"))]
-            let sleep = Sleep::Pselect(block_resizes());
+            let sleep = Sleep::Pselect(block_signals());
             Ok(Self {
                 tty: std::mem::ManuallyDrop::new(tty),
                 buffer: [0; 1024],
@@ -186,14 +200,28 @@ mod unix {
         }
     }
 
-    fn catch_resizes() -> io::Result<()> {
+    fn catch_signals() -> io::Result<()> {
+        catch(libc::SIGWINCH, on_resize, 0)?;
+        for signal in STOP_SIGNALS {
+            // only the first one, so that the second one works even if we are stuck
+            catch(signal, on_stop, libc::SA_RESETHAND)?;
+        }
+        Ok(())
+    }
+
+    fn catch(
+        signal: libc::c_int,
+        handler: extern "C" fn(libc::c_int),
+        flags: libc::c_int,
+    ) -> io::Result<()> {
         // SAFETY: all pointers are valid, the struct is initialized before it is used, and the
-        // handler does nothing but to set a flag
+        // handlers do nothing but to set a flag
         let result = unsafe {
             let mut action: libc::sigaction = std::mem::zeroed();
-            action.sa_sigaction = on_resize as extern "C" fn(libc::c_int) as libc::sighandler_t;
+            action.sa_sigaction = handler as libc::sighandler_t;
+            action.sa_flags = flags;
             libc::sigemptyset(&raw mut action.sa_mask);
-            libc::sigaction(libc::SIGWINCH, &raw const action, ptr::null_mut())
+            libc::sigaction(signal, &raw const action, ptr::null_mut())
         };
         match result {
             0 => Ok(()),
@@ -201,17 +229,21 @@ mod unix {
         }
     }
 
-    /// Blocks the signal that the size changed, except while we sleep. Or else it could arrive right
+    /// Blocks the signals that we wait for, except while we sleep. Or else one could arrive right
     /// before that, and we would sleep through it. Returns the mask for sleeping.
-    fn block_resizes() -> libc::sigset_t {
+    fn block_signals() -> libc::sigset_t {
         // SAFETY: all pointers are valid, and the sets are initialized before they are used
         unsafe {
             let mut blocked = std::mem::zeroed();
             let mut before = std::mem::zeroed();
             libc::sigemptyset(&raw mut blocked);
-            libc::sigaddset(&raw mut blocked, libc::SIGWINCH);
+            for signal in [libc::SIGWINCH].into_iter().chain(STOP_SIGNALS) {
+                libc::sigaddset(&raw mut blocked, signal);
+            }
             libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, &raw mut before);
-            libc::sigdelset(&raw mut before, libc::SIGWINCH);
+            for signal in [libc::SIGWINCH].into_iter().chain(STOP_SIGNALS) {
+                libc::sigdelset(&raw mut before, signal);
+            }
             before
         }
     }
@@ -253,20 +285,20 @@ mod kqueue {
             if queue < 0 {
                 return Err(io::Error::last_os_error());
             }
+            // it remembers signals that arrive before we sleep
+            let signal = |signal: libc::c_int| {
+                let flags = libc::EV_ADD | libc::EV_CLEAR;
+                event(signal as usize, libc::EVFILT_SIGNAL, flags, 0, 0)
+            };
             let changes = [
                 event(tty as usize, libc::EVFILT_READ, libc::EV_ADD, 0, 0),
-                // it remembers those that arrive before we sleep
-                event(
-                    libc::SIGWINCH as usize,
-                    libc::EVFILT_SIGNAL,
-                    libc::EV_ADD | libc::EV_CLEAR,
-                    0,
-                    0,
-                ),
+                signal(libc::SIGWINCH),
+                signal(libc::SIGTERM),
+                signal(libc::SIGINT),
             ];
-            // SAFETY: the array has two elements, and nothing is returned
+            // SAFETY: the array has four elements, and nothing is returned
             let result = unsafe {
-                libc::kevent(queue, changes.as_ptr(), 2, ptr::null_mut(), 0, ptr::null())
+                libc::kevent(queue, changes.as_ptr(), 4, ptr::null_mut(), 0, ptr::null())
             };
             match result {
                 0 => Ok(Self { queue }),
@@ -288,7 +320,7 @@ mod kqueue {
                     )
                 });
             let timeout = timeout.filter(|_| timer.is_none()).map(to_timespec);
-            let mut happened = MaybeUninit::<[libc::kevent; 3]>::uninit();
+            let mut happened = MaybeUninit::<[libc::kevent; 5]>::uninit();
             // SAFETY: the pointers are valid or null, and the lengths are right
             let count = unsafe {
                 libc::kevent(
@@ -296,7 +328,7 @@ mod kqueue {
                     timer.as_ref().map_or(ptr::null(), ptr::from_ref),
                     timer.is_some().into(),
                     happened.as_mut_ptr().cast(),
-                    3,
+                    5,
                     timeout.as_ref().map_or(ptr::null(), ptr::from_ref),
                 )
             };
@@ -320,6 +352,11 @@ mod other {
     use super::Event;
     use crossterm::event::{self, KeyEventKind};
     use std::{collections::VecDeque, io, time::Duration};
+
+    /// There are no signals here
+    pub const fn stopped_by() -> Option<i32> {
+        None
+    }
 
     #[derive(Default)]
     pub struct Events {
