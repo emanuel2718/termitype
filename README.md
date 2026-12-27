@@ -173,15 +173,14 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--theme <THEME>`            | The theme of the application                                                                    |
 | `--ascii <ASCII>`            | The ASCII art used in the `Neofetch` results                                                    |
 | `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
-| `--picker <STYLE>`           | Picker style variant: quake, telescope, ivy, minimal                                            |
 | `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
 | `--race <OPPONENT>`          | Who to race against, see [Racing](#racing)                                                      |
 | `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
 | `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
-| `--no-save`                  | Do not save tests results                                                                       |
-| `--no-animations`            | Show every change at once instead of animating it                                               |
+| `--no-save`                  | Do not save tests results this time                                                             |
+| `--no-animations`            | Show every change at once instead of animating it this time                                     |
 | `--reset`                    | Resets everything back to default state                                                         |
 
 ### Examples

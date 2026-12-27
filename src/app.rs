@@ -9,7 +9,7 @@ use crate::{
     handler::AppHandler,
     input::{Input, InputContext},
     leaderboard::Leaderboard,
-    log_debug, log_error, log_info,
+    log_debug, log_error,
     menu::{Menu, MenuAction},
     modal::Modal,
     notifications, notify_error, notify_info,
@@ -517,8 +517,7 @@ impl App {
             return;
         }
         if !self.config.can_save_results() {
-            // QUESTION: should we notify here that we are not storing the results due to the option of `no_save`?
-            log_info!("DB: Not saving test result to local database due to `--no-save` flag");
+            notify_info!("not saved, saving is off");
             return;
         }
         if self.is_too_short() {
@@ -752,6 +751,20 @@ mod tests {
             assert_eq!(app.config.current_mode(), expected, "{key}");
         }
         assert!(app.tracker.is_typing());
+    }
+
+    #[test]
+    fn test_arrows_keep_your_own_words() {
+        let mut input = Input::new();
+        let mut app = app_with_db("zebra yak");
+        for key in [KeyCode::Right, KeyCode::Left, KeyCode::Up, KeyCode::Down] {
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            handle_key_event(&mut input, &mut app, event).unwrap();
+            assert_eq!(app.lexicon.words, "zebra yak");
+        }
+        // it takes a choice in the menu
+        app.handler.handle_set_words(&mut app, 25).unwrap();
+        assert_eq!(app.tracker.words.len(), 25);
     }
 
     fn app_with_db(words: &str) -> App {

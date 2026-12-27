@@ -289,6 +289,9 @@ impl AppHandler {
     }
 
     pub fn handle_switch_mode(self, app: &mut App) -> Result<(), AppError> {
+        if Self::has_own_words(app) {
+            return Ok(());
+        }
         let mode = match app.config.current_mode() {
             Mode::Time(_) => Mode::with_default_words(),
             Mode::Words(_) => Mode::with_default_time(),
@@ -299,6 +302,9 @@ impl AppHandler {
 
     /// Goes to the next or the previous one of the usual lengths of a test, and around at the end
     pub fn handle_cycle_length(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
+        if Self::has_own_words(app) {
+            return Ok(());
+        }
         let mode = app.config.current_mode();
         let lengths: Vec<usize> = mode_bar::values(mode).collect();
         let current = lengths
@@ -312,6 +318,15 @@ impl AppHandler {
             Mode::Words(_) => Mode::with_words(length),
         })?;
         app.restart()
+    }
+
+    /// A key that is so easy to press must not replace a text that nobody can bring back
+    fn has_own_words(app: &App) -> bool {
+        let has_own_words = app.config.cli.words.is_some();
+        if has_own_words {
+            notify_info!("your words stay, the menu has other tests");
+        }
+        has_own_words
     }
 
     pub fn handle_set_language(self, app: &mut App, lang: String) -> Result<(), AppError> {

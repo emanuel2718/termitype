@@ -56,8 +56,8 @@ pub struct Cli {
     #[arg(long = "cursor", value_name = "STYLE")]
     pub cursor: Option<String>,
 
-    /// Picker style variant: quake, telescope, ivy, minimal
-    #[arg(long = "picker", value_name = "STYLE")]
+    /// There is only one style by now. Still accepted, so that nobody has to change their alias
+    #[arg(long = "picker", value_name = "STYLE", hide = true)]
     pub picker: Option<String>,
 
     /// Results style variant: minimal, neofetch, graph
@@ -94,11 +94,11 @@ pub struct Cli {
     #[arg(long = "hide-hostname")]
     pub hide_hostname: bool,
 
-    /// Do not save tests results
+    /// Do not save tests results this time
     #[arg(long = "no-save")]
     pub no_save: bool,
 
-    /// Show every change at once instead of animating it
+    /// Show every change at once instead of animating it this time
     #[arg(long = "no-animations")]
     pub no_animations: bool,
 
@@ -142,14 +142,8 @@ impl Cli {
         }
 
         if let Some(words) = &self.words
-            && !words.is_empty()
-            && words.trim().is_empty()
-        {
-            return Err("There is no word in the custom words".to_string());
-        }
-
-        if let Some(c) = &self.words
-            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT).contains(&c.len())
+            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT)
+                .contains(&words.split_whitespace().count())
         {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
@@ -245,9 +239,9 @@ mod tests {
     #[test]
     fn test_validate_words_should_respect_count_rules() {
         // good
-        let normal_text = "*".repeat(MAX_CUSTOM_WORD_COUNT);
+        let normal_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT);
         let empty_text = "".to_string();
-        let long_text = "*".repeat(MAX_CUSTOM_WORD_COUNT + 1);
+        let long_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT + 1);
         let cli = Cli {
             time: None,
             words: Some(normal_text),

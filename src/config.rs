@@ -296,6 +296,8 @@ pub struct Config {
     pub cli: Cli,
     state: ConfigState,
     persistence: Persistence,
+    /// As long as there are words from the command line. It is not what the next session starts with
+    own_words_mode: Option<Mode>,
 }
 
 impl Config {
@@ -303,6 +305,7 @@ impl Config {
         let persistence = Persistence::new()?;
         let mut config = Self {
             cli: cli.clone(),
+            own_words_mode: None,
             state: Self::load_state(&persistence)?,
             persistence,
         };
@@ -348,10 +351,10 @@ impl Config {
             self.state.mode = Mode::with_words(count)
         }
 
-        if let Some(words_str) = &cli.words {
-            let word_count = words_str.split_whitespace().count();
-            self.state.mode = Mode::with_words(word_count);
-        }
+        self.own_words_mode = cli
+            .words
+            .as_ref()
+            .map(|words| Mode::with_words(words.split_whitespace().count()));
 
         if let Some(theme_str) = &cli.theme {
             if let Some(name) = find_theme(theme_str) {
@@ -414,14 +417,6 @@ impl Config {
             self.state.hide_hostname = true;
         }
 
-        if cli.no_save {
-            self.state.no_save = true;
-        }
-
-        if cli.no_animations {
-            self.state.hide_animations = true;
-        }
-
         if let Some(lines) = cli.visible_lines {
             self.state.lines = lines;
         }
@@ -442,7 +437,7 @@ impl Config {
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.state.mode
+        self.own_words_mode.unwrap_or(self.state.mode)
     }
 
     pub fn current_language(&self) -> String {
@@ -510,6 +505,7 @@ impl Config {
 
     pub fn change_mode(&mut self, mode: Mode) -> Result<()> {
         self.cli.clear_custom_words_flag();
+        self.own_words_mode = None;
         self.state.mode = mode;
         Ok(())
     }
@@ -542,12 +538,14 @@ impl Config {
         self.state.hide_hostname
     }
 
-    pub fn should_hide_animations(&self) -> bool {
-        self.state.hide_animations
+    /// The option is only for this session
+    pub const fn should_hide_animations(&self) -> bool {
+        self.cli.no_animations || self.state.hide_animations
     }
 
-    pub fn can_save_results(&self) -> bool {
-        !self.state.no_save
+    /// The option is only for this session, or else all later results would be lost too
+    pub const fn can_save_results(&self) -> bool {
+        !(self.cli.no_save || self.state.no_save)
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
@@ -558,8 +556,8 @@ impl Config {
             Setting::LiveWPM => !self.state.hide_live_wpm,
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
-            Setting::SaveResults => !self.state.no_save,
-            Setting::Animations => !self.state.hide_animations,
+            Setting::SaveResults => self.can_save_results(),
+            Setting::Animations => !self.should_hide_animations(),
         }
     }
 
@@ -572,8 +570,14 @@ impl Config {
             Setting::LiveWPM => self.state.hide_live_wpm = !self.state.hide_live_wpm,
             Setting::ShowNotifications => self.state.hide_notifications = !self.state.hide_notifications,
             Setting::ShowHostname => self.state.hide_hostname = !self.state.hide_hostname,
-            Setting::SaveResults => self.state.no_save = !self.state.no_save,
-            Setting::Animations => self.state.hide_animations = !self.state.hide_animations,
+            Setting::SaveResults => {
+                self.state.no_save = self.can_save_results();
+                self.cli.no_save = false;
+            }
+            Setting::Animations => {
+                self.state.hide_animations = !self.should_hide_animations();
+                self.cli.no_animations = false;
+            }
         };
         Ok(())
     }
@@ -680,6 +684,32 @@ mod tests {
     }
 
     #[test]
+    fn test_options_for_a_single_session() {
+        let cli = Cli {
+            no_save: true,
+            no_animations: true,
+            ..Default::default()
+        };
+        let mut config = Config {
+            cli: cli.clone(),
+            ..Default::default()
+        };
+        config.apply_cli_args(cli);
+        assert!(!config.can_save_results() && config.should_hide_animations());
+        assert!(!config.state.no_save && !config.state.hide_animations);
+
+        // what is chosen in the menu counts from then on
+        for is_enabled in [true, false, true] {
+            for setting in [Setting::SaveResults, Setting::Animations] {
+                config.toggle(&setting).unwrap();
+                assert_eq!(config.is_enabled(setting), is_enabled);
+            }
+            assert_eq!(config.state.no_save, !is_enabled);
+            assert_eq!(config.state.hide_animations, !is_enabled);
+        }
+    }
+
+    #[test]
     fn test_change_mode() {
         let mut config = Config::default();
 
@@ -750,6 +780,8 @@ mod tests {
         config.apply_cli_args(cli);
 
         assert_eq!(config.current_mode(), Mode::Words(3));
+        // the next session is about something else
+        assert_eq!(config.state.mode, Mode::default());
     }
 
     #[test]
