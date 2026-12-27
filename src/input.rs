@@ -61,10 +61,10 @@ impl Input {
             return Self::wrap_input_result(Action::Restart, true);
         }
 
-        if self.is_typing_input(event, &ctx) {
-            if let Some(c) = event.code.as_char() {
-                return Self::wrap_input_result(Action::Input(c), false);
-            }
+        if self.is_typing_input(event, &ctx)
+            && let Some(c) = event.code.as_char()
+        {
+            return Self::wrap_input_result(Action::Input(c), false);
         }
 
         let keymap = match ctx {

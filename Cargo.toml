@@ -5,7 +5,7 @@ description = "Terminal-based typing test inspired by a certain typing test you 
 license = "GPL-3.0"
 version = "0.0.11"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.89"
 categories = ["command-line-utilities", "games"]
 keywords = ["tui", "cli", "typing", "game"]
 repository = "https://github.com/emanuel2718/termitype.git"
@@ -83,7 +83,8 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 # without `clock`, see `local_time` in src/db.rs
 chrono = { version = "0.4.41", default-features = false, features = ["now", "serde"] }
-rusqlite = { version = "0.36.0", features = ["bundled"] }
+# `fallible_uint` is for counts, which SQLite only knows as signed numbers
+rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 unicode-width = "0.2"
 
 # for keys and signals, see src/terminal.rs and src/desktop.rs. crossterm needs it anyway
