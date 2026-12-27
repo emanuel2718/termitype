@@ -483,6 +483,13 @@ mod decode {
                 _ => Decoded::Nothing(4),
             };
         }
+        // the mouse, from a terminal that only knows the old way: a button and a place, one byte each
+        if let [b'M', rest @ ..] = bytes {
+            return match rest {
+                [_, _, _, ..] => Decoded::Nothing(6),
+                _ => Decoded::Incomplete,
+            };
+        }
         let Some(end) = bytes.iter().position(|byte| (0x40..=0x7e).contains(byte)) else {
             return Decoded::Incomplete;
         };
@@ -658,6 +665,22 @@ mod decode {
             assert_eq!(decode_all(b"\x1b[?62;22c\x1b[24;80R\x1b[I"), []);
         }
 
+        #[test]
+        fn test_mouse_does_nothing() {
+            // a click, the wheel in both directions and with a key held down, and the old way
+            for bytes in [
+                &b"\x1b[<0;10;5M\x1b[<0;10;5m"[..],
+                b"\x1b[<64;10;5M\x1b[<65;199;60M\x1b[<68;1;1M",
+                b"\x1b[M A!\x1b[Ma\xff\xfe",
+            ] {
+                assert_eq!(decode_all(bytes), [], "{bytes:?}");
+            }
+            // what comes after it still counts
+            let events = decode_all(b"\x1b[<64;10;5Ma\x1b[M`~~b");
+            let letters = ['a', 'b'].map(|chr| press(KeyModifiers::NONE, KeyCode::Char(chr)));
+            assert_eq!(events, letters);
+        }
+
         /// A connection may split what belongs together anywhere but after the first byte, because
         /// that is a key of its own
         #[test]
@@ -668,6 +691,8 @@ mod decode {
                 "\x1b[1;5C",
                 "\x1bOA",
                 "\x1b[3~",
+                "\x1b[<64;10;5M",
+                "\x1b[M A!",
                 "\x1b_Gi=7;OK\x1b\\",
             ] {
                 let bytes = bytes.as_bytes();

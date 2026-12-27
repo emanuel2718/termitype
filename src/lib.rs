@@ -66,6 +66,17 @@ pub fn start() -> anyhow::Result<()> {
 /// Undoes `Screen::set_terminal_colors`
 const RESET_COLORS: &str = "\x1b]111\x1b\\\x1b]112\x1b\\";
 
+/// Asks for clicks and the wheel, which then do nothing. Most terminals send arrow keys for the wheel
+/// otherwise, and those change the settings. Movements of the mouse would only wake us up
+#[cfg(unix)]
+const CAPTURE_MOUSE: Print<&str> = Print("\x1b[?1000h\x1b[?1006h");
+#[cfg(unix)]
+const RELEASE_MOUSE: Print<&str> = Print("\x1b[?1006l\x1b[?1000l");
+#[cfg(not(unix))]
+const CAPTURE_MOUSE: crossterm::event::EnableMouseCapture = crossterm::event::EnableMouseCapture;
+#[cfg(not(unix))]
+const RELEASE_MOUSE: crossterm::event::DisableMouseCapture = crossterm::event::DisableMouseCapture;
+
 /// Prepares the terminal for the app and restores it at the end, no matter how that comes about
 struct TerminalGuard;
 
@@ -83,6 +94,7 @@ impl TerminalGuard {
         execute!(
             io::stdout(),
             EnterAlternateScreen,
+            CAPTURE_MOUSE,
             config.current_cursor_variant().to_crossterm()
         )?;
         Ok(guard)
@@ -98,6 +110,7 @@ impl TerminalGuard {
             } else {
                 ""
             }),
+            RELEASE_MOUSE,
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,
             Print(RESET_COLORS),
