@@ -28,7 +28,10 @@ use crate::{
     variants::CursorVariant,
 };
 use anyhow::Result;
-use crossterm::{event::KeyEvent, execute, terminal};
+use crossterm::{
+    event::{KeyCode, KeyEvent},
+    execute, terminal,
+};
 use rand::seq::SliceRandom;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
@@ -91,6 +94,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
         {
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
+                Event::Pasted(chr) => handle_pasted_char(&mut input, &mut app, chr)?,
                 Event::CanShowImages(false) => false,
                 Event::Color(code, color) => {
                     colors::answer(code, color);
@@ -197,6 +201,17 @@ fn handle_key_event(
 
     actions::handle_action(app, input_result.action)?;
     Ok(true)
+}
+
+/// Pasting is fine where something is entered or searched for. Anywhere else it does nothing, and in a
+/// test least of all
+fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<bool, AppError> {
+    match app.resolve_input_context() {
+        InputContext::Modal | InputContext::Menu { searching: true } => {
+            handle_key_event(input, app, KeyCode::Char(chr).into())
+        }
+        _ => Ok(false),
+    }
 }
 
 #[derive(Debug)]
@@ -524,7 +539,9 @@ impl App {
         // if self.config.cli.words.is_some() {
         //     self.config.cli.clear_custom_words_flag();
         // }
-        self.is_repeated = false;
+        // your own words are the same every time, so they only count until you have typed any of them
+        let has_seen_text = self.is_repeated || !self.tracker.is_idle();
+        self.is_repeated = self.config.has_own_words() && has_seen_text;
         self.is_practice = false;
         self.lexicon.regenerate(&self.config)?;
         self.start_over();
@@ -890,6 +907,68 @@ mod tests {
         let race = app.race.as_ref().unwrap();
         assert_eq!(race.racers.len(), 1);
         assert!(race.racers[0].is_ghost && !race.has_track);
+    }
+
+    #[test]
+    fn test_own_words_count_once() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        // nobody has typed any of it yet
+        app.restart().unwrap();
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        for _ in 0..2 {
+            app.restart().unwrap();
+            finish(&mut app, &words.replace("two", "twx"));
+            assert!(!app.save_pending_results());
+        }
+        // not even if it was something else in between
+        app.practice_missed_words().unwrap();
+        assert!(app.is_practice());
+        app.restart().unwrap();
+        app.restart().unwrap();
+        finish(&mut app, words);
+        assert!(!app.save_pending_results());
+
+        // other words are new ones
+        app.handler.handle_set_words(&mut app, 10).unwrap();
+        let text = app.lexicon.words.clone();
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+        app.restart().unwrap();
+        let text = app.lexicon.words.clone();
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+    }
+
+    #[test]
+    fn test_own_words_count_once_even_if_the_first_try_was_given_up() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        app.type_char('o');
+        app.restart().unwrap();
+        finish(&mut app, words);
+        assert!(!app.save_pending_results());
+    }
+
+    #[test]
+    fn test_pasting_only_works_where_something_is_entered() {
+        let mut input = Input::new();
+        let mut app = app_with_db("one two");
+        for chr in "one".chars() {
+            assert!(!handle_pasted_char(&mut input, &mut app, chr).unwrap());
+        }
+        assert!(app.tracker.is_idle());
+        app.type_char('o');
+        assert!(!handle_pasted_char(&mut input, &mut app, 'n').unwrap());
+        assert_eq!(app.tracker.typed_text, "o");
+
+        let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
+        handle_key_event(&mut input, &mut app, ctrl_p).unwrap();
+        for chr in "dracula".chars() {
+            assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
+        }
+        assert_eq!(app.menu.search_query(), "dracula");
     }
 
     #[test]

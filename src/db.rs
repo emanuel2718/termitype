@@ -1,6 +1,6 @@
 use crate::{
     common::filesystem::config_dir,
-    config::{Config, ModeKind, Setting},
+    config::{CUSTOM_LANGUAGE, Config, ModeKind, Setting},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     error::{AppError, AppResult},
     log_debug, log_info,
@@ -63,12 +63,42 @@ impl TestSettings {
         Self {
             mode_kind: mode.kind().to_display(),
             mode_value: mode.value() as i32,
-            language: config.current_language(),
+            language: stored_language(config),
             numbers: config.is_enabled(Setting::Numbers),
             symbols: config.is_enabled(Setting::Symbols),
             punctuation: config.is_enabled(Setting::Punctuation),
         }
     }
+}
+
+/// The language of a result, and which text it was if it is one of your own. Two of them have nothing in
+/// common but their length.
+///
+/// Up to 0.0.11 nothing but `Custom` was stored. Nobody knows which text that was, so those are not
+/// compared to anything.
+fn stored_language(config: &Config) -> String {
+    match &config.cli.words {
+        Some(words) => format!("{CUSTOM_LANGUAGE} {:016x}", fingerprint(words)),
+        None => config.current_language(),
+    }
+}
+
+/// Nobody wants to see the number
+fn shown_language(stored: String) -> String {
+    match stored.strip_prefix(CUSTOM_LANGUAGE) {
+        Some(rest) if rest.starts_with(' ') => CUSTOM_LANGUAGE.to_string(),
+        _ => stored,
+    }
+}
+
+/// FNV-1a. The one from the standard library may change with any version of Rust, but this is stored
+fn fingerprint(words: &str) -> u64 {
+    words
+        .split_whitespace()
+        .flat_map(|word| word.bytes().chain([b' ']))
+        .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        })
 }
 
 /// Restricts a query to results with the same settings. Goes with `same_settings_params`
@@ -197,7 +227,7 @@ fn read_result(row: &rusqlite::Row) -> rusqlite::Result<LeaderboardResult> {
         id: Some(row.get(0)?),
         mode_kind: row.get(1)?,
         mode_value: row.get(2)?,
-        language: row.get(3)?,
+        language: shown_language(row.get(3)?),
         wpm: row.get::<_, f64>(4)?.round() as u16,
         raw_wpm: row.get::<_, f64>(5).unwrap_or(0.0).round() as u16,
         accuracy: row.get(6)?,
@@ -407,7 +437,7 @@ impl Db {
             id: None,
             mode_kind: current_mode.kind().to_display(),
             mode_value: current_mode.value() as i32,
-            language: config.current_language(),
+            language: stored_language(config),
             wpm: summary.wpm.round() as u16,
             raw_wpm: summary.raw_wpm().round() as u16,
             accuracy: (summary.accuracy * 100.0) as u16,
@@ -783,7 +813,7 @@ pub fn reset_database() -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    use crate::config::Mode;
+    use crate::{cli::Cli, config::Mode};
     use rand::Rng;
     use rusqlite::OpenFlags;
 
@@ -1066,6 +1096,49 @@ mod tests {
         }
         db.reset().unwrap();
         assert_eq!(db.history(&settings).unwrap(), History::default());
+    }
+
+    #[test]
+    fn test_own_words_are_only_compared_to_the_same_ones() {
+        let with_words = |words: &str| {
+            let mut config = Config::default();
+            config.apply_cli_args(Cli {
+                words: Some(words.to_string()),
+                ..Cli::default()
+            });
+            config.cli.words = Some(words.to_string());
+            config
+        };
+        let words = "one two three four five six seven eight nine ten";
+        let config = with_words(words);
+        let mut db = create_test_db();
+        // from before there was a way to tell
+        db.insert_test_result("Words", 10, "Custom", 300, 100);
+        assert_eq!(db.best_wpm(&TestSettings::new(&config)).unwrap(), None);
+
+        let mut result =
+            Db::build_result(&config, &Tracker::new(words.to_string(), Mode::Words(10)));
+        result.wpm = 80;
+        db.write_result(result).unwrap();
+        let best = |words: &str| db.best_wpm(&TestSettings::new(&with_words(words))).unwrap();
+        assert_eq!(best(words), Some(80));
+        assert_eq!(best(&words.replace(' ', "\n  ")), Some(80));
+        assert_eq!(best(&words.replace("ten", "zen")), None);
+        assert_eq!(
+            best("onet wo three four five six seven eight nine ten"),
+            None
+        );
+
+        let shown = db.query_data(&LeaderboardQuery::default()).unwrap().data;
+        assert!(shown.iter().all(|result| result.language == "Custom"));
+    }
+
+    /// It is stored, so it must never change
+    #[test]
+    fn test_fingerprint() {
+        assert_eq!(fingerprint(""), 0xcbf2_9ce4_8422_2325);
+        assert_eq!(fingerprint("a"), fingerprint(" a\n"));
+        assert_eq!(fingerprint("a"), 0x089c_0207_b545_2844);
     }
 
     #[test]

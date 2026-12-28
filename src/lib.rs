@@ -75,6 +75,17 @@ pub fn start() -> anyhow::Result<()> {
 const CAPTURE_MOUSE: Print<&str> = Print("\x1b[?1000h\x1b[?1006h");
 #[cfg(unix)]
 const RELEASE_MOUSE: Print<&str> = Print("\x1b[?1006l\x1b[?1000l");
+/// Asks for a mark around everything that is pasted, so that it does not look like typing
+#[cfg(unix)]
+const MARK_PASTES: Print<&str> = Print("\x1b[?2004h");
+#[cfg(unix)]
+const DO_NOT_MARK_PASTES: Print<&str> = Print("\x1b[?2004l");
+// crossterm only knows keys there, and never where they come from
+#[cfg(not(unix))]
+const MARK_PASTES: Print<&str> = Print("");
+#[cfg(not(unix))]
+const DO_NOT_MARK_PASTES: Print<&str> = Print("");
+
 #[cfg(not(unix))]
 const CAPTURE_MOUSE: crossterm::event::EnableMouseCapture = crossterm::event::EnableMouseCapture;
 #[cfg(not(unix))]
@@ -98,6 +109,7 @@ impl TerminalGuard {
             io::stdout(),
             EnterAlternateScreen,
             CAPTURE_MOUSE,
+            MARK_PASTES,
             config.current_cursor_variant().to_crossterm()
         )?;
         Ok(guard)
@@ -113,6 +125,7 @@ impl TerminalGuard {
             } else {
                 ""
             }),
+            DO_NOT_MARK_PASTES,
             RELEASE_MOUSE,
             LeaveAlternateScreen,
             SetCursorStyle::DefaultUserShape,

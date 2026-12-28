@@ -22,7 +22,8 @@ A result is shown but not saved if
 
 - the test is shorter than 15 seconds or 10 words,
 - you typed nothing in the last 5 seconds, or
-- you repeated a test with the same words.
+- you repeated a test with the same words. Your own words are the same every time, so they count once
+  each time you start termitype.
 
 ## Typing
 
@@ -34,6 +35,8 @@ A result is shown but not saved if
 - `Backspace` goes back to the previous word if there is a mistake in it, but not if it is right.
 - `Ctrl+Backspace`, `Ctrl+W` and `Alt+Backspace` delete the word. `Ctrl+H` does too, as that is what many
   terminals send for the first one.
+- Pasting does nothing during a test. On Windows and in terminals that do not tell what is pasted
+  (bracketed paste) it still looks like typing.
 - A word takes up to 20 extra letters, 21 if a space follows it. An extra letter that would push the word
   to the next line is ignored.
 - A word that you leave with a mistake is underlined, also if the only mistake is extra letters.
@@ -74,7 +77,7 @@ A result is shown but not saved if
 - **Practicing missed words.** Each of them comes four times, up to 50 words in total. The result is not
   saved.
 - **Your own words.** `--words` takes any text, and the result says `Custom`. Whitespace between the words
-  does not matter, as there is no way to type it.
+  does not matter, as there is no way to type it. Each text has a best result and ghosts of its own.
 - **Symbols.** `--symbols` does not exist in Monkeytype.
 - **Spanish.** With punctuation, sentences can also end with a full stop.
 - **The caret.** It is faster: most of the way takes 40 ms. In Monkeytype it takes 85 to 100 ms.

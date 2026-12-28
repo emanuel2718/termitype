@@ -322,7 +322,7 @@ impl AppHandler {
 
     /// A key that is so easy to press must not replace a text that nobody can bring back
     fn has_own_words(app: &App) -> bool {
-        let has_own_words = app.config.cli.words.is_some();
+        let has_own_words = app.config.has_own_words();
         if has_own_words {
             notify_info!("your words stay, the menu has other tests");
         }

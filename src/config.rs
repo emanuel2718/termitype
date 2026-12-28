@@ -235,6 +235,9 @@ pub struct ConfigState {
     pub race: Opponent,
 }
 
+/// The language of `--words`
+pub const CUSTOM_LANGUAGE: &str = "Custom";
+
 const fn default_line_count() -> u8 {
     DEFAULT_LINE_COUNT
 }
@@ -440,9 +443,14 @@ impl Config {
         self.own_words_mode.unwrap_or(self.state.mode)
     }
 
+    /// Whether the text of the test is from `--words`
+    pub const fn has_own_words(&self) -> bool {
+        self.cli.words.is_some()
+    }
+
     pub fn current_language(&self) -> String {
-        if self.cli.words.is_some() {
-            "Custom".to_string()
+        if self.has_own_words() {
+            CUSTOM_LANGUAGE.to_string()
         } else {
             self.state
                 .language
