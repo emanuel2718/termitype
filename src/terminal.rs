@@ -11,6 +11,8 @@ use std::{io, time::Duration};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     Key(KeyEvent),
+    /// A character of a text that was pasted. Nobody typed it, so it must not count as that
+    Pasted(char),
     /// Whether the terminal can show images. There is no answer if it does not even know what that is
     CanShowImages(bool),
     /// The color of the background or of the cursor. See `tui::colors`
@@ -49,6 +51,11 @@ mod unix {
     /// Longer than any key or answer
     const MAX_PENDING: usize = 256;
 
+    /// What the terminal puts around a text that is pasted, because we ask for it
+    const PASTE_START: &[u8] = b"\x1b[200~";
+    const PASTE_END: &[u8] = b"\x1b[201~";
+    const CTRL_C: u8 = 0x03;
+
     /// How long to wait for the rest of a key
     const MAX_SPLIT: Duration = Duration::from_millis(20);
 
@@ -81,6 +88,8 @@ mod unix {
         end: usize,
         /// Since when there is an escape character after the end. See `hold_back`
         held_since: Option<Instant>,
+        /// Between the start and the end of a text that is pasted
+        is_pasting: bool,
         sleep: Sleep,
     }
 
@@ -117,8 +126,14 @@ mod unix {
                 start: 0,
                 end: 0,
                 held_since: None,
+                is_pasting: false,
                 sleep,
             })
+        }
+
+        #[cfg(test)]
+        pub const fn is_pasting(&self) -> bool {
+            self.is_pasting
         }
 
         #[cfg(test)]
@@ -129,6 +144,7 @@ mod unix {
                 start: 0,
                 end: 0,
                 held_since: None,
+                is_pasting: false,
                 // SAFETY: a set without any signals is all zeros
                 sleep: Sleep::Pselect(unsafe { std::mem::zeroed() }),
             }
@@ -192,20 +208,71 @@ mod unix {
             }
         }
 
-        /// What arrived and is not decoded yet
+        /// The keys that arrived and are not decoded yet
         pub fn pending(&self) -> &[u8] {
+            if self.is_pasting { &[] } else { self.rest() }
+        }
+
+        fn rest(&self) -> &[u8] {
             &self.buffer[self.start..self.end]
         }
 
         pub fn take(&mut self) -> Option<Event> {
             loop {
-                match decode(self.pending()) {
+                if self.is_pasting {
+                    if let Some(chr) = self.take_pasted() {
+                        return Some(Event::Pasted(chr));
+                    }
+                    if self.is_pasting {
+                        return None;
+                    }
+                }
+                if self.rest().starts_with(PASTE_START) {
+                    self.start += PASTE_START.len();
+                    self.is_pasting = true;
+                    continue;
+                }
+                match decode(self.rest()) {
                     Decoded::Event(length, event) => {
                         self.start += length;
                         return Some(event);
                     }
                     Decoded::Nothing(length) => self.start += length,
                     Decoded::Incomplete => return None,
+                }
+            }
+        }
+
+        /// The next character of a text that is pasted. None if it is over or if the rest did not
+        /// arrive yet.
+        fn take_pasted(&mut self) -> Option<char> {
+            loop {
+                let rest = self.rest();
+                match *rest.first()? {
+                    _ if rest.starts_with(PASTE_END) => {
+                        self.start += PASTE_END.len();
+                        self.is_pasting = false;
+                        return None;
+                    }
+                    _ if PASTE_END.starts_with(rest) => return None,
+                    // the way out if the end got lost
+                    CTRL_C => {
+                        self.is_pasting = false;
+                        return None;
+                    }
+                    byte if byte.is_ascii_control() => self.start += 1,
+                    _ => match decode(rest) {
+                        Decoded::Event(length, event) => {
+                            self.start += length;
+                            if let Event::Key(key) = event
+                                && let Some(chr) = key.code.as_char()
+                            {
+                                return Some(chr);
+                            }
+                        }
+                        Decoded::Nothing(length) => self.start += length,
+                        Decoded::Incomplete => return None,
+                    },
                 }
             }
         }
@@ -357,6 +424,55 @@ mod tests {
         // on its own there is nothing to wait for
         writer.write_all(b"\x1b").unwrap();
         assert_eq!(take_all(&mut events), [KeyCode::Esc]);
+    }
+
+    /// Whatever is pasted, and wherever the connection splits it, none of it is a key
+    #[test]
+    fn test_pasting_is_not_typing() {
+        let key = |chr| Event::Key(KeyCode::Char(chr).into());
+        let mut expected = vec![key('a')];
+        expected.extend("one ñ日[A".chars().map(Event::Pasted));
+        expected.push(key('b'));
+        let bytes = "a\x1b[200~one\r\t \x1bñ日\x1b[A\x1b[201~b".as_bytes();
+        for split in 1..=bytes.len() {
+            let (reader, mut writer) = pipe();
+            let mut events = Events::from_file(reader);
+            let mut taken = Vec::new();
+            for part in [&bytes[..split], &bytes[split..]] {
+                if part.is_empty() {
+                    continue;
+                }
+                writer.write_all(part).unwrap();
+                events.wait(Some(Duration::from_secs(5))).unwrap();
+                while let Some(event) = events.take() {
+                    taken.push(event);
+                }
+                if events.is_pasting() {
+                    assert!(events.pending().is_empty(), "it must not be echoed");
+                }
+            }
+            assert_eq!(taken, expected, "split at {split}");
+        }
+    }
+
+    #[test]
+    fn test_long_paste_and_a_lost_end() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        let mut text = b"\x1b[200~".to_vec();
+        text.extend(b"word ".repeat(1000));
+        writer.write_all(&text).unwrap();
+        let mut count = 0;
+        while count < 5000 {
+            events.wait(Some(Duration::from_secs(5))).unwrap();
+            while let Some(event) = events.take() {
+                assert!(matches!(event, Event::Pasted(_)));
+                count += 1;
+            }
+        }
+        // there has to be a way to quit
+        writer.write_all(b"\x03").unwrap();
+        assert_eq!(take_all(&mut events), [KeyCode::Char('c')]);
     }
 }
 
@@ -831,7 +947,7 @@ mod decode {
                 .into_iter()
                 .filter_map(|event| match event {
                     Event::Key(key) => Some(key.code),
-                    Event::CanShowImages(_) | Event::Color(..) => None,
+                    _ => None,
                 })
                 .collect();
             let expected = [
