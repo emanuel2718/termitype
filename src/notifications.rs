@@ -103,10 +103,16 @@ pub fn get_active_notifications() -> Vec<Notification> {
     }
 }
 
-pub fn has_any() -> bool {
-    get_notifications()
-        .lock()
-        .is_ok_and(|notifications| notifications.iter().any(|n| !n.is_expired()))
+/// Identifies what there is to show, by when the first and the last of them arrived. They come and
+/// go in the same order, so nothing in between can change if these two do not. None if there is
+/// nothing.
+pub fn shown() -> Option<(Instant, Instant)> {
+    let store = get_notifications();
+    let notifications = store.lock().ok()?;
+    let mut active = notifications.iter().filter(|n| !n.is_expired());
+    let first = active.next()?;
+    let last = active.next_back().unwrap_or(first);
+    Some((first.created_at, last.created_at))
 }
 
 /// Returns when the next notification disappears
@@ -295,10 +301,37 @@ mod tests {
     // }
 
     #[test]
-    fn test_has_any() {
+    fn test_shown_changes_with_the_notifications() {
         reset_notifications();
-        assert!(!has_any());
+        assert_eq!(shown(), None);
         notify(NotificationSeverity::Info, "test message");
-        assert!(has_any());
+        let first = shown();
+        assert!(first.is_some());
+        assert_eq!(shown(), first);
+
+        // the same message again is still another one, as it stays for longer
+        notify(NotificationSeverity::Info, "test message");
+        assert_ne!(shown(), first);
+        clear_notifications();
+        assert_eq!(shown(), None);
+    }
+
+    #[test]
+    fn test_shown_notices_when_one_of_many_expires() {
+        reset_notifications();
+        let now = Instant::now();
+        let store = get_notifications();
+        for age in [2, 1, 0] {
+            let mut notification = Notification::new("title", "msg", NotificationSeverity::Info);
+            notification.created_at = now - Duration::from_secs(age);
+            store.lock().unwrap().push(notification);
+        }
+        assert_eq!(shown(), Some((now - Duration::from_secs(2), now)));
+        store.lock().unwrap()[0].duration = Duration::ZERO;
+        assert_eq!(shown(), Some((now - Duration::from_secs(1), now)));
+        store.lock().unwrap()[1].duration = Duration::ZERO;
+        assert_eq!(shown(), Some((now, now)));
+        store.lock().unwrap()[2].duration = Duration::ZERO;
+        assert_eq!(shown(), None);
     }
 }

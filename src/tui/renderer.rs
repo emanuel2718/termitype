@@ -12,6 +12,7 @@ use crate::{
         motion::{self, Animation, ease_out},
         screen::{Frame, Ink, Screen},
     },
+    variants::ResultsVariant,
 };
 use ratatui::layout::Rect;
 use std::time::{Duration, Instant};
@@ -27,6 +28,8 @@ struct Scene {
     typing_area: Rect,
     track_area: Rect,
     theme_revision: u64,
+    /// The notifications next to the text. See `notifications::shown`
+    toasts: Option<(Instant, Instant)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,18 +95,24 @@ impl Renderer {
 
     pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
         let theme = theme::current_theme();
-        let is_only_typing =
-            app.tracker.is_typing() && !app.is_anything_open() && !notifications::has_any();
+        let is_only_typing = app.tracker.is_typing() && !app.is_anything_open();
+        let shown_toasts = if app.config.should_hide_notifications() {
+            None
+        } else {
+            notifications::shown()
+        };
 
         if is_only_typing
             && !self.is_frame_due(now)
             && let Some(scene) = self.scene
             && scene.screen_area == screen.area()
             && scene.theme_revision == theme.revision()
+            && scene.toasts == shown_toasts
+            && let Some(theme) = &self.shown_theme
         {
             screen.patch(|patch| {
-                let cursor = typing_area::render_changes(patch, app, &theme, scene.typing_area);
-                race_track::render_changes(patch, app, &theme, scene.track_area);
+                let cursor = typing_area::render_changes(patch, app, theme, scene.typing_area);
+                race_track::render_changes(patch, app, theme, scene.track_area);
                 cursor
             });
             return;
@@ -116,34 +125,37 @@ impl Renderer {
             _ => theme.as_ref().clone(),
         };
         let view = self.view(now);
-        screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
+        let mut toast_area = Rect::ZERO;
+        screen.draw(|frame| toast_area = draw_ui(frame, app, &shown_theme, &view));
         screen.set_terminal_colors(shown_theme.main(), shown_theme.bg());
         let is_animated = !app.config.should_hide_animations();
         let variant = is_animated.then(|| app.shown_cursor_variant());
         screen.set_caret_look(variant, shown_theme.main());
         self.shown_theme = Some(shown_theme);
 
-        let is_moving = [
-            &self.recolor,
-            &self.focus,
-            &self.appear,
-            &self.reveal,
-            &self.celebrate,
-        ]
-        .into_iter()
-        .any(Animation::is_running);
+        // this one shows everything at once, so all frames would be the same
+        let has_reveal = app.config.current_results_variant() != ResultsVariant::Neofetch;
+        let is_moving = [&self.recolor, &self.focus, &self.appear, &self.celebrate]
+            .into_iter()
+            .any(Animation::is_running)
+            || has_reveal && self.reveal.is_running();
         self.next_frame_at = is_moving.then(|| now + motion::FRAME_INTERVAL);
 
+        self.scene = None;
         let area = screen.area();
-        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| {
+        if is_only_typing && !layout::is_too_smol(area) {
             let layout = create_main_layout(area, app.config.current_line_count());
-            Scene {
-                screen_area: area,
-                typing_area: layout.text,
-                track_area: layout.track,
-                theme_revision: theme.revision(),
+            // changes would end up on top of what covers the text
+            if !toast_area.intersects(layout.live) {
+                self.scene = Some(Scene {
+                    screen_area: area,
+                    typing_area: layout.text,
+                    track_area: layout.track,
+                    theme_revision: theme.revision(),
+                    toasts: shown_toasts,
+                });
             }
-        });
+        }
     }
 
     /// Works out how the screen looks if the next key is the right one. See `Screen::prepare_echo`
@@ -153,8 +165,11 @@ impl Renderer {
             Some(moment) => moment.stage == Stage::Idle && !app.is_anything_open(),
             None => false,
         };
-        if is_text_visible && let Some(letter) = typing_area::next_letter(app) {
-            screen.prepare_echo(letter, Ink::new(theme::current_theme().fg()));
+        if is_text_visible
+            && let Some(theme) = &self.shown_theme
+            && let Some(letter) = typing_area::next_letter(app)
+        {
+            screen.prepare_echo(letter, Ink::new(theme.fg()));
         }
     }
 
@@ -252,14 +267,15 @@ impl Renderer {
     }
 }
 
-fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
+/// Draws all of it and returns the part that is covered by notifications
+fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Rect {
     let area = frame.area();
     fill(frame, area, theme.bg());
 
     // that's what she said
     if layout::is_too_smol(area) {
         render_size_warning(frame, theme);
-        return;
+        return Rect::ZERO;
     }
 
     let has_overlay = app.modal.is_some()
@@ -294,9 +310,10 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
     } else if app.menu.is_open() {
         picker::render(frame, app, theme, area);
     }
-    if !app.config.should_hide_notifications() {
-        toasts::render(frame, theme, area);
+    if app.config.should_hide_notifications() {
+        return Rect::ZERO;
     }
+    toasts::render(frame, theme, area)
 }
 
 /// Renders the text to type, and around it everything that is only there when nobody types:

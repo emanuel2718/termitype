@@ -25,6 +25,8 @@ pub struct AppLayout {
     pub track: Rect,
     /// What keys there are
     pub hints: Option<Rect>,
+    /// Everything that can change while somebody is typing
+    pub live: Rect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,12 +86,19 @@ pub fn create_main_layout(area: Rect, line_count: u8) -> AppLayout {
         height: end.saturating_sub(start),
         ..text
     };
+    // a text with fewer lines than there is space for starts further down
+    let live = Rect {
+        y: text.y + above,
+        height: text.height - above,
+        ..text
+    };
     AppLayout {
         text,
         title,
         mode_bar,
         track,
         hints,
+        live,
     }
 }
 
@@ -171,6 +180,9 @@ mod tests {
                 }
                 let track = layout.track;
                 assert!(track.is_empty() || track.y > bottom && track.bottom() <= area.bottom());
+                assert_eq!(layout.live.y, top);
+                assert_eq!(layout.live.union(track), layout.live);
+                assert_eq!(layout.live.intersection(layout.text), layout.live);
             }
         }
     }
