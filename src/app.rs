@@ -16,7 +16,7 @@ use crate::{
     race::{Goal, History, Race},
     replay::Replay,
     stats::Stats,
-    terminal::{Event, Events, first_of, stopped_by},
+    terminal::{Event, Events, first_of, is_terminal_app, stopped_by},
     theme,
     tracker::Tracker,
     tui::{
@@ -30,7 +30,6 @@ use crate::{
 use anyhow::Result;
 use crossterm::{event::KeyEvent, execute, terminal};
 use rand::seq::SliceRandom;
-use std::env;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
@@ -65,8 +64,8 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
     let mut events = Events::new()?;
     let (width, height) = terminal::size()?;
     let mut screen = Screen::new(width, height);
-    if env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal") {
-        screen.close_gaps();
+    if is_terminal_app() {
+        screen.adapt_to_terminal_app();
     }
 
     let mut knows_about_caret = false;

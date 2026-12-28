@@ -17,6 +17,11 @@ pub enum Event {
     Color(u8, (u8, u8, u8)),
 }
 
+/// Whether this is the terminal that comes with macOS, which needs a few things done differently
+pub fn is_terminal_app() -> bool {
+    std::env::var_os("TERM_PROGRAM").is_some_and(|name| name == "Apple_Terminal")
+}
+
 #[cfg(unix)]
 pub use unix::{Events, stopped_by};
 

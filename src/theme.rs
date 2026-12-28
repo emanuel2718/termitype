@@ -109,6 +109,11 @@ impl Roles {
     const GOOD_CONTRAST: f64 = 4.5;
     /// Two colors that are closer than this look the same
     const MIN_DIFFERENCE: u32 = 40 * 40;
+    /// What lies on top of the background is only a little different from it
+    const SURFACE_CONTRAST: f64 = 1.15;
+    /// Most of that is lost if something bright shines through a window with a dark theme, or the
+    /// other way around. The windows of Terminal.app are translucent in its newer profiles
+    const SURFACE_CONTRAST_IN_TERMINAL_APP: f64 = 1.25;
     /// For schemes without any color that stands out as a mistake
     const RED: Color = Color::Rgb(0xe0, 0x3c, 0x46);
 
@@ -146,12 +151,17 @@ impl Roles {
                 colorfulness(*color) >= *least && others.iter().all(|used| differs(*color, *used))
             })
             .map_or(text, |(_, color)| color);
+        let surface = if crate::terminal::is_terminal_app() {
+            Self::SURFACE_CONTRAST_IN_TERMINAL_APP
+        } else {
+            Self::SURFACE_CONTRAST
+        };
         Self {
             text,
             main,
             sub,
             faint: shade(text, 1.6),
-            surface: shade(text, 1.15),
+            surface: shade(text, surface),
             error,
             extra: shade(error, contrast(error, bg).sqrt().max(2.2)),
             success: hue(2),

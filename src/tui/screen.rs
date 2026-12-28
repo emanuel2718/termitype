@@ -19,7 +19,7 @@ use super::{
     caret::{Caret, Placement},
     colors,
 };
-use crate::variants::CursorVariant;
+use crate::{common::color::difference, variants::CursorVariant};
 use ratatui::{
     buffer::{Buffer, Cell},
     layout::{Position, Rect},
@@ -251,9 +251,11 @@ impl Screen {
         screen
     }
 
-    /// For terminals that take block characters from the font. See [`without_gap`]
-    pub const fn close_gaps(&mut self) {
-        self.encoder.has_gaps = true;
+    /// Terminal.app takes block characters from the font, see [`without_gap`]. And if its window is
+    /// translucent then colors that we set are not, so its background shows wherever it has the
+    /// right color anyway. Otherwise there would be an edge around everything.
+    pub const fn adapt_to_terminal_app(&mut self) {
+        self.encoder.is_terminal_app = true;
     }
 
     pub const fn area(&self) -> Rect {
@@ -400,10 +402,18 @@ impl Screen {
 
     /// Changes the colors of the cursor and of the space between the text and the edge of the
     /// window, which no cell can reach. Colors other than RGB stand for those of the terminal.
-    /// Terminals that can not do this ignore it.
+    /// Terminals that can not do this ignore it. Has to be followed by a complete frame.
     pub fn set_terminal_colors(&mut self, cursor: Color, background: Color) {
         if !self.encoder.has_colors {
             return;
+        }
+        let window = Some(background).filter(|color| matches!(color, Color::Rgb(..)));
+        if self.encoder.is_terminal_app && self.encoder.window != window {
+            self.encoder.window = window;
+            // some cells change with the window now and others do not, so all of them are sent again
+            for cell in &mut self.front.content {
+                cell.set_symbol("");
+            }
         }
         for (shown, color, code) in [
             (&mut self.cursor_color, cursor, colors::CURSOR),
@@ -512,25 +522,27 @@ fn cell_width(cell: &Cell) -> usize {
     }
 }
 
-/// Another way to draw the same block.
+/// Whether a color is so close to that of the window that it has to be the window. The box around
+/// the settings almost disappears behind a menu, for example. But a translucent window with a dark
+/// theme is a little brighter than its color, so such a box would be a dark one.
+pub fn is_like_window(color: Color, window: Color) -> bool {
+    const TOO_CLOSE: u32 = 8 * 8;
+    matches!(color, Color::Rgb(..)) && difference(color, window) < TOO_CLOSE
+}
+
+/// Another way to draw the same block, for Terminal.app.
 ///
 /// Most terminals draw blocks themselves, so that they fill their part of the cell. With those of a
 /// font there can be a gap above them, and then a block is not connected to what is in the row
-/// above. The background has no gaps. So this takes the background for the block, and draws the
-/// part that is not covered by it if that is at the bottom. Round corners become square ones.
+/// above. The background has no gaps. So this takes the background for the block. Round corners
+/// become square ones.
 fn without_gap(symbol: &str, pen: Pen) -> (&str, Pen) {
-    let rest = match symbol {
-        "█" | "▟" | "▙" | "▜" | "▛" => " ",
-        "▀" => "▄",
-        _ => return (symbol, pen),
-    };
-    // the colors of the terminal have no name that would work for both the text and the background
-    let is_drawable = rest == " " || pen.bg != Color::Reset;
-    if pen.fg == Color::Reset || !is_drawable {
+    let is_block = matches!(symbol, "█" | "▟" | "▙" | "▜" | "▛");
+    if !is_block || pen.fg == Color::Reset {
         return (symbol, pen);
     }
     let (fg, bg) = (pen.bg, pen.fg);
-    (rest, Pen { fg, bg, ..pen })
+    (" ", Pen { fg, bg, ..pen })
 }
 
 /// Produces escape sequences, and leaves out those that would not change anything
@@ -540,8 +552,10 @@ struct Encoder {
     at: Option<(u16, u16)>,
     pen: Pen,
     has_colors: bool,
-    /// Whether block characters end below the top of their row
-    has_gaps: bool,
+    /// See [`Screen::adapt_to_terminal_app`]
+    is_terminal_app: bool,
+    /// The background of the window, if we use it instead of setting the same color
+    window: Option<Color>,
     width: u16,
 }
 
@@ -572,7 +586,8 @@ impl Encoder {
             pen: Pen::DEFAULT,
             // https://no-color.org
             has_colors: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
-            has_gaps: false,
+            is_terminal_app: false,
+            window: None,
             width: 0,
         }
     }
@@ -595,8 +610,9 @@ impl Encoder {
         }
         self.move_to(x, y);
         let mut symbol = cell.symbol();
-        let is_pen_fine =
-            is_blank && self.pen.bg == cell.bg && !self.pen.modifier.intersects(VISIBLE_ON_BLANK);
+        let is_pen_fine = is_blank
+            && self.pen.bg == self.background(cell.bg)
+            && !self.pen.modifier.intersects(VISIBLE_ON_BLANK);
         if !is_pen_fine {
             let mut pen = Pen {
                 fg: cell.fg,
@@ -604,9 +620,10 @@ impl Encoder {
                 underline: cell.underline_color,
                 modifier: cell.modifier,
             };
-            if self.has_gaps && self.has_colors {
+            if self.is_terminal_app && self.has_colors {
                 (symbol, pen) = without_gap(symbol, pen);
             }
+            pen.bg = self.background(pen.bg);
             self.set_pen(pen);
         }
         self.out.extend_from_slice(symbol.as_bytes());
@@ -626,6 +643,14 @@ impl Encoder {
     fn push(&mut self, sequence: std::fmt::Arguments) {
         // writing to a Vec can not fail
         let _ = self.out.write_fmt(sequence);
+    }
+
+    /// The one to ask for, to get this color
+    fn background(&self, color: Color) -> Color {
+        match self.window {
+            Some(window) if is_like_window(color, window) => Color::Reset,
+            _ => color,
+        }
     }
 
     fn set_pen(&mut self, pen: Pen) {

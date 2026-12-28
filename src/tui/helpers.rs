@@ -1,4 +1,5 @@
 use crate::{
+    terminal::is_terminal_app,
     theme::Theme,
     tui::screen::{Canvas, Frame, Ink},
 };
@@ -81,9 +82,13 @@ pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
 }
 
 /// Clears an area and draws a box without lines. The first and the last row are half as high as
-/// the others, so that the space around the content looks the same on all sides.
+/// the others, so that the space around the content looks the same on all sides. Terminal.app can
+/// not draw the last one without a line above or below it, so there all of them have the same height.
 pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
     fill(frame, area, theme.surface());
+    if is_terminal_app() {
+        return;
+    }
     for (y, edge) in [(area.y, '▄'), (area.bottom().saturating_sub(1), '▀')] {
         let row = Rect::new(area.x, y, area.width, 1);
         fill(frame, row, theme.bg());
