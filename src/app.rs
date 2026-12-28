@@ -341,7 +341,9 @@ impl App {
         let Some((race, elapsed)) = self.race_time() else {
             return false;
         };
-        if race.time_to_next_move(elapsed) != Some(Duration::ZERO) {
+        // if everybody else is done there is still you, on the way to the end
+        let is_too_early = |wait: Duration| !wait.is_zero();
+        if race.time_to_next_move(elapsed).is_some_and(is_too_early) {
             return false;
         }
         let position = self.tracker.position();
@@ -953,6 +955,25 @@ mod tests {
             .unwrap();
         app.prepare_race(true);
         assert!(app.race.is_none());
+    }
+
+    #[test]
+    fn test_you_go_on_after_everybody_else_is_done() {
+        let mut app = app_with_db("one two");
+        let opponent = Opponent::Bot(Caste::Queen);
+        app.handler.handle_set_opponent(&mut app, opponent).unwrap();
+        app.prepare_race(true);
+        app.type_char('o');
+        let race = app.race.as_mut().unwrap();
+        race.advance(Duration::from_secs(60), 1);
+        assert_eq!(race.racers[0].place, Some(1));
+
+        assert!(!app.advance_race(), "nobody moved");
+        for (chr, position) in "ne tw".chars().zip(2..) {
+            app.type_char(chr);
+            assert!(app.advance_race());
+            assert_eq!(app.race.as_ref().unwrap().position, position);
+        }
     }
 
     #[test]
