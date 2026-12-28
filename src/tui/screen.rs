@@ -635,8 +635,21 @@ impl Encoder {
         let start = self.out.len();
         self.out.extend_from_slice(b"\x1b[");
 
+        // Terminal.app ignores the colons in the color of an underline. That makes it one number,
+        // which can be so large that it is taken for a 0, and that resets everything. So it comes
+        // first, and everything else is sent again.
+        let is_underline_new = self.has_colors && pen.underline != self.pen.underline;
+        let may_be_reset = is_underline_new && pen.underline != Color::Reset;
+        if is_underline_new {
+            self.push_color(pen.underline, UNDERLINE_COLOR);
+        }
+
         let removed = self.pen.modifier - pen.modifier;
-        let mut added = pen.modifier - self.pen.modifier;
+        let mut added = if may_be_reset {
+            pen.modifier
+        } else {
+            pen.modifier - self.pen.modifier
+        };
         if removed.intersects(Modifier::BOLD | Modifier::DIM) {
             // there is only one code to turn off both of them
             self.out.extend_from_slice(b"22;");
@@ -651,14 +664,11 @@ impl Encoder {
             }
         }
         if self.has_colors {
-            if pen.fg != self.pen.fg {
+            if may_be_reset || pen.fg != self.pen.fg {
                 self.push_color(pen.fg, 38);
             }
-            if pen.bg != self.pen.bg {
+            if may_be_reset || pen.bg != self.pen.bg {
                 self.push_color(pen.bg, 48);
-            }
-            if pen.underline != self.pen.underline {
-                self.push_color(pen.underline, UNDERLINE_COLOR);
             }
         }
 
@@ -676,7 +686,7 @@ impl Encoder {
         let index = match color {
             Color::Reset => return self.push(format_args!("{};", kind + 1)),
             // Not every terminal knows this one. With colons it is a single unknown parameter to
-            // them. With semicolons they would take the rest of it for dim or blinking text.
+            // most of them. With semicolons they would take the rest of it for dim or blinking text.
             Color::Rgb(r, g, b) if kind == UNDERLINE_COLOR => {
                 return self.push(format_args!("{kind}:2::{r}:{g}:{b};"));
             }
