@@ -2,7 +2,7 @@ use crate::{
     actions::{self, Action},
     builders::lexicon_builder::Lexicon,
     config::{Config, Mode},
-    constants::db_file,
+    constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
     desktop,
     error::{AppError, AppResult},
@@ -620,8 +620,16 @@ impl App {
     }
 
     fn is_too_short(&self) -> bool {
-        const MIN_TIME_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 15 };
-        const MIN_WORDS_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 10 };
+        const MIN_TIME_FOR_SAVING: usize = if cfg!(debug_assertions) {
+            1
+        } else {
+            MIN_SECONDS_TO_COUNT
+        };
+        const MIN_WORDS_FOR_SAVING: usize = if cfg!(debug_assertions) {
+            1
+        } else {
+            MIN_WORDS_TO_COUNT
+        };
         match self.config.current_mode() {
             Mode::Time(duration) => duration < MIN_TIME_FOR_SAVING,
             Mode::Words(count) => count < MIN_WORDS_FOR_SAVING,
