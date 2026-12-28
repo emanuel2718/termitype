@@ -68,6 +68,8 @@ pub struct Renderer {
     old_theme: Option<Theme>,
     next_frame_at: Option<Instant>,
     recolor: Animation,
+    /// When the theme changed the last time
+    recolored_at: Option<Instant>,
     focus: Animation,
     appear: Animation,
     reveal: Animation,
@@ -198,8 +200,17 @@ impl Renderer {
         }
 
         if last.theme_revision != moment.theme_revision {
-            self.old_theme = self.shown_theme.take();
-            self.recolor.start(now, motion::RECOLOR);
+            // whoever holds a key in the list wants to see the themes, and not a mix of them
+            let is_in_a_hurry = self
+                .recolored_at
+                .replace(now)
+                .is_some_and(|at| now.saturating_duration_since(at) < motion::RECOLOR);
+            if is_in_a_hurry {
+                self.recolor.stop();
+            } else {
+                self.old_theme = self.shown_theme.take();
+                self.recolor.start(now, motion::RECOLOR);
+            }
         }
         if last.stage != moment.stage || last.test_id != moment.test_id {
             self.reveal.stop();
