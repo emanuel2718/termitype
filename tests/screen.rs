@@ -24,6 +24,8 @@ struct Terminal {
     emulator: vt100::Parser,
     /// Bytes of the last update
     update: Vec<u8>,
+    /// Whether it reads colors like Terminal.app
+    ignores_colons: bool,
 }
 
 impl Terminal {
@@ -40,6 +42,7 @@ impl Terminal {
             screen: Screen::new(width, height),
             emulator: vt100::Parser::new(height, width, 0),
             update: Vec::new(),
+            ignores_colons: false,
         }
     }
 
@@ -60,7 +63,15 @@ impl Terminal {
             .render_at(&mut self.screen, &mut self.app, now);
         self.update.clear();
         self.screen.flush(&mut self.update).unwrap();
-        self.emulator.process(&self.update);
+        self.show(&self.update.clone());
+    }
+
+    fn show(&mut self, output: &[u8]) {
+        if self.ignores_colons {
+            self.emulator.process(&without_colons(output));
+        } else {
+            self.emulator.process(output);
+        }
     }
 
     fn type_str(&mut self, text: &str) {
@@ -76,7 +87,7 @@ impl Terminal {
         let mut echo = Vec::new();
         let typed = letter.to_string();
         let is_sent = self.screen.echo(typed.as_bytes(), &mut echo).unwrap();
-        self.emulator.process(&echo);
+        self.show(&echo);
         self.app.type_char(letter);
         self.render();
         is_sent
@@ -138,6 +149,31 @@ impl Terminal {
     }
 }
 
+/// Terminal.app leaves out colons, so that `58:2::203:87:97` is a single number. If that is too large
+/// it becomes 0, which resets all colors.
+fn without_colons(output: &[u8]) -> Vec<u8> {
+    let output = str::from_utf8(output).unwrap();
+    let mut parts = output.split("\x1b[");
+    let mut result = parts.next().unwrap().to_string();
+    for part in parts {
+        result.push_str("\x1b[");
+        match part.split_once('m') {
+            Some((colors, rest)) if colors.contains(':') => {
+                let numbers = colors.split(';').map(|number| {
+                    let digits = number.replace(':', "");
+                    let is_too_large = digits.parse::<u64>().unwrap() > u64::from(u32::MAX);
+                    if is_too_large { "0".into() } else { digits }
+                });
+                result.push_str(&numbers.collect::<Vec<_>>().join(";"));
+                result.push('m');
+                result.push_str(rest);
+            }
+            _ => result.push_str(part),
+        }
+    }
+    result.into_bytes()
+}
+
 fn to_vt100(color: Color) -> vt100::Color {
     match color {
         Color::Rgb(r, g, b) => vt100::Color::Rgb(r, g, b),
@@ -176,6 +212,7 @@ fn updates_add_up_to_a_full_redraw() {
             .collect();
         let size = (rng.random_range(35..120), rng.random_range(8..40));
         let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
+        terminal.ignores_colons = session % 3 == 0;
         terminal.render();
         terminal.assert_is_up_to_date(&format!("session {session}, start"));
 
@@ -327,6 +364,20 @@ fn updates_survive_pauses_and_resizes() {
     terminal.render();
     terminal.assert_is_up_to_date("other theme");
     theme::cancel_theme_preview();
+}
+
+#[test]
+fn a_typo_changes_no_other_colors() {
+    let _theme = use_theme();
+    let words = "no state than order great number many tell";
+    let mut terminal = Terminal::new(Some(words), Mode::with_words(8), (80, 24));
+    terminal.ignores_colons = true;
+    terminal.render();
+    let typed = "no state than order great numxxx many te";
+    for (at, letter) in typed.chars().enumerate() {
+        terminal.press(letter);
+        terminal.assert_is_up_to_date(&format!("letter {at}"));
+    }
 }
 
 #[test]
