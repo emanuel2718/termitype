@@ -10,7 +10,7 @@ use std::{
 use termitype::{
     app::{App, Record},
     cli::Cli,
-    config::{Config, Mode},
+    config::{Config, Mode, Setting},
     menu::MenuContext,
     theme,
     tui::{renderer::Renderer, screen::Screen},
@@ -604,6 +604,20 @@ fn themes_do_not_mix_while_a_key_is_held() {
     assert!(terminal.finish_animations() > 1);
     terminal.assert_is_up_to_date("the last one");
     theme::cancel_theme_preview();
+}
+
+#[test]
+fn animations_can_be_turned_on_later() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    for is_animated in [false, true] {
+        terminal.app.config.toggle(&Setting::Animations).unwrap();
+        terminal.render();
+        terminal.finish_animations();
+        terminal.app.restart().unwrap();
+        terminal.render();
+        assert_eq!(terminal.finish_animations() > 1, is_animated);
+    }
 }
 
 /// Keys do not wait for the animation, and the animation does not get in their way
