@@ -784,8 +784,7 @@ mod tests {
 
     #[test]
     fn test_toggling_leaderboard_should_pause_game() {
-        let config = Config::default();
-        let mut app = App::new(&config);
+        let mut app = app_with_db("hello");
         app.tracker.start_typing();
         app.tracker.type_char('h').unwrap();
 
@@ -801,7 +800,7 @@ mod tests {
 
     #[test]
     fn test_the_stats_lead_to_the_leaderboard() {
-        let mut app = App::new(&Config::default());
+        let mut app = app_with_db("hello");
         app.stats = Some(Stats::default());
         app.handler.handle_leaderboard_toggle(&mut app).unwrap();
         assert!(app.stats.is_none() && app.leaderboard.is_some());

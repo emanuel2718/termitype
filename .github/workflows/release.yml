@@ -1,6 +1,11 @@
 name: Release
 
 on:
+  # Changes to this file build everything, without a release
+  pull_request:
+    branches: ["main"]
+    paths: [".github/workflows/release.yml"]
+
   workflow_dispatch:
     inputs:
       tag_name:
@@ -23,27 +28,34 @@ env:
   CARGO_INCREMENTAL: 0
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     name: Build release binaries
     strategy:
+      # so that a single one can be tried again
+      fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # An old one, as programs need a glibc that is at least as new as the one they are built with
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             binary_extension: ""
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
             binary_extension: ""
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            binary_extension: ""
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary_extension: .exe
-          - os: macos-latest
+          # GitHub often has no free machine with Apple silicon, and these can build for it
+          - os: macos-15-intel
             target: x86_64-apple-darwin
             binary_extension: ""
-          - os: macos-latest
+          - os: macos-15-intel
             target: aarch64-apple-darwin
             binary_extension: ""
     runs-on: ${{ matrix.os }}
@@ -61,18 +73,29 @@ jobs:
         with:
           key: "release-${{ matrix.target }}"
 
-      - name: Install musl-tools (for musl target)
-        if: matrix.target == 'x86_64-unknown-linux-musl'
+      - name: Install musl-tools (for musl targets)
+        if: endsWith(matrix.target, '-musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
 
       - name: Build release binary
         run: cargo build --locked --release --target ${{ matrix.target }}
 
+      - name: Check that it starts
+        if: matrix.target != 'aarch64-apple-darwin'
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/termitype${{ matrix.binary_extension }}"
+          if [[ "$RUNNER_OS" == "Linux" ]]; then
+            docker run --rm -v "$PWD/$binary:/termitype:ro" debian:12 /termitype --version
+          else
+            "$binary" --version
+          fi
+
       - name: Create archive
         shell: bash
         run: |
           binary_name="termitype${{ matrix.binary_extension }}"
-          archive_name="termitype-${{ inputs.tag_name }}-${{ matrix.target }}"
+          archive_name="termitype-${{ inputs.tag_name || 'test' }}-${{ matrix.target }}"
 
           mkdir -p "$archive_name"
           cp "target/${{ matrix.target }}/release/$binary_name" "$archive_name/"
@@ -105,8 +128,11 @@ jobs:
   release:
     name: Create GitHub Release
     needs: build
+    if: github.event_name == 'workflow_dispatch'
     environment: release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 

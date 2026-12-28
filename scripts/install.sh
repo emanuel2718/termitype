@@ -33,7 +33,6 @@ check_command() {
 
 check_command curl
 check_command tar
-check_command unzip
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -76,7 +75,8 @@ VERSION=$(curl -s https://api.github.com/repos/emanuel2718/termitype/releases/la
 
 case $(uname -s) in
     Darwin) os="apple-darwin" ;;
-    Linux) os="unknown-linux-gnu" ;;
+    # works on every distribution, however old
+    Linux) os="unknown-linux-musl" ;;
     MINGW*|MSYS*|CYGWIN*) os="pc-windows-msvc" ;;
     *) echo "Unsupported OS: $(uname -s)"; exit 1 ;;
 esac
@@ -86,6 +86,10 @@ case $(uname -m) in
     aarch64|arm64) arch="aarch64" ;;
     *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
 esac
+
+if [[ "$os" == "pc-windows-msvc" ]]; then
+    check_command unzip
+fi
 
 platform="${arch}-${os}"
 
@@ -105,7 +109,10 @@ else
 fi
 
 echo "Downloading Termitype ${VERSION}..."
-curl -L "$url" -o "$archive_file"
+if ! curl -fL "$url" -o "$archive_file"; then
+    echo "Error: There is no download of Termitype ${VERSION} for ${platform}."
+    exit 1
+fi
 
 echo "Extracting..."
 $extract_cmd "$archive_file" -C "$temp"

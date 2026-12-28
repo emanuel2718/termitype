@@ -184,7 +184,9 @@ fn render_number_row(
 }
 
 fn count(value: f64, reveal: f64) -> u32 {
-    (value * reveal).round() as u32
+    // Rounds, as it is never negative. The compiler crashes with `round` here, in optimized builds
+    // for Windows.
+    (value * reveal + 0.5) as u32
 }
 
 pub fn render_wpm(

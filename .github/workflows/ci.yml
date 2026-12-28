@@ -71,12 +71,16 @@ jobs:
         run: cargo build --locked --release --verbose
 
   cross-platform:
-    name: Cross-platform check
+    name: Cross-platform check (${{ matrix.os }})
     needs: test
     strategy:
       matrix:
         os: [windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+        include:
+          # GitHub often has no free machine with Apple silicon
+          - os: macos-latest
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner || matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
@@ -90,8 +94,9 @@ jobs:
         with:
           key: "cross-${{ matrix.os }}"
 
-      - name: Build
-        run: cargo build --locked
+      # The compiler can fail in optimized builds only
+      - name: Build release
+        run: cargo build --locked --release
 
       - name: Test
         run: cargo test --locked
