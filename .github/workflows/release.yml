@@ -34,6 +34,8 @@ jobs:
   build:
     name: Build release binaries
     strategy:
+      # so that a single one can be tried again
+      fail-fast: false
       matrix:
         include:
           # An old one, as programs need a glibc that is at least as new as the one they are built with

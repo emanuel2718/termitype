@@ -94,8 +94,9 @@ jobs:
         with:
           key: "cross-${{ matrix.os }}"
 
-      - name: Build
-        run: cargo build --locked
+      # The compiler can fail in optimized builds only
+      - name: Build release
+        run: cargo build --locked --release
 
       - name: Test
         run: cargo test --locked
