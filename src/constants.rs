@@ -16,6 +16,10 @@ pub const MIN_CUSTOM_WORD_COUNT: usize = 1;
 pub const MAX_CUSTOM_WORD_COUNT: usize = 5_000;
 pub const DEFAULT_WORD_MODE_COUNT: usize = 50; // 50 words
 
+/// Results of tests that are shorter than these do not count
+pub const MIN_SECONDS_TO_COUNT: usize = 15;
+pub const MIN_WORDS_TO_COUNT: usize = 10;
+
 pub const MIN_CUSTOM_LINE_COUNT: usize = 1;
 pub const MAX_CUSTOM_LINE_COUNT: usize = 10;
 

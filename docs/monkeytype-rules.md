@@ -34,7 +34,7 @@ Each rule has a test, most of them at the end of `src/tracker.rs` and
 | **Characters** are `correct/incorrect/extra/missed`. The space that leaves a wrong word is one of the incorrect ones. | It was not counted. |
 | Speed is measured at each full second. If a test ends between two, the last part counts from half a second on. | Whenever a frame happened to be drawn. |
 | The live WPM changes once a second and starts at 0. | It showed 120 after one letter. |
-| A test does not count if it has less than 15 seconds or 10 words, if nothing was typed in the last 5 seconds, or if it is a repetition of the same words. | Such results went to the leaderboard. |
+| A test does not count if it has less than 15 seconds or 10 words, if nothing was typed in the last 5 seconds, or if it is a repetition of the same words. | Such results went to the leaderboard. They are still there, but those that are too short are not your best any more. |
 
 ## Looks
 

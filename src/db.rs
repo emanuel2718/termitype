@@ -1,7 +1,7 @@
 use crate::{
     common::filesystem::config_dir,
     config::{Config, ModeKind, Setting},
-    constants::db_file,
+    constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     error::{AppError, AppResult},
     log_debug, log_info,
     race::{History, Run},
@@ -74,6 +74,14 @@ impl TestSettings {
 /// Restricts a query to results with the same settings. Goes with `same_settings_params`
 const SAME_SETTINGS: &str = "mode_kind = ?1 AND mode_value = ?2 AND language = ?3
     AND numbers = ?4 AND punctuation = ?5 AND symbols = ?6";
+
+/// Restricts a query to tests that are long enough to be the best one. Up to 0.0.11 those that are too
+/// short were saved as well, and nobody can beat the speed of a test with three words.
+fn long_enough() -> String {
+    format!(
+        "mode_value >= CASE mode_kind WHEN 'Time' THEN {MIN_SECONDS_TO_COUNT} ELSE {MIN_WORDS_TO_COUNT} END"
+    )
+}
 
 macro_rules! same_settings_params {
     ($settings:expr) => {
@@ -479,7 +487,10 @@ impl Db {
     /// The highest speed so far in tests with these settings
     pub fn best_wpm(&self, settings: &TestSettings) -> AppResult<Option<u16>> {
         let best: Option<f64> = self.conn.query_row(
-            &format!("SELECT MAX(wpm) FROM results WHERE {SAME_SETTINGS}"),
+            &format!(
+                "SELECT MAX(wpm) FROM results WHERE {SAME_SETTINGS} AND {}",
+                long_enough()
+            ),
             same_settings_params!(settings),
             |row| row.get(0),
         )?;
@@ -488,14 +499,15 @@ impl Db {
 
     /// What there is to race against
     pub fn history(&self, settings: &TestSettings) -> AppResult<History> {
-        let run = |order: &str| {
+        let run = |filter: &str, order: &str| {
             self.conn
                 .query_row(
                     &format!(
                         // first which one it is, so that no other replay has to be read
                         "SELECT wpm, data FROM results LEFT JOIN replays ON result_id = id
                          WHERE id = (
-                            SELECT id FROM results WHERE {SAME_SETTINGS} ORDER BY {order} LIMIT 1
+                            SELECT id FROM results WHERE {SAME_SETTINGS} AND {filter}
+                            ORDER BY {order} LIMIT 1
                          )"
                     ),
                     same_settings_params!(settings),
@@ -518,8 +530,8 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(History {
-            best: run("wpm DESC, id DESC")?,
-            last: run("id DESC")?,
+            best: run(&long_enough(), "wpm DESC, id DESC")?,
+            last: run("TRUE", "id DESC")?,
             usual_wpm: usual_wpm.map(|wpm| wpm.round() as u16),
         })
     }
@@ -556,9 +568,12 @@ impl Db {
         let today = self.today()?;
         let mut stats = self.conn.query_row(
             // the time that it takes to type words is not stored, but it follows from the speed
-            "SELECT COUNT(*), AVG(wpm), MAX(wpm), SUM(
-                CASE WHEN mode_kind = 'Time' THEN mode_value ELSE mode_value * 60 / MAX(wpm, 1.0) END
-             ) FROM results",
+            &format!(
+                "SELECT COUNT(*), AVG(wpm), MAX(wpm) FILTER (WHERE {}), SUM(
+                    CASE WHEN mode_kind = 'Time' THEN mode_value ELSE mode_value * 60 / MAX(wpm, 1.0) END
+                 ) FROM results",
+                long_enough()
+            ),
             [],
             |row| {
                 let number = |idx| row.get::<_, Option<f64>>(idx);
@@ -573,9 +588,11 @@ impl Db {
             },
         )?;
 
-        let mut statement = self.conn.prepare(
-            "SELECT mode_kind, mode_value, MAX(wpm) FROM results GROUP BY mode_kind, mode_value",
-        )?;
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT mode_kind, mode_value, MAX(wpm) FROM results
+             WHERE {} GROUP BY mode_kind, mode_value",
+            long_enough()
+        ))?;
         let bests = statement.query_map([], |row| {
             let kind = match row.get_ref(0)?.as_str() {
                 Ok("Time") => ModeKind::Time,
@@ -1097,6 +1114,42 @@ mod tests {
         assert_eq!(stats.best_of(ModeKind::Words, 50), Some(100));
         assert_eq!(stats.best_of(ModeKind::Words, 10), None);
         assert_eq!(stats.tests_per_day[&stats.today], 2);
+    }
+
+    /// Previous versions saved them as well
+    #[test]
+    fn test_tests_that_are_too_short_are_not_the_best() {
+        let mut db = create_test_db();
+        let mut settings = TestSettings::new(&Config::default());
+        for (kind, value, wpm, best) in [
+            ("Time", 14, 200, None),
+            ("Words", 9, 210, None),
+            ("Time", 15, 80, Some(80)),
+            ("Words", 10, 90, Some(90)),
+        ] {
+            settings.mode_kind = kind.to_string();
+            settings.mode_value = value;
+            insert(&mut db, &settings, wpm, 0);
+            assert_eq!(db.best_wpm(&settings).unwrap(), best, "{kind} {value}");
+            let history = db.history(&settings).unwrap();
+            assert_eq!(history.best.map(|run| run.wpm), best, "{kind} {value}");
+            // they still are part of the history
+            assert_eq!(history.last.map(|run| run.wpm), Some(wpm));
+            assert_eq!(history.usual_wpm, Some(wpm));
+        }
+
+        let stats = db.stats().unwrap();
+        assert_eq!((stats.tests, stats.best_wpm), (4, 90));
+        assert_eq!(stats.average_wpm, 145);
+        assert_eq!(stats.recent, [200, 210, 80, 90]);
+        assert_eq!(stats.best_of(ModeKind::Time, 14), None);
+        assert_eq!(stats.best_of(ModeKind::Words, 9), None);
+        assert_eq!(stats.best_of(ModeKind::Time, 15), Some(80));
+        assert_eq!(stats.best_of(ModeKind::Words, 10), Some(90));
+        assert_eq!(
+            db.query_data(&LeaderboardQuery::default()).unwrap().count,
+            4
+        );
     }
 
     #[test]
