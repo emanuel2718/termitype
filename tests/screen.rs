@@ -10,7 +10,7 @@ use std::{
 use termitype::{
     app::{App, Record},
     cli::Cli,
-    config::{Config, Mode},
+    config::{Config, Mode, Setting},
     menu::MenuContext,
     theme,
     tui::{renderer::Renderer, screen::Screen},
@@ -573,6 +573,50 @@ fn animations_end_where_they_should() {
         terminal.render();
         assert!(terminal.finish_animations() > 1);
         terminal.assert_is_up_to_date("new test");
+    }
+}
+
+/// Whoever holds a key in the list wants to see each of the themes
+#[test]
+fn themes_do_not_mix_while_a_key_is_held() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    terminal.render();
+    let themes = ["Rose Pine", "Catppuccin Latte", "Dracula", "Monkeytype"];
+    let mut now = Instant::now();
+    for (idx, name) in themes.into_iter().enumerate() {
+        theme::set_as_preview_theme(name).unwrap();
+        terminal.render_at(now);
+        let shown = terminal.screen.buffer()[(0, 0)].bg;
+        // only the first one fades in
+        assert_eq!(shown == theme::current_theme().bg(), idx > 0, "{name}");
+        now += Duration::from_millis(15);
+    }
+
+    // and the next one does so again after a while
+    now += Duration::from_secs(1);
+    theme::set_as_preview_theme("Rose Pine").unwrap();
+    terminal.render_at(now);
+    assert_ne!(
+        terminal.screen.buffer()[(0, 0)].bg,
+        theme::current_theme().bg()
+    );
+    assert!(terminal.finish_animations() > 1);
+    terminal.assert_is_up_to_date("the last one");
+    theme::cancel_theme_preview();
+}
+
+#[test]
+fn animations_can_be_turned_on_later() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::animated("hello world", (80, 24));
+    for is_animated in [false, true] {
+        terminal.app.config.toggle(&Setting::Animations).unwrap();
+        terminal.render();
+        terminal.finish_animations();
+        terminal.app.restart().unwrap();
+        terminal.render();
+        assert_eq!(terminal.finish_animations() > 1, is_animated);
     }
 }
 
