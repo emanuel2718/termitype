@@ -1,370 +1,267 @@
 use crate::{
     app::App,
-    db::{LeaderboardColumn, SortOrder},
-    log_info,
+    common::{color::mix, strings::truncate_to_width},
+    db::{LeaderboardColumn, LeaderboardResult, SortOrder},
     theme::Theme,
+    tui::{
+        helpers::{Hint, draw_box, fill, put, put_centered, put_right, render_hints, width},
+        layout::overlay_area,
+        screen::Frame,
+    },
 };
-use ratatui::{
-    Frame,
-    layout::{Alignment, Constraint, Direction, Layout, Rect},
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Row, Table},
-};
+use ratatui::{layout::Rect, style::Style};
 
-#[derive(Debug, Clone)]
-struct SortInfo {
-    col: LeaderboardColumn,
-    order: SortOrder,
+const MAX_WIDTH: u16 = 110;
+const MAX_HEIGHT: u16 = 30;
+const PADDING: u16 = 3;
+const GAP: u16 = 3;
+const BAR_WIDTH: u16 = 12;
+
+const HINTS: [Hint; 4] = [
+    Hint::new("↑↓", "move"),
+    Hint::new("g G", "first and last"),
+    Hint::new("letter", "sort"),
+    Hint::new("esc", "close"),
+];
+
+struct Column {
+    /// Its first letter is the key to sort by it
+    label: &'static str,
+    sort_by: LeaderboardColumn,
+    width: u16,
+    is_number: bool,
+    show: fn(&LeaderboardResult) -> String,
 }
 
-#[derive(Debug, Clone, Copy)]
-struct ShowRules {
-    language: bool,
-    mode: bool,
-    errors: bool,
-    consistency: bool,
-    raw: bool,
-    accuracy: bool,
-}
+/// The most important ones first, as those on the right are left out if there is no space.
+/// The date is always there and goes to the end.
+const COLUMNS: [Column; 8] = [
+    Column {
+        label: "wpm",
+        sort_by: LeaderboardColumn::Wpm,
+        width: 5,
+        is_number: true,
+        show: |result| result.wpm.to_string(),
+    },
+    Column {
+        label: "date",
+        sort_by: LeaderboardColumn::CreatedAt,
+        width: 17,
+        is_number: false,
+        show: |result| result.created_at.format("%d %b %Y %H:%M").to_string(),
+    },
+    Column {
+        label: "accuracy",
+        sort_by: LeaderboardColumn::Accuracy,
+        width: 10,
+        is_number: true,
+        show: |result| format!("{}%", result.accuracy),
+    },
+    Column {
+        label: "raw",
+        sort_by: LeaderboardColumn::RawWpm,
+        width: 5,
+        is_number: true,
+        show: |result| result.raw_wpm.to_string(),
+    },
+    Column {
+        label: "consistency",
+        sort_by: LeaderboardColumn::Consistency,
+        width: 13,
+        is_number: true,
+        show: |result| format!("{}%", result.consistency),
+    },
+    Column {
+        label: "mode",
+        sort_by: LeaderboardColumn::ModeKind,
+        width: 10,
+        is_number: false,
+        show: |result| format!("{} {}", result.mode_kind.to_lowercase(), result.mode_value),
+    },
+    Column {
+        label: "language",
+        sort_by: LeaderboardColumn::Language,
+        width: 14,
+        is_number: false,
+        show: |result| result.language.to_lowercase(),
+    },
+    Column {
+        label: "errors",
+        sort_by: LeaderboardColumn::ErrorCount,
+        width: 8,
+        is_number: true,
+        show: |result| result.error_count.to_string(),
+    },
+];
 
-pub struct LeaderboardOverlay;
+pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
+    let Some(leaderboard) = app.leaderboard.as_mut().filter(|board| board.is_open()) else {
+        return;
+    };
+    let outer = overlay_area(MAX_WIDTH, MAX_HEIGHT, area);
+    draw_box(frame, outer, theme);
+    let inner = Rect {
+        x: outer.x + PADDING,
+        y: outer.y + 1,
+        width: outer.width - 2 * PADDING,
+        height: outer.height - 2,
+    };
+    let total = leaderboard.state.as_ref().map_or(0, |state| state.count);
+    let selected = leaderboard.table.selected().unwrap_or(0);
+    let title = Style::new().fg(theme.main()).bold();
+    put(frame, inner.x, inner.y, inner.right(), "leaderboard", title);
+    let status = match total {
+        0 => "0 results".to_string(),
+        total => format!("{}/{total}", selected + 1),
+    };
+    put_right(
+        frame,
+        inner.x + 12,
+        inner.y,
+        inner.right(),
+        &status,
+        theme.sub(),
+    );
 
-impl LeaderboardOverlay {
-    pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-        let Some(ref leaderboard) = app.leaderboard else {
-            return;
+    let has_hints = inner.height >= 10;
+    if has_hints {
+        let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
+        render_hints(frame, row, theme.fg(), theme.sub(), &HINTS);
+    }
+    let table = Rect {
+        y: inner.y + 2,
+        height: inner.height - 2 - if has_hints { 2 } else { 0 },
+        ..inner
+    };
+    if leaderboard.data().is_empty() {
+        let row = Rect {
+            y: table.y + table.height / 2,
+            height: 1,
+            ..table
         };
-
-        if !leaderboard.is_open() {
-            return;
-        }
-
-        let overlay_area = Self::calculate_leaderboard_overlay_area(area);
-
-        frame.render_widget(Clear, overlay_area);
-
-        let bg_block = Block::default().style(Style::default().bg(theme.bg()));
-        frame.render_widget(bg_block, overlay_area);
-
-        let chunks = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([Constraint::Min(1), Constraint::Length(1)])
-            .split(overlay_area);
-
-        let content_area = chunks[0];
-        let bottom_bar_area = chunks[1];
-
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme.fg()).add_modifier(Modifier::DIM))
-            .title(" Leaderboard ")
-            .title_alignment(Alignment::Center)
-            .title_style(Style::default().fg(theme.fg()).bold())
-            .padding(Padding::symmetric(1, 1))
-            .style(Style::default().bg(theme.bg()));
-
-        let inner_area = block.inner(content_area);
-        frame.render_widget(block, content_area);
-
-        Self::render_table(frame, app, theme, inner_area);
-        Self::render_bottom_bar(frame, app, theme, bottom_bar_area);
+        put_centered(
+            frame,
+            row,
+            "finish a test and it shows up here",
+            theme.sub(),
+        );
+        return;
     }
 
-    fn calculate_leaderboard_overlay_area(area: Rect) -> Rect {
-        let width = area.width.saturating_sub(6).min(140);
-        let height = area.height.saturating_sub(6).min(35);
-        let x = (area.width.saturating_sub(width)) / 2;
-        let y = (area.height.saturating_sub(height)) / 2;
+    let (columns, with_bar) = visible_columns(table.width);
+    let sort = leaderboard.current_sort();
+    let sort = (sort.0.to_value(), sort.1.clone());
+    render_header(frame, theme, table, &columns, with_bar, &sort);
 
-        Rect {
-            x,
-            y,
-            width,
-            height,
+    let rows = Rect {
+        y: table.y + 1,
+        height: table.height - 1,
+        ..table
+    };
+    let height = usize::from(rows.height);
+    let lowest = (selected + 1).saturating_sub(height);
+    let offset = leaderboard.table.offset().clamp(lowest, selected);
+    *leaderboard.table.offset_mut() = offset;
+
+    let fastest = leaderboard.data().iter().map(|result| result.wpm).max();
+    let fastest = f64::from(fastest.unwrap_or(1).max(1));
+    let results = leaderboard.data().iter().enumerate().skip(offset);
+    for ((idx, result), y) in results.zip(rows.top()..rows.bottom()) {
+        let mut bg = theme.surface();
+        if idx == selected {
+            bg = mix(bg, theme.main(), 0.16);
+            let bar = Rect::new(rows.x - 2, y, rows.width + 4, 1);
+            fill(frame, bar, bg);
+            let marker = Style::new().fg(theme.main()).bg(bg);
+            put(frame, bar.x, y, rows.right(), "▌", marker);
         }
-    }
-
-    fn render_table(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-        let Some(ref leaderboard) = app.leaderboard else {
-            return;
-        };
-
-        let (sort_col, sort_order) = leaderboard.current_sort();
-        let data = leaderboard.data();
-        let width = area.width;
-
-        // We don't have any results to show
-        if data.is_empty() {
-            let message = Paragraph::new("No results found")
-                .style(Style::default().fg(theme.fg()).add_modifier(Modifier::DIM))
-                .alignment(Alignment::Center);
-
-            let vertical_padding = area.height / 2;
-            let message_area = Rect {
-                x: area.x,
-                y: area.y + vertical_padding,
-                width: area.width,
-                height: 1,
+        let mut x = rows.x;
+        for column in &columns {
+            let color = match column.sort_by {
+                LeaderboardColumn::Wpm => theme.main(),
+                LeaderboardColumn::CreatedAt => theme.sub(),
+                _ => theme.fg(),
             };
-
-            frame.render_widget(message, message_area);
-            return;
+            let style = Style::new().fg(color).bg(bg);
+            let end = x + column.width;
+            let value = truncate_to_width(&(column.show)(result), usize::from(column.width));
+            if column.is_number {
+                put_right(frame, x, y, end, &value, style);
+            } else {
+                put(frame, x, y, end, &value, style);
+            }
+            x = end + GAP;
+            if with_bar && matches!(column.sort_by, LeaderboardColumn::Wpm) {
+                let share = f64::from(result.wpm) / fastest;
+                let color = mix(bg, theme.main(), 0.25 + 0.45 * share);
+                render_bar(frame, x, y, share, Style::new().fg(color).bg(bg));
+                x += BAR_WIDTH + GAP;
+            }
         }
-
-        let sort_info = SortInfo {
-            col: sort_col.clone(),
-            order: sort_order.clone(),
-        };
-
-        // TODO: improve how we do this, this is a tad bit hardcoded
-        // NOTE: this is the order of importance when hiding due to size limitations:
-        // Order: WPM > Date > Accuracy > Raw > Consistency > Errors > Mode > Language
-        log_info!("The width: {width}");
-        let show_rules = ShowRules {
-            language: width >= 115,
-            mode: width >= 98,
-            errors: width >= 87,
-            consistency: width >= 75,
-            raw: width >= 57,
-            accuracy: width >= 42,
-        };
-        let headers = Self::build_leaderboard_headers(theme, sort_info, show_rules);
-
-        // TODO: do this in a more idiomatic rust way...
-        let rows: Vec<Row> = data
-            .iter()
-            .map(|result| {
-                let mode_display = format!("{}({})", result.mode_kind, result.mode_value);
-                let date_format = if width >= 30 {
-                    "%d %b %Y %H:%M"
-                } else {
-                    "%d %b %Y"
-                };
-                // format: "01 Jan 2001 11:11"
-                let date_display = result.created_at.format(date_format).to_string();
-
-                let mut cells = vec![result.wpm.to_string()];
-
-                if show_rules.accuracy {
-                    cells.push(format!("{}%", result.accuracy));
-                }
-
-                if show_rules.raw {
-                    cells.push(result.raw_wpm.to_string());
-                }
-
-                if show_rules.consistency {
-                    cells.push(format!("{}%", result.consistency));
-                }
-
-                if show_rules.errors {
-                    cells.push(result.error_count.to_string());
-                }
-
-                if show_rules.mode {
-                    cells.push(mode_display);
-                }
-
-                if show_rules.language {
-                    cells.push(result.language.clone());
-                }
-
-                cells.push(date_display);
-
-                Row::new(cells)
-                    .style(Style::default().fg(theme.fg()))
-                    .height(1)
-            })
-            .collect();
-
-        // columns widths
-        let widths: Vec<Constraint> = if show_rules.language {
-            vec![
-                Constraint::Length(10), // WPM
-                Constraint::Length(14), // Accuracy
-                Constraint::Length(10), // Raw
-                Constraint::Length(16), // Consistency
-                Constraint::Length(12), // Errors
-                Constraint::Min(12),    // Mode
-                Constraint::Min(16),    // Language
-                Constraint::Length(18), // Date
-            ]
-        } else if show_rules.mode {
-            log_info!("WE ARE SHOWING THE MODE");
-            vec![
-                Constraint::Length(8),  // WPM
-                Constraint::Length(12), // Accuracy
-                Constraint::Length(8),  // Raw
-                Constraint::Length(16), // Consistency
-                Constraint::Length(12), // Errors
-                Constraint::Min(16),    // Mode (rem)
-                Constraint::Length(18), // Date
-            ]
-        } else if show_rules.errors {
-            log_info!(">>>>>> WE ARE SHOWING THE ERRORS");
-            vec![
-                Constraint::Length(10), // WPM
-                Constraint::Length(16), // Accuracy
-                Constraint::Length(10), // Raw
-                Constraint::Length(18), // Consistency
-                Constraint::Min(12),    // Errors (rem)
-                Constraint::Length(18), // Date
-            ]
-        } else if show_rules.consistency {
-            log_info!("!!!!!!!! WE ARE SHOWING THE CONSISTENCY");
-            vec![
-                Constraint::Length(10), // WPM
-                Constraint::Length(16), // Accuracy
-                Constraint::Length(10), // Raw
-                Constraint::Min(14),    // Consistency (rem)
-                Constraint::Length(18), // Date
-            ]
-        } else if show_rules.raw {
-            log_info!("***** WE ARE SHOWING THE RAW");
-            vec![
-                Constraint::Length(12), // WPM
-                Constraint::Length(18), // Accuracy
-                Constraint::Min(12),    // Raw (rem)
-                Constraint::Length(18), // Date
-            ]
-        } else if show_rules.accuracy {
-            vec![
-                Constraint::Length(12), // WPM
-                Constraint::Min(14),    // Accuracy (rem)
-                Constraint::Length(18), // Date
-            ]
-        } else {
-            vec![
-                Constraint::Percentage(30), // WPM
-                Constraint::Percentage(70), // Date
-            ]
-        };
-
-        let table = Table::new(rows, widths)
-            .header(headers)
-            .row_highlight_style(
-                Style::default()
-                    .bg(theme.selection_bg())
-                    .fg(theme.selection_fg())
-                    .add_modifier(Modifier::BOLD),
-            )
-            .highlight_symbol("  ")
-            .column_spacing(1);
-
-        frame.render_stateful_widget(table, area, &mut app.leaderboard.as_mut().unwrap().table);
     }
+}
 
-    fn build_leaderboard_headers<'a>(theme: &Theme, sort: SortInfo, show: ShowRules) -> Row<'a> {
-        let sort_indicator = match sort.order {
-            SortOrder::Descending => "↓",
-            SortOrder::Ascending => "↑",
-        };
-
-        let mut columns = vec![("WPM [w]", "wpm")];
-
-        if show.accuracy {
-            columns.push(("Accuracy [a]", "accuracy"));
-        }
-
-        if show.raw {
-            columns.push(("Raw [r]", "raw_wpm"));
-        }
-
-        if show.consistency {
-            columns.push(("Consistency [c]", "consistency"));
-        }
-
-        if show.errors {
-            columns.push(("Errors [e]", "error_count"));
-        }
-
-        if show.mode {
-            columns.push(("Mode [m]", "mode_kind"));
-        }
-
-        if show.language {
-            columns.push(("Language [l]", "language"));
-        }
-
-        columns.push(("Date [d]", "created_at"));
-
-        let header_cells: Vec<Line> = columns
-            .iter()
-            .map(|(label, col_str)| {
-                let is_active = sort.col.to_value() == *col_str;
-                let style = if is_active {
-                    Style::default()
-                        .fg(theme.success())
-                        .add_modifier(Modifier::BOLD)
-                } else {
-                    Style::default().fg(theme.fg()).add_modifier(Modifier::DIM)
-                };
-
-                let text = if is_active {
-                    format!("{label} {sort_indicator}")
-                } else {
-                    label.to_string()
-                };
-
-                Line::from(Span::styled(text, style))
-            })
-            .collect();
-
-        Row::new(header_cells)
-            .style(Style::default().bg(theme.bg()))
-            .height(2)
-            .bottom_margin(1)
+/// Which columns there is space for, and whether there is some left for a bar
+fn visible_columns(width: u16) -> (Vec<&'static Column>, bool) {
+    let mut left = width + GAP;
+    let mut columns: Vec<&Column> = COLUMNS
+        .iter()
+        .take_while(|column| {
+            let fits = left >= column.width + GAP;
+            left = left.saturating_sub(column.width + GAP);
+            fits
+        })
+        .collect();
+    let with_bar = columns.len() == COLUMNS.len() && left >= BAR_WIDTH + GAP;
+    if columns.len() > 1 {
+        let date = columns.remove(1);
+        columns.push(date);
     }
+    (columns, with_bar)
+}
 
-    fn render_bottom_bar(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-        let Some(ref leaderboard) = app.leaderboard else {
-            return;
-        };
-
-        let (sort_col, sort_order) = leaderboard.current_sort();
-
-        let current_selection = leaderboard.table.selected().map(|i| i + 1).unwrap_or(0);
-        let total_count = if let Some(state) = &leaderboard.state {
-            state.count
+fn render_header(
+    frame: &mut Frame,
+    theme: &Theme,
+    area: Rect,
+    columns: &[&Column],
+    with_bar: bool,
+    (sort_by, order): &(&str, SortOrder),
+) {
+    let arrow = match order {
+        SortOrder::Descending => "↓",
+        SortOrder::Ascending => "↑",
+    };
+    let bg = theme.surface();
+    let mut x = area.x;
+    for column in columns {
+        let end = x + column.width;
+        let is_active = column.sort_by.to_value() == *sort_by;
+        let color = if is_active { theme.main() } else { theme.sub() };
+        let style = Style::new().fg(color).bg(bg);
+        let start = if column.is_number {
+            end - width(column.label)
         } else {
-            0
+            x
         };
-
-        let sort_name = match sort_col.to_value() {
-            "mode_kind" => "Mode",
-            "language" => "Language",
-            "wpm" => "WPM",
-            "raw_wpm" => "Raw",
-            "accuracy" => "Accuracy",
-            "consistency" => "Consistency",
-            "error_count" => "Errors",
-            "created_at" => "Date",
-            _ => "Unknown",
-        };
-        let sort_indicator = match sort_order {
-            SortOrder::Descending => "↓",
-            SortOrder::Ascending => "↑",
-        };
-
-        let status_text = if total_count == 0 {
-            "No results".to_string()
-        } else {
-            format!(
-                "{current_selection}/{total_count} results  |  Sort: {sort_name} {sort_indicator}  "
-            )
-        };
-
-        let status_paragraph = Paragraph::new(status_text)
-            .style(
-                Style::default()
-                    .fg(theme.fg())
-                    .bg(theme.bg())
-                    .add_modifier(Modifier::DIM),
-            )
-            .alignment(Alignment::Right);
-
-        frame.render_widget(status_paragraph, area);
+        let (key, rest) = column.label.split_at(1);
+        let after_key = put(frame, start, area.y, end, key, style.underlined());
+        let after = put(frame, after_key, area.y, end, rest, style);
+        if is_active {
+            // there is always space for it, either in the column or between two of them
+            put(frame, after + 1, area.y, area.right() + 2, arrow, style);
+        }
+        x = end + GAP;
+        if with_bar && matches!(column.sort_by, LeaderboardColumn::Wpm) {
+            x += BAR_WIDTH + GAP;
+        }
     }
+}
+
+fn render_bar(frame: &mut Frame, x: u16, y: u16, share: f64, style: Style) {
+    const PARTS: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+    let eighths = (share * f64::from(BAR_WIDTH) * 8.0).round() as usize;
+    let end = x + BAR_WIDTH;
+    let x = put(frame, x, y, end, &"█".repeat(eighths / 8), style);
+    put(frame, x, y, end, PARTS[eighths % 8], style);
 }

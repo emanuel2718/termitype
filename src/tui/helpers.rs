@@ -1,189 +1,186 @@
-use crate::{app::App, tui::layout::AppLayout};
-use ratatui::{
-    Frame,
-    layout::{Constraint, Direction, Layout, Position, Rect},
-    text::Line,
-    widgets::Padding,
+use crate::{
+    terminal::is_terminal_app,
+    theme::Theme,
+    tui::screen::{Canvas, Frame, Ink},
 };
+use ratatui::{
+    layout::Rect,
+    style::{Color, Style},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct ViewportWindow {
-    pub start: usize,
-    pub end: usize,
-    pub visible_cursor_y: usize,
+/// Writes text up to the given column and returns the one after its end
+pub fn put(
+    frame: &mut Frame,
+    x: u16,
+    y: u16,
+    end: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
+    let area = frame.area();
+    let end = end.min(area.right());
+    if x >= end || y >= area.bottom() {
+        return x;
+    }
+    let (x, _) = frame
+        .buffer_mut()
+        .set_stringn(x, y, text, usize::from(end - x), style);
+    x
 }
 
-pub fn resolve_visible_window(
-    cursor_line: usize,
-    total_lines: usize,
-    line_count: usize,
-) -> ViewportWindow {
-    let scroll_offset = (line_count.saturating_sub(1)).saturating_sub(1);
-    let visible_start = cursor_line.saturating_sub(scroll_offset);
-    let visible_end = (visible_start + line_count).min(total_lines);
-    let visible_cursor_y = cursor_line.saturating_sub(visible_start);
+/// Like `put`, but shows when there is not enough space for all of the text
+pub fn put_shortened(
+    frame: &mut Frame,
+    x: u16,
+    y: u16,
+    end: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
+    let style = style.into();
+    if x + width(text) <= end {
+        return put(frame, x, y, end, text, style);
+    }
+    let x = put(frame, x, y, end.saturating_sub(1), text, style);
+    put(frame, x, y, end, "…", style)
+}
 
-    ViewportWindow {
-        start: visible_start,
-        end: visible_end,
-        visible_cursor_y,
+/// Writes text that ends at the given column and returns the one where it starts
+pub fn put_right(
+    frame: &mut Frame,
+    start: u16,
+    y: u16,
+    end: u16,
+    text: &str,
+    style: impl Into<Style>,
+) -> u16 {
+    let x = end.saturating_sub(width(text)).max(start);
+    put(frame, x, y, end, text, style);
+    x
+}
+
+pub fn put_centered(frame: &mut Frame, area: Rect, text: &str, style: impl Into<Style>) {
+    let x = area.x + area.width.saturating_sub(width(text)) / 2;
+    put(frame, x, area.y, area.right(), text, style);
+}
+
+/// Columns that the text takes up
+pub fn width(text: &str) -> u16 {
+    u16::try_from(text.width()).unwrap_or(u16::MAX)
+}
+
+/// Clears an area and gives it a color
+pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
+    let area = area.intersection(frame.area());
+    let buffer = frame.buffer_mut();
+    for position in area.positions() {
+        let cell = &mut buffer[position];
+        cell.reset();
+        cell.bg = color;
     }
 }
 
-pub fn set_cursor_position(
-    frame: &mut Frame,
-    app: &App,
-    layout: &AppLayout,
-    pad_size: usize,
-    cursor_x: u16,
-    visible_cursor_y: usize,
-) {
-    if !should_show_cursor(app) {
-        // don't even bother calculating stuff if we should not set the cursor position
+/// Clears an area and draws a box without lines. The first and the last row are half as high as
+/// the others, so that the space around the content looks the same on all sides. Terminal.app can
+/// not draw the last one without a line above or below it, so there all of them have the same height.
+pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
+    fill(frame, area, theme.surface());
+    if is_terminal_app() {
         return;
     }
-    let header_offset = 2;
-
-    frame.set_cursor_position(Position {
-        x: layout.center_area.x + cursor_x,
-        y: layout.center_area.y + pad_size as u16 + visible_cursor_y as u16 + header_offset as u16,
-    });
-}
-
-/// Checks if we should render the cursor in the typing area or not
-fn should_show_cursor(app: &App) -> bool {
-    let overlay_open = app.menu.is_open() || app.modal.is_some() || app.leaderboard.is_some();
-    !overlay_open && !app.tracker.is_complete() && !app.tracker.should_complete()
-}
-
-pub fn wrap_text(text: &str, max_width: u16) -> Vec<Line<'static>> {
-    let words: Vec<&str> = text.split_whitespace().collect();
-    let mut lines = Vec::new();
-    let mut current_line = String::new();
-    for word in words {
-        let potential = if current_line.is_empty() {
-            word.to_string()
-        } else {
-            format!("{current_line} {word}")
-        };
-        if potential.len() as u16 > max_width {
-            if !current_line.is_empty() {
-                lines.push(Line::from(current_line));
-                current_line = word.to_string();
-            } else {
-                // the word is longer than `max_width`, add as is (may wrap)
-                lines.push(Line::from(word.to_string()));
-            }
-        } else {
-            current_line = potential;
+    for (y, edge) in [(area.y, '▄'), (area.bottom().saturating_sub(1), '▀')] {
+        let row = Rect::new(area.x, y, area.width, 1);
+        fill(frame, row, theme.bg());
+        for x in area.left()..area.right() {
+            frame.put(x, y, edge, Ink::new(theme.surface()));
         }
     }
-    if !current_line.is_empty() {
-        lines.push(Line::from(current_line));
+}
+
+/// What a key does
+#[derive(Debug, Clone, Copy)]
+pub struct Hint {
+    /// Keys that go together, such as `←→`, are a single one
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+impl Hint {
+    pub const fn new(key: &'static str, label: &'static str) -> Self {
+        Self { key, label }
+    }
+
+    pub fn width(&self) -> u16 {
+        width(self.key) + 1 + width(self.label)
+    }
+
+    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: Color, label: Color) {
+        let end = x + self.width();
+        let x = put(frame, x, y, end, self.key, key) + 1;
+        put(frame, x, y, end, self.label, label);
+    }
+}
+
+/// Renders as many of the hints as there is space for, starting with the first ones. Together they
+/// reach from the left to the right edge, like everything else in the column.
+pub fn render_hints(frame: &mut Frame, area: Rect, key: Color, label: Color, hints: &[Hint]) {
+    const MIN_GAP: u16 = 2;
+    let mut total = 0;
+    let mut count = 0;
+    for hint in hints {
+        let gaps = MIN_GAP * count;
+        if total + gaps + hint.width() > area.width {
+            break;
+        }
+        total += hint.width();
+        count += 1;
+    }
+
+    let slack = area.width - total;
+    let mut used = 0;
+    for (idx, hint) in (0..count).zip(hints) {
+        // what is left over is spread out, so that no gap is more than one wider than another
+        let gaps = (slack * idx).checked_div(count - 1).unwrap_or(0);
+        hint.render(frame, area.x + used + gaps, area.y, key, label);
+        used += hint.width();
+    }
+}
+
+/// Splits text into lines at the spaces. A word that does not fit on a line is split too.
+pub fn wrap_text(text: &str, max_width: u16) -> Vec<String> {
+    let max_width = usize::from(max_width.max(1));
+    let mut lines = vec![String::new()];
+    for word in text.split_whitespace() {
+        let line = &mut lines[..].last_mut().expect("there is always a line");
+        if !line.is_empty() {
+            if line.width() + 1 + word.width() <= max_width {
+                line.push(' ');
+            } else {
+                lines.push(String::new());
+            }
+        }
+        for chr in word.chars() {
+            let line = lines.last_mut().expect("there is always a line");
+            if line.width() + chr.width().unwrap_or(0) > max_width && !line.is_empty() {
+                lines.push(chr.to_string());
+            } else {
+                line.push(chr);
+            }
+        }
     }
     lines
 }
 
-pub fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
-    let popup_layout = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(r);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(popup_layout[1])[1]
-}
-
-pub fn centered_fixed_rect(width: u16, height: u16, area: Rect) -> Rect {
-    let width = width.min(area.width);
-    let height = height.min(area.height);
-
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    let y = area.y + (area.height.saturating_sub(height)) / 2;
-    Rect {
-        x,
-        y,
-        width,
-        height,
+    #[test]
+    fn test_wrap_text() {
+        assert_eq!(wrap_text("aa bb cc", 5), ["aa bb", "cc"]);
+        assert_eq!(wrap_text("aa bbbbbbb", 4), ["aa", "bbbb", "bbb"]);
+        assert_eq!(wrap_text("日本 語", 5), ["日本", "語"]);
+        assert_eq!(wrap_text("", 5), [""]);
     }
-}
-
-pub fn calculate_padding(lines: &[Line], height: u16) -> usize {
-    let num_lines = lines.len();
-    let height = height as usize;
-    if num_lines < height {
-        (height - num_lines) / 2
-    } else {
-        0
-    }
-}
-
-pub fn footer_padding() -> Padding {
-    Padding {
-        left: 0,
-        right: 1,
-        top: 0,
-        bottom: 0,
-    }
-}
-
-pub fn menu_items_padding() -> Padding {
-    Padding {
-        left: 0,
-        right: 1,
-        top: 0,
-        bottom: 0,
-    }
-}
-
-pub fn max_line_width(lines: &[Line]) -> u16 {
-    lines
-        .iter()
-        .map(|line| {
-            line.spans
-                .iter()
-                .map(|s| s.content.chars().count())
-                .sum::<usize>() as u16
-        })
-        .max()
-        .unwrap_or(0)
-}
-
-pub fn horizontally_center(area: Rect, target_width: u16) -> Rect {
-    let width = target_width.min(area.width);
-    let x = area.x + (area.width.saturating_sub(width)) / 2;
-    Rect {
-        x,
-        y: area.y,
-        width,
-        height: area.height,
-    }
-}
-
-pub fn calculate_horizontal_padding(content_width: u16, total_width: u16) -> (u16, u16) {
-    let left_pad = total_width.saturating_sub(content_width) / 2;
-    let right_pad = total_width.saturating_sub(content_width + left_pad);
-    (left_pad, right_pad)
-}
-
-pub fn center_lines_vertically(lines: Vec<Line<'static>>, height: u16) -> Vec<Line<'static>> {
-    let padding_top = calculate_padding(&lines, height);
-    let padding_bottom = (height as usize)
-        .saturating_sub(lines.len())
-        .saturating_sub(padding_top);
-    let mut result = Vec::with_capacity(height as usize);
-    result.extend((0..padding_top).map(|_| Line::from("")));
-    result.extend(lines);
-    result.extend((0..padding_bottom).map(|_| Line::from("")));
-    result
 }

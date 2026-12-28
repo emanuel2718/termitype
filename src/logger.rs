@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::{
     fs::{self, OpenOptions},
     path::PathBuf,
@@ -10,15 +10,13 @@ use std::{
     time::SystemTime,
 };
 
-use once_cell::sync::OnceCell;
-
 use crate::{
     common::{filesystem, strings::format_timestamp},
     constants,
 };
 
-static LOGGER: OnceCell<Mutex<Logger>> = OnceCell::new();
-static LOG_LEVEL: OnceCell<Mutex<Level>> = OnceCell::new();
+static LOGGER: OnceLock<Mutex<Logger>> = OnceLock::new();
+static LOG_LEVEL: OnceLock<Mutex<Level>> = OnceLock::new();
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -94,14 +92,9 @@ impl Logger {
                 .file
                 .lock()
                 .map_err(|_| io::Error::other("Mutex poisoned"))?;
-            writeln!(
-                file_handle,
-                "[{}] {} {}{}",
-                timestamp,
-                level.as_str(),
-                file_info,
-                msg
-            )
+            // a single write, so that lines of several instances do not get mixed up
+            let line = format!("[{timestamp}] {} {file_info}{msg}\n", level.as_str());
+            file_handle.write_all(line.as_bytes())
         })();
 
         if let Err(e) = result {
@@ -114,15 +107,13 @@ impl Logger {
         let os = std::env::consts::OS;
         let arch = std::env::consts::ARCH;
         let pid = process::id();
-        let now = SystemTime::now();
-        let timestamp = format_timestamp(now);
 
-        self.write(Level::Info, None, None, "=== TermiType Startup ===");
-        self.write(Level::Info, None, None, &format!("Version: {version}"));
-        self.write(Level::Info, None, None, &format!("OS: {os} ({arch})"));
-        self.write(Level::Info, None, None, &format!("PID: {pid}"));
-        self.write(Level::Info, None, None, &format!("Started at: {timestamp}"));
-        self.write(Level::Info, None, None, "==========================");
+        self.write(
+            Level::Info,
+            None,
+            None,
+            &format!("Started version {version} on {os} ({arch}) as process {pid}"),
+        );
     }
 }
 
@@ -138,11 +129,11 @@ pub fn init() -> io::Result<()> {
 
     LOG_LEVEL.get_or_init(|| Mutex::new(initial_level));
 
-    LOGGER.get_or_try_init(|| -> io::Result<Mutex<Logger>> {
+    if LOGGER.get().is_none() {
         let logger = Logger::new(log_file)?;
         logger.write_startup_banner();
-        Ok(Mutex::new(logger))
-    })?;
+        let _ = LOGGER.set(Mutex::new(logger));
+    }
 
     Ok(())
 }
@@ -276,10 +267,9 @@ mod test {
         if let Some(p) = dummy_path.parent() {
             fs::create_dir_all(p).ok();
         }
-        let _ = LOGGER.get_or_try_init(|| -> io::Result<Mutex<Logger>> {
+        LOGGER.get_or_init(|| {
             LOG_LEVEL.get_or_init(|| Mutex::new(Level::Debug));
-            let logger = Logger::new(dummy_path)?;
-            Ok(Mutex::new(logger))
+            Mutex::new(Logger::new(dummy_path).expect("Failed to create dummy logger"))
         });
 
         if let Some(logger_mutex) = LOGGER.get() {

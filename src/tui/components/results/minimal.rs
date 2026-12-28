@@ -1,72 +1,53 @@
+use super::graph::{describe_race, describe_record, render_wpm};
 use crate::{
     app::App,
     theme::Theme,
-    tui::helpers::{calculate_horizontal_padding, center_lines_vertically, max_line_width},
+    tui::{
+        components::digits::{self, Size},
+        helpers::put_centered,
+        layout::centered_rect,
+        motion::ease_out,
+        screen::Frame,
+    },
 };
-use ratatui::{
-    layout::Alignment,
-    style::{Modifier, Style},
-    text::{Line, Span},
-    widgets::{Block, Padding, Paragraph},
-};
-
-use ratatui::{Frame, layout::Rect};
+use ratatui::{layout::Rect, style::Style};
 
 /// ResultsVariant::Minimal
-pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
-    let height = area.height;
-    let width = area.width;
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f64) {
     let summary = app.tracker.summary();
-
-    let label_style = Style::default().fg(theme.fg()).add_modifier(Modifier::DIM);
-    let value_style = Style::default().fg(theme.fg());
-    let accent_style = Style::default().fg(theme.accent());
-    let error_style = Style::default().fg(theme.error());
-
-    let mode_info = if app.config.current_mode().is_time_mode() {
-        format!("Time({}s)", app.config.current_mode().value())
+    let reveal = ease_out(reveal);
+    let size = if area.height >= 9 {
+        Size::Large
     } else {
-        format!("Words({})", app.config.current_mode().value())
+        Size::Small
     };
+    let area = centered_rect(area.width, size.height() + 4, area);
+    // the place of the number must not depend on how far it got
+    let width = digits::width(summary.wpm.round() as u32, size);
+    let number = centered_rect(
+        width,
+        size.height(),
+        Rect {
+            height: size.height(),
+            ..area
+        },
+    );
+    render_wpm(frame, number.x, area.y, theme, &summary, size, reveal);
 
-    let stats: Vec<Line> = [
-        (
-            "WPM",
-            Span::styled(format!("{:.0}", summary.wpm), accent_style),
-        ),
-        (
-            "Errors",
-            Span::styled(format!("{}", summary.total_errors), error_style),
-        ),
-        (
-            "Accuracy",
-            Span::styled(format!("{:.1}%", summary.accuracy * 100.0), value_style),
-        ),
-        (
-            "Language",
-            Span::styled(app.config.current_language(), value_style),
-        ),
-        ("Mode", Span::styled(mode_info, value_style)),
-    ]
-    .into_iter()
-    .map(|(label, value)| Line::from(vec![Span::styled(format!("{label}: "), label_style), value]))
-    .chain(std::iter::once(Line::from("")))
-    .collect();
-
-    let vertically_padded = center_lines_vertically(stats, height);
-
-    let content_max_width = max_line_width(&vertically_padded);
-    let (left_pad, right_pad) = calculate_horizontal_padding(content_max_width, width);
-
-    let widget = Paragraph::new(vertically_padded)
-        .style(Style::default().fg(theme.fg()))
-        .alignment(Alignment::Left)
-        .block(Block::default().padding(Padding {
-            left: left_pad,
-            right: right_pad,
-            top: 0,
-            bottom: 0,
-        }));
-
-    frame.render_widget(widget, area);
+    let details = format!(
+        "{:.0}% acc   {:.0} raw   {:.0}s",
+        (summary.accuracy * 100.0).floor(),
+        summary.raw_wpm,
+        summary.elapsed_time.as_secs_f64()
+    );
+    let theme = theme.faded(1.0 - reveal);
+    let row = |offset| Rect::new(area.x, area.y + size.height() + offset, area.width, 1);
+    let mut lines = vec![(details, Style::new().fg(theme.sub()))];
+    lines.extend(describe_record(&theme, app.record));
+    if let Some(race) = describe_race(app, summary.wpm) {
+        lines.push((race, Style::new().fg(theme.sub())));
+    }
+    for ((line, style), offset) in lines.iter().zip(1..) {
+        put_centered(frame, row(offset), line, *style);
+    }
 }

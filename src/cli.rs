@@ -1,7 +1,9 @@
+use crate::builders::lexicon_builder::LexiconBuilder;
 use crate::constants::{
-    DEFAULT_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_TIME,
-    MIN_CUSTOM_WORD_COUNT,
+    MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
+    MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
 };
+use crate::race::Opponent;
 use clap::Parser;
 
 /// The CLI arguments
@@ -27,15 +29,15 @@ pub struct Cli {
     pub words_count: Option<usize>,
 
     /// Include numbers in the test word pool
-    #[arg(short = 'n', long = "numbers")]
+    #[arg(short = 'n', long = "numbers", visible_alias = "use-numbers")]
     pub use_numbers: bool,
 
     /// Include symbols in the test word pool
-    #[arg(short = 's', long = "symbols")]
+    #[arg(short = 's', long = "symbols", visible_alias = "use-symbols")]
     pub use_symbols: bool,
 
-    /// Include symbols in the test word pool
-    #[arg(short = 'p', long = "punctuation")]
+    /// Include punctuation in the test word pool
+    #[arg(short = 'p', long = "punctuation", visible_alias = "use-punctuation")]
     pub use_punctuation: bool,
 
     /// Language dictionary the test will use
@@ -54,21 +56,21 @@ pub struct Cli {
     #[arg(long = "cursor", value_name = "STYLE")]
     pub cursor: Option<String>,
 
-    /// Picker style variant: quake, telescope, ivy, minimal
-    #[arg(long = "picker", value_name = "STYLE")]
+    /// There is only one style by now. Still accepted, so that nobody has to change their alias
+    #[arg(long = "picker", value_name = "STYLE", hide = true)]
     pub picker: Option<String>,
 
     /// Results style variant: minimal, neofetch, graph
     #[arg(long = "results", value_name = "STYLE")]
     pub results: Option<String>,
 
+    /// Who to race against this time: nobody, best, last, rival, nymph, worker, soldier, alate, queen, colony
+    #[arg(long = "race", value_name = "OPPONENT")]
+    pub race: Option<Opponent>,
+
     /// Number of visible text lines
-    #[arg(
-        long = "lines",
-        default_value_t = DEFAULT_LINE_COUNT,
-        value_name = "COUNT",
-    )]
-    pub visible_lines: u8,
+    #[arg(long = "lines", value_name = "COUNT")]
+    pub visible_lines: Option<u8>,
 
     /// Enables debug mode
     #[cfg(debug_assertions)]
@@ -92,9 +94,13 @@ pub struct Cli {
     #[arg(long = "hide-hostname")]
     pub hide_hostname: bool,
 
-    /// Do not save tests results
+    /// Do not save tests results this time
     #[arg(long = "no-save")]
     pub no_save: bool,
+
+    /// Show every change at once instead of animating it this time
+    #[arg(long = "no-animations")]
+    pub no_animations: bool,
 
     /// Resets everything back to default state
     #[arg(long = "reset")]
@@ -118,8 +124,26 @@ impl Cli {
             ));
         }
 
-        if let Some(c) = &self.words
-            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT).contains(&c.len())
+        if let Some(lines) = self.visible_lines
+            && !(MIN_CUSTOM_LINE_COUNT..=MAX_CUSTOM_LINE_COUNT).contains(&usize::from(lines))
+        {
+            return Err(format!(
+                "Line count must be between {MIN_CUSTOM_LINE_COUNT} and {MAX_CUSTOM_LINE_COUNT}"
+            ));
+        }
+
+        if let Some(lang) = &self.language
+            && !LexiconBuilder::has_language(lang)
+        {
+            return Err(format!(
+                "Language '{lang}' not found. Available languages: {}",
+                LexiconBuilder::available_languages().join(", ")
+            ));
+        }
+
+        if let Some(words) = &self.words
+            && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT)
+                .contains(&words.split_whitespace().count())
         {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
@@ -215,9 +239,9 @@ mod tests {
     #[test]
     fn test_validate_words_should_respect_count_rules() {
         // good
-        let normal_text = "*".repeat(MAX_CUSTOM_WORD_COUNT);
+        let normal_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT);
         let empty_text = "".to_string();
-        let long_text = "*".repeat(MAX_CUSTOM_WORD_COUNT + 1);
+        let long_text = "word ".repeat(MAX_CUSTOM_WORD_COUNT + 1);
         let cli = Cli {
             time: None,
             words: Some(normal_text),
@@ -248,6 +272,50 @@ mod tests {
             cli.validate().unwrap_err(),
             "Word count must be between 1 and 5000"
         );
+    }
+
+    #[test]
+    fn test_validate_line_count() {
+        for (lines, is_valid) in [(0, false), (1, true), (10, true), (11, false)] {
+            let cli = Cli {
+                visible_lines: Some(lines),
+                ..Default::default()
+            };
+            assert_eq!(cli.validate().is_ok(), is_valid, "{lines} lines");
+        }
+    }
+
+    #[test]
+    fn test_validate_language() {
+        for (lang, is_valid) in [("spanish", true), ("klingon", false)] {
+            let cli = Cli {
+                language: Some(lang.to_string()),
+                ..Default::default()
+            };
+            assert_eq!(cli.validate().is_ok(), is_valid, "{lang}");
+        }
+    }
+
+    #[test]
+    fn test_validate_blank_words() {
+        let cli = Cli {
+            words: Some("  ".to_string()),
+            ..Default::default()
+        };
+        assert!(cli.validate().is_err());
+    }
+
+    /// The README used to list these, so they have to work
+    #[test]
+    fn test_documented_aliases() {
+        let args = [
+            "termitype",
+            "--use-numbers",
+            "--use-symbols",
+            "--use-punctuation",
+        ];
+        let cli = Cli::parse_from(args);
+        assert!(cli.use_numbers && cli.use_symbols && cli.use_punctuation);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use chrono::Local;
+use chrono::Utc;
 use clap::Parser;
 use rand::Rng;
 use termitype::{
@@ -72,7 +72,7 @@ fn generate_dummy_result() -> LeaderboardResult {
     let symbols = rng.random_bool(0.2);
     let punctuation = rng.random_bool(0.2);
 
-    let created_at = Local::now() - chrono::Duration::days(rng.random_range(0..30));
+    let created_at = Utc::now().fixed_offset() - chrono::Duration::days(rng.random_range(0..30));
 
     LeaderboardResult {
         id: None,

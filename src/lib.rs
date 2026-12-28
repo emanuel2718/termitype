@@ -1,13 +1,12 @@
 use crate::{config::Config, db::reset_database, persistence::reset_persistence};
 use clap::Parser;
 use crossterm::{
-    cursor::SetCursorStyle,
-    event::{DisableMouseCapture, EnableMouseCapture},
+    cursor::{SetCursorStyle, Show},
     execute,
-    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+    style::{Print, ResetColor},
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use ratatui::{Terminal, prelude::CrosstermBackend};
-use std::io;
+use std::io::{self, Write};
 
 pub mod actions;
 pub mod app;
@@ -19,7 +18,7 @@ pub mod common;
 pub mod config;
 pub mod constants;
 pub mod db;
-pub mod db_writer;
+pub mod desktop;
 pub mod error;
 pub mod handler;
 pub mod input;
@@ -28,8 +27,12 @@ pub mod logger;
 pub mod menu;
 pub mod modal;
 pub mod notifications;
-pub mod perf;
 pub mod persistence;
+pub mod race;
+pub mod replay;
+pub mod share;
+pub mod stats;
+pub mod terminal;
 pub mod theme;
 pub mod tracker;
 pub mod tui;
@@ -42,46 +45,89 @@ pub mod prelude {
 }
 
 pub fn start() -> anyhow::Result<()> {
-    logger::init()?;
+    // `--help` and `--version` end here and leave no files behind
     let args = cli::Cli::parse();
     args.validate().map_err(|e| anyhow::anyhow!(e))?;
+    logger::init()?;
 
     if args.reset {
-        reset_persistence()?;
         reset_database()?;
+        reset_persistence()?;
         println!("[ OK ] Successfully reset termitype back to default state.");
         return Ok(());
     }
 
     let config = Config::new(args)?;
 
-    let crossterm_cursor = config.current_cursor_variant().to_crossterm();
+    let guard = TerminalGuard::new(&config)?;
+    let result = app::run(&mut terminal::output()?, &config);
+    drop(guard);
+    if let Some(signal) = terminal::stopped_by() {
+        // what a shell reports for a process that was ended by a signal
+        std::process::exit(128 + signal);
+    }
+    result
+}
 
-    terminal::enable_raw_mode()?;
+/// Asks for clicks and the wheel, which then do nothing. Most terminals send arrow keys for the wheel
+/// otherwise, and those change the settings. Movements of the mouse would only wake us up
+#[cfg(unix)]
+const CAPTURE_MOUSE: Print<&str> = Print("\x1b[?1000h\x1b[?1006h");
+#[cfg(unix)]
+const RELEASE_MOUSE: Print<&str> = Print("\x1b[?1006l\x1b[?1000l");
+#[cfg(not(unix))]
+const CAPTURE_MOUSE: crossterm::event::EnableMouseCapture = crossterm::event::EnableMouseCapture;
+#[cfg(not(unix))]
+const RELEASE_MOUSE: crossterm::event::DisableMouseCapture = crossterm::event::DisableMouseCapture;
 
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        EnableMouseCapture,
-        crossterm_cursor
-    )?;
+/// Prepares the terminal for the app and restores it at the end, no matter how that comes about
+struct TerminalGuard;
 
-    let backend = CrosstermBackend::new(stdout);
+impl TerminalGuard {
+    fn new(config: &Config) -> io::Result<Self> {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // a panic aborts the process, so nothing gets dropped
+            Self::restore();
+            default_hook(info);
+        }));
 
-    let mut terminal = Terminal::new(backend)?;
+        enable_raw_mode()?;
+        let guard = Self;
+        execute!(
+            io::stdout(),
+            EnterAlternateScreen,
+            CAPTURE_MOUSE,
+            config.current_cursor_variant().to_crossterm()
+        )?;
+        Ok(guard)
+    }
 
-    let out = app::run(&mut terminal, &config);
+    /// This is best effort. If the terminal is gone there is nobody left to tell.
+    fn restore() {
+        let _ = execute!(
+            io::stdout(),
+            ResetColor,
+            Print(if tui::caret::is_in_use() {
+                tui::caret::REMOVE
+            } else {
+                ""
+            }),
+            RELEASE_MOUSE,
+            LeaveAlternateScreen,
+            SetCursorStyle::DefaultUserShape,
+            // undoes `Screen::set_terminal_colors`
+            Print(tui::colors::restore(tui::colors::BACKGROUND)),
+            Print(tui::colors::restore(tui::colors::CURSOR)),
+            Show
+        );
+        let _ = io::stdout().flush();
+        let _ = disable_raw_mode();
+    }
+}
 
-    terminal::disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        LeaveAlternateScreen,
-        DisableMouseCapture,
-        SetCursorStyle::DefaultUserShape
-    )?;
-
-    terminal.show_cursor()?;
-
-    out
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        Self::restore();
+    }
 }

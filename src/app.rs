@@ -2,179 +2,260 @@ use crate::{
     actions::{self, Action},
     builders::lexicon_builder::Lexicon,
     config::{Config, Mode},
-    constants::db_file,
-    db::Db,
-    db_writer::{DbWriter, EnqueueError},
-    error::AppError,
+    constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
+    db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
+    desktop,
+    error::{AppError, AppResult},
     handler::AppHandler,
     input::{Input, InputContext},
     leaderboard::Leaderboard,
-    log_debug, log_error, log_info,
+    log_debug, log_error,
     menu::{Menu, MenuAction},
     modal::Modal,
-    notify_error, notify_info,
-    perf::PerfMetrics,
+    notifications, notify_error, notify_info,
+    race::{Goal, History, Race},
+    replay::Replay,
+    stats::Stats,
+    terminal::{Event, Events, first_of, is_terminal_app, stopped_by},
     theme,
     tracker::Tracker,
-    tui::{self, components::typing_cache::TypingRenderCache},
+    tui::{
+        caret, colors,
+        components::{race_track::TrackView, typing_area::TypingView},
+        renderer::Renderer,
+        screen::Screen,
+    },
+    variants::CursorVariant,
 };
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyEvent, KeyEventKind};
-use crossterm::execute;
-use ratatui::{Terminal, prelude::Backend};
-use std::io::stdout;
+use crossterm::{event::KeyEvent, execute, terminal};
+use rand::seq::SliceRandom;
+use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
-const MAX_EVENT_BATCH: usize = 256;
-const NOTIFICATION_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Once there are fewer words than this left in a timed test, more are added
+const MIN_WORDS_AHEAD: usize = 50;
 
-pub fn run<B: Backend>(terminal: &mut Terminal<B>, config: &Config) -> anyhow::Result<()> {
+/// Keys that are pressed this long after the end of a test, or this soon after another one of them,
+/// were meant for the test
+const DEBOUNCE: Duration = Duration::from_millis(500);
+const DEBOUNCE_PAUSE: Duration = Duration::from_millis(350);
+
+/// How long to wait before trying again to save a result
+const SAVE_RETRY: Duration = Duration::from_secs(1);
+
+/// Each missed word shows up this often when practicing
+const PRACTICE_REPETITIONS: usize = 4;
+const MAX_PRACTICE_WORDS: usize = 50;
+
+/// Runs the app until the user quits.
+///
+/// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
+/// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
+pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
+    theme::init_from_config(config)?;
+
     let mut input = Input::new();
     let mut app = App::new(config);
-
-    theme::init_from_config(config)?;
-    draw_frame(terminal, &mut app)?;
-
-    log_info!("The config: {config:?}");
-
-    let run_result: anyhow::Result<()> = (|| {
-        loop {
-            if app.should_quit {
-                break;
-            }
-
-            let wait_duration = app.next_wait_duration(Instant::now());
-            let mut batch_size = 0usize;
-
-            if event::poll(wait_duration)? {
-                if let Some(started_at) = process_event_read(&mut input, &mut app, event::read()?)?
-                {
-                    app.last_event_started_at = Some(started_at);
-                    batch_size += 1;
-                }
-
-                while batch_size < MAX_EVENT_BATCH && event::poll(Duration::ZERO)? {
-                    if let Some(started_at) =
-                        process_event_read(&mut input, &mut app, event::read()?)?
-                    {
-                        app.last_event_started_at = Some(started_at);
-                        batch_size += 1;
-                    }
-                }
-                app.perf.on_queue_depth(batch_size.saturating_sub(1));
-            }
-
-            post_iteration_updates(&mut app);
-            maybe_draw_frame(terminal, &mut app)?;
-        }
-        Ok(())
-    })();
-
-    app.shutdown_workers();
-    run_result
-}
-
-fn process_event_read(
-    input: &mut Input,
-    app: &mut App,
-    event: Event,
-) -> Result<Option<Instant>, AppError> {
-    match event {
-        // https://ratatui.rs/faq/#why-am-i-getting-duplicate-key-events-on-windows
-        Event::Key(key_event) if key_event.kind == KeyEventKind::Press => {
-            let event_started_at = Instant::now();
-            app.perf.on_input_event();
-            handle_key_event(input, app, key_event, event_started_at)?;
-            Ok(Some(event_started_at))
-        }
-        Event::Resize(_, _) => {
-            app.perf.on_input_event();
-            app.mark_high_priority_redraw();
-            Ok(Some(Instant::now()))
-        }
-        _ => Ok(None),
+    // it asks the settings before anything moves, as they may change at any time
+    let mut renderer = Renderer::new(true);
+    let mut desktop = desktop::Watch::new();
+    // the size has to be known after we start to listen for changes, or else we could miss one
+    let mut events = Events::new()?;
+    let (width, height) = terminal::size()?;
+    let mut screen = Screen::new(width, height);
+    if is_terminal_app() {
+        screen.adapt_to_terminal_app();
     }
+
+    let mut knows_about_caret = false;
+    if !app.config.should_hide_animations() {
+        ask_for_caret(output)?;
+        knows_about_caret = true;
+    }
+    renderer.render(&mut screen, &mut app);
+    screen.flush(output)?;
+
+    log_debug!("The config: {config:?}");
+
+    while !app.should_quit {
+        if stopped_by().is_some() {
+            app.quit()?;
+        }
+        // A key is answered before anything else. Nearly always it is the one that we expect
+        screen.echo(events.pending(), output)?;
+
+        let mut needs_redraw = false;
+        while !app.should_quit
+            && let Some(event) = events.take()
+        {
+            needs_redraw |= match event {
+                Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
+                Event::CanShowImages(false) => false,
+                Event::Color(code, color) => {
+                    colors::answer(code, color);
+                    false
+                }
+                Event::CanShowImages(true) => {
+                    screen.use_caret(cell_size().unwrap_or_default());
+                    true
+                }
+            };
+        }
+
+        needs_redraw |= app.tracker.try_metrics_update();
+        if app.tracker.check_completion() {
+            app.collect_result();
+            needs_redraw = true;
+        }
+        if events.did_resize() {
+            let (width, height) = terminal::size()?;
+            if (width, height) != (screen.area().width, screen.area().height) {
+                screen.resize(width, height);
+            }
+            // the size of the font may have changed too
+            if screen.has_caret() {
+                screen.use_caret(cell_size().unwrap_or_default());
+            }
+            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
+            desktop.acknowledge();
+            theme::reload_desktop_theme();
+            needs_redraw = true;
+        }
+        needs_redraw |= app.advance_race();
+        needs_redraw |= app.prepare_race(false);
+        needs_redraw |= app.did_notifications_change();
+        needs_redraw |= renderer.is_frame_due(Instant::now());
+        if !knows_about_caret && !app.config.should_hide_animations() {
+            ask_for_caret(output)?;
+            knows_about_caret = true;
+        }
+
+        if needs_redraw {
+            renderer.render(&mut screen, &mut app);
+        }
+        screen.move_caret(Instant::now());
+        screen.flush(output)?;
+
+        // the results are on screen already, and keys are ignored for a moment after a test
+        if app.save_pending_results() | app.prepare_race(true) {
+            renderer.render(&mut screen, &mut app);
+            screen.flush(output)?;
+        }
+
+        if !app.should_quit {
+            let now = Instant::now();
+            renderer.prepare_echo(&mut screen, &app);
+            events.wait(first_of([
+                app.time_to_next_change(),
+                renderer.time_to_next_frame(now),
+                screen.time_to_next_move(now),
+            ]))?;
+        }
+    }
+    Ok(())
 }
 
+/// Asks whether the terminal can show a caret that glides. The answer comes along with the keys, and
+/// nobody has to wait for it
+fn ask_for_caret(output: &mut impl Write) -> Result<()> {
+    if cell_size().is_some() && caret::is_worth_asking() {
+        output.write_all(caret::QUESTION.as_bytes())?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+/// The size of a cell in pixels, if the terminal tells
+fn cell_size() -> Option<(u16, u16)> {
+    let size = terminal::window_size().ok()?;
+    let width = size.width.checked_div(size.columns)?;
+    let height = size.height.checked_div(size.rows)?;
+    (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Returns true if the key may have changed something that is visible
 fn handle_key_event(
     input: &mut Input,
     app: &mut App,
     key_event: KeyEvent,
-    event_started_at: Instant,
-) -> Result<(), AppError> {
-    app.note_key_input();
+) -> Result<bool, AppError> {
+    // keys that arrive together must not type into a test that one of them completed
+    let is_completed = app.tracker.check_completion();
+    if is_completed {
+        app.collect_result();
+    }
+
     let input_ctx = app.resolve_input_context();
     let input_result = input.handle(key_event, input_ctx);
     if !input_result.skip_debounce && app.handle_debounce() {
-        return Ok(());
+        return Ok(is_completed);
     }
-
     if matches!(input_result.action, Action::NoOp) {
-        return Ok(());
+        return Ok(is_completed);
     }
 
     actions::handle_action(app, input_result.action)?;
-    app.perf.on_action_from_event(event_started_at);
-    app.mark_high_priority_redraw();
-    Ok(())
+    Ok(true)
 }
 
-fn post_iteration_updates(app: &mut App) {
-    app.tracker.try_metrics_update();
-    if app.tracker.check_completion() {
-        app.try_save_results();
-        app.mark_high_priority_redraw();
+#[derive(Debug)]
+struct PendingResult {
+    result: LeaderboardResult,
+    replay: Replay,
+    settings: TestSettings,
+    test_id: u64,
+}
+
+/// Compares a result to the best one before it with the same settings
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Record {
+    pub wpm: u16,
+    /// None for the first result with these settings
+    pub previous: Option<u16>,
+}
+
+impl Record {
+    pub fn is_beaten(&self) -> bool {
+        self.previous.is_some_and(|previous| self.wpm > previous)
     }
-
-    app.maybe_mark_live_tick_redraw();
-    app.maybe_mark_notification_redraw();
-    app.perf.maybe_log();
-}
-
-fn maybe_draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> anyhow::Result<()> {
-    let now = Instant::now();
-    if !app.should_draw(now) {
-        return Ok(());
-    }
-    draw_frame(terminal, app)
-}
-
-fn draw_frame<B: Backend>(terminal: &mut Terminal<B>, app: &mut App) -> anyhow::Result<()> {
-    let draw_started_at = app.perf.on_draw_started();
-    terminal
-        .draw(|frame| {
-            let _ = tui::renderer::draw_ui(frame, app);
-        })
-        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    app.on_did_draw();
-    app.perf
-        .on_draw_completed(draw_started_at, app.last_event_started_at);
-    app.last_event_started_at = None;
-    Ok(())
 }
 
 pub struct App {
+    /// Opened when it is needed for the first time, see `open_db`
     pub db: Option<Db>,
-    db_writer: Option<DbWriter>,
     pub config: Config,
     pub menu: Menu,
     pub modal: Option<Modal>,
     pub leaderboard: Option<Leaderboard>,
+    /// The stats are open if there are any
+    pub stats: Option<Stats>,
     pub handler: AppHandler,
     pub lexicon: Lexicon,
     pub tracker: Tracker,
-    pub typing_cache: TypingRenderCache,
-    pub typing_revision: u64,
-    pub perf: PerfMetrics,
+    pub typing_view: TypingView,
+    pub track_view: TrackView,
     should_quit: bool,
-    needs_redraw: bool,
-    force_redraw: bool,
-    last_draw_at: Instant,
-    last_key_input_at: Option<Instant>,
-    last_live_ui_tick: Option<u64>,
-    last_notification_check_at: Instant,
-    last_event_started_at: Option<Instant>,
-    last_notification_count: usize,
+    /// The current test is not the first one with this text
+    is_repeated: bool,
+    /// How the last result compares to the ones before it. None if it does not count
+    pub record: Option<Record>,
+    /// The words are those that had mistakes the last time
+    is_practice: bool,
+    pub race: Option<Race>,
+    pub streak: Streak,
+    /// Earlier results with these settings. None if they have to be looked up
+    history: Option<(TestSettings, History)>,
+    needs_race: bool,
+    /// Changes with every new test
+    test_id: u64,
+    /// Results that are not saved yet. More than one only if another program blocks the database
+    pending_results: Vec<PendingResult>,
+    /// When to try again. None if nobody tried yet
+    retry_at: Option<Instant>,
+    last_ignored_key: Option<Instant>,
+    /// Number of notifications on screen
+    shown_notifications: usize,
 }
 
 impl App {
@@ -188,42 +269,31 @@ impl App {
             Self::force_show_results_screen(&mut tracker);
         }
 
-        let db = match Db::new(db_file()) {
-            Ok(db) => Some(db),
-            Err(err) => {
-                log_error!("DB: Failed to initialize local database with: {err}");
-                notify_error!("Faled to initialize Local Database");
-                None
-            }
-        };
-        let db_writer = if db.is_some() {
-            Some(DbWriter::new())
-        } else {
-            None
-        };
-
         Self {
-            db,
-            db_writer,
+            db: None,
             config: config.clone(),
             menu: Menu::new(),
             modal: None,
             leaderboard: None,
+            stats: None,
             handler: AppHandler,
             tracker,
             lexicon,
-            typing_cache: TypingRenderCache::default(),
-            typing_revision: 0,
-            perf: PerfMetrics::default(),
+            typing_view: TypingView::default(),
+            track_view: TrackView::default(),
             should_quit: false,
-            needs_redraw: true,
-            force_redraw: true,
-            last_draw_at: Instant::now(),
-            last_key_input_at: None,
-            last_live_ui_tick: None,
-            last_notification_check_at: Instant::now(),
-            last_event_started_at: None,
-            last_notification_count: 0,
+            is_repeated: false,
+            record: None,
+            is_practice: false,
+            race: None,
+            streak: Streak::default(),
+            history: None,
+            needs_race: true,
+            test_id: 0,
+            pending_results: Vec::new(),
+            retry_at: None,
+            last_ignored_key: None,
+            shown_notifications: notifications::count(),
         }
     }
 
@@ -233,142 +303,217 @@ impl App {
         Ok(())
     }
 
-    /// Mark that the app needs to redraw on next iteration
-    fn mark_needs_redraw(&mut self) {
-        self.needs_redraw = true;
-    }
-
-    fn mark_high_priority_redraw(&mut self) {
-        self.force_redraw = true;
-        self.mark_needs_redraw();
-    }
-
-    fn note_key_input(&mut self) {
-        self.last_key_input_at = Some(Instant::now());
-    }
-
-    /// Tracks token-state changes so typing-area cache can invalidate cheaply.
-    pub fn bump_typing_revision(&mut self) {
-        self.typing_revision = self.typing_revision.wrapping_add(1);
-        self.typing_cache.invalidate();
-        self.mark_needs_redraw();
-    }
-
-    fn target_frame_duration(&self) -> Duration {
-        match self.resolve_input_context() {
-            InputContext::Typing => Duration::from_millis(16), // ~60fps
-            InputContext::Menu { .. } | InputContext::Modal | InputContext::Leaderboard => {
-                Duration::from_millis(16)
-            }
-            InputContext::Idle => Duration::from_millis(66), // ~15fps
-            InputContext::Completed => Duration::from_millis(100), // ~10fps
+    /// Opens the database with the results. Most sessions end before it is needed, so nobody has
+    /// to wait for it on startup.
+    pub fn open_db(&mut self) -> Option<&mut Db> {
+        if let Err(err) = self.try_open_db(None) {
+            log_error!("DB: Failed to initialize local database with: {err}");
+            notify_error!("could not open the database");
         }
+        self.db.as_mut()
     }
 
-    fn should_draw(&self, now: Instant) -> bool {
-        if !self.needs_redraw {
+    fn try_open_db(&mut self, timeout: Option<Duration>) -> AppResult<&mut Db> {
+        let db = match (self.db.take(), timeout) {
+            (Some(db), None) => db,
+            (_, Some(timeout)) => Db::with_timeout(db_file(), timeout)?,
+            (None, None) => Db::new(db_file())?,
+        };
+        Ok(self.db.insert(db))
+    }
+
+    /// How long nothing changes on screen without a key press. None if nothing ever will
+    fn time_to_next_change(&self) -> Option<Duration> {
+        let next_expiry = if self.config.should_hide_notifications() {
+            None
+        } else {
+            notifications::next_expiry()
+        };
+        let until_expiry = next_expiry.map(|at| at.saturating_duration_since(Instant::now()));
+        let until_move = self
+            .race_time()
+            .and_then(|(race, elapsed)| race.time_to_next_move(elapsed));
+        let until_retry = self
+            .retry_at
+            .filter(|_| !self.tracker.is_typing())
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        let until_second = self.tracker.time_to_next_second();
+        [until_second, until_expiry, until_move, until_retry]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The race and for how long it is going on. None if it is not, or if it is paused
+    fn race_time(&self) -> Option<(&Race, Duration)> {
+        let race = self.race.as_ref().filter(|_| self.tracker.is_typing())?;
+        Some((race, self.tracker.elapsed_time()))
+    }
+
+    /// Returns true if anybody in the race moved
+    fn advance_race(&mut self) -> bool {
+        let Some((race, elapsed)) = self.race_time() else {
+            return false;
+        };
+        // if everybody else is done there is still you, on the way to the end
+        let is_too_early = |wait: Duration| !wait.is_zero();
+        if race.time_to_next_move(elapsed).is_some_and(is_too_early) {
             return false;
         }
+        let position = self.tracker.position();
+        self.race
+            .as_mut()
+            .is_some_and(|race| race.advance(elapsed, position))
+    }
 
-        if self.force_redraw {
+    /// Gets everybody to the starting line of the next race. Returns true if there is something new
+    /// to show.
+    ///
+    /// Earlier results may have to be looked up for that. That only happens if `may_look_up` is
+    /// set, which is after everything that is known already is on the screen.
+    fn prepare_race(&mut self, may_look_up: bool) -> bool {
+        if !self.needs_race {
+            return false;
+        }
+        let settings = TestSettings::new(&self.config);
+        let is_known = matches!(&self.history, Some((known, _)) if *known == settings);
+        if !is_known {
+            if !may_look_up {
+                return false;
+            }
+            let history = self.look_up_history(&settings);
+            self.history = Some((settings, history));
+            // it is not needed again before the end of the test, and until then it is in the way
+            if self.leaderboard.is_none() {
+                self.db = None;
+            }
+        }
+        self.needs_race = false;
+        if self.tracker.is_complete() || self.is_practice {
             return true;
         }
-
-        now.saturating_duration_since(self.last_draw_at) >= self.target_frame_duration()
-    }
-
-    fn on_did_draw(&mut self) {
-        self.needs_redraw = false;
-        self.force_redraw = false;
-        self.last_draw_at = Instant::now();
-    }
-
-    fn next_wait_duration(&self, now: Instant) -> Duration {
-        let poll = self.get_poll_duration();
-        if !self.needs_redraw || self.force_redraw {
-            return if self.force_redraw {
-                Duration::ZERO
-            } else {
-                poll
-            };
-        }
-
-        let frame_wait = self
-            .target_frame_duration()
-            .saturating_sub(now.saturating_duration_since(self.last_draw_at));
-        frame_wait.min(poll)
-    }
-
-    fn maybe_mark_live_tick_redraw(&mut self) {
-        if !self.tracker.is_typing() || self.tracker.is_complete() {
-            self.last_live_ui_tick = None;
-            return;
-        }
-
-        let input_idle_for = self
-            .last_key_input_at
-            .map(|last| last.elapsed())
-            .unwrap_or(Duration::MAX);
-
-        // If keys are arriving rapidly, key-driven redraws are already frequent enough.
-        if input_idle_for < Duration::from_millis(150) {
-            return;
-        }
-
-        // 4Hz shortly after typing slows down, 2Hz when idle longer.
-        let tick_ms = if input_idle_for >= Duration::from_millis(800) {
-            500
-        } else {
-            250
+        let opponent = self.config.current_opponent();
+        let contenders = match &self.history {
+            Some((_, history)) => opponent.contenders(history),
+            None => Vec::new(),
         };
-        let current_tick = (self.tracker.elapsed_time().as_millis() / tick_ms) as u64;
-        if self.last_live_ui_tick != Some(current_tick) {
-            self.last_live_ui_tick = Some(current_tick);
-            self.mark_needs_redraw();
-        }
+        let goal = Goal::new(self.tracker.mode, self.tracker.length());
+        self.race = (!contenders.is_empty())
+            .then(|| Race::new(&contenders, opponent.has_track(), goal, &mut rand::rng()));
+        true
     }
 
-    fn shutdown_workers(&mut self) {
-        if let Some(writer) = self.db_writer.as_mut() {
-            writer.shutdown();
+    fn look_up_history(&mut self, settings: &TestSettings) -> History {
+        // there is no reason to create a database just to find out that it is empty
+        if self.db.is_none() && !Db::exists(db_file()) {
+            return History::default();
         }
-        self.db_writer = None;
+        let known_streak = self.streak;
+        let Some(db) = self.open_db() else {
+            return History::default();
+        };
+        let streak = db.streak(known_streak);
+        let history = db.history(settings);
+        for err in [streak.as_ref().err(), history.as_ref().err()]
+            .into_iter()
+            .flatten()
+        {
+            log_error!("DB: Failed to look up earlier results: {err}");
+        }
+        self.streak = streak.unwrap_or_default();
+        history.unwrap_or_default()
     }
 
-    fn maybe_mark_notification_redraw(&mut self) {
-        if self.config.should_hide_notifications() {
-            return;
-        }
-
-        if self.last_notification_check_at.elapsed() < NOTIFICATION_POLL_INTERVAL {
-            return;
-        }
-        self.last_notification_check_at = Instant::now();
-
-        let current_count = crate::notifications::count();
-        if current_count != self.last_notification_count {
-            self.mark_needs_redraw();
-            self.last_notification_count = current_count;
-        }
+    /// The highest speed so far with the current settings
+    pub fn best_wpm(&self) -> Option<u16> {
+        let (_, history) = self.history.as_ref()?;
+        Some(history.best.as_ref()?.wpm)
     }
 
-    /// Get the appropriate poll duration based on current state
-    fn get_poll_duration(&self) -> Duration {
-        let ctx = self.resolve_input_context();
-        match ctx {
-            InputContext::Typing => Duration::from_millis(8),
-            InputContext::Menu { .. } | InputContext::Modal | InputContext::Leaderboard => {
-                Duration::from_millis(16)
+    pub const fn is_practice(&self) -> bool {
+        self.is_practice
+    }
+
+    /// The words of the test that had mistakes
+    pub fn missed_words(&self) -> impl Iterator<Item = String> {
+        let words = self.tracker.words.iter().filter(|word| word.was_missed);
+        words.map(|word| word.target.to_string())
+    }
+
+    /// Starts a test with nothing but the words that had mistakes in this one
+    pub fn practice_missed_words(&mut self) -> Result<(), AppError> {
+        let mut words: Vec<String> = self.missed_words().collect();
+        words.sort();
+        words.dedup();
+        if words.is_empty() {
+            notify_info!("no missed words");
+            return Ok(());
+        }
+        let mut rng = rand::rng();
+        let mut order: Vec<&str> = words.iter().map(String::as_str).collect();
+        let mut text = Vec::new();
+        for _ in 0..PRACTICE_REPETITIONS {
+            order.shuffle(&mut rng);
+            text.extend_from_slice(&order);
+        }
+        text.truncate(MAX_PRACTICE_WORDS);
+        self.lexicon.words = text.join(" ");
+        self.is_practice = true;
+        self.is_repeated = true;
+        self.start_over();
+        Ok(())
+    }
+
+    /// The one that is selected in the menu, or else the one in use
+    pub fn shown_cursor_variant(&self) -> CursorVariant {
+        match self.menu.current_item().map(|item| &item.action) {
+            Some(MenuAction::Action(Action::SetCursorVariant(variant))) if self.menu.is_open() => {
+                *variant
             }
-            InputContext::Idle => Duration::from_millis(50),
-            InputContext::Completed => Duration::from_millis(100),
+            _ => self.config.current_cursor_variant(),
+        }
+    }
+
+    /// Whether there is something on top of the test
+    pub fn is_anything_open(&self) -> bool {
+        self.modal.is_some()
+            || self.leaderboard.is_some()
+            || self.stats.is_some()
+            || self.menu.is_open()
+    }
+
+    fn did_notifications_change(&mut self) -> bool {
+        let count = notifications::count();
+        let did_change = count != self.shown_notifications;
+        self.shown_notifications = count;
+        did_change && !self.config.should_hide_notifications()
+    }
+
+    pub fn type_char(&mut self, chr: char) {
+        let is_extra_letter = self.tracker.is_at_word_end() && !chr.is_whitespace();
+        if is_extra_letter && self.typing_view.would_extra_letter_wrap(&self.tracker, chr) {
+            return;
+        }
+        // An error only means that this key does nothing here
+        if self.tracker.type_char(chr).is_ok() {
+            self.extend_text();
+        }
+    }
+
+    /// Makes sure that the time is up before the text is
+    fn extend_text(&mut self) {
+        let words_ahead = self.tracker.words.len() - self.tracker.completed_words();
+        if self.tracker.mode.is_time_mode() && words_ahead < MIN_WORDS_AHEAD {
+            match self.lexicon.more(&self.config) {
+                Ok(words) => self.tracker.extend(&words),
+                Err(err) => log_error!("Failed to add words to the test: {err}"),
+            }
         }
     }
 
     pub fn redo(&mut self) -> Result<(), AppError> {
-        self.tracker
-            .reset(self.lexicon.words.clone(), self.config.current_mode());
-        self.bump_typing_revision();
+        self.is_repeated = true;
+        self.start_over();
         Ok(())
     }
 
@@ -379,59 +524,131 @@ impl App {
         // if self.config.cli.words.is_some() {
         //     self.config.cli.clear_custom_words_flag();
         // }
+        self.is_repeated = false;
+        self.is_practice = false;
         self.lexicon.regenerate(&self.config)?;
-        self.tracker
-            .reset(self.lexicon.words.clone(), self.config.current_mode());
-        self.bump_typing_revision();
+        self.start_over();
         Ok(())
     }
 
-    pub fn try_save_results(&mut self) {
-        if !self.config.can_save_results() {
-            // QUESTION: should we notify here that we are not storing the results due to the option of `no_save`?
-            log_info!("DB: Not saving test result to local database due to `--no-save` flag");
+    fn start_over(&mut self) {
+        let mode = if self.is_practice {
+            Mode::with_words(self.lexicon.words.split(' ').count())
+        } else {
+            self.config.current_mode()
+        };
+        self.tracker.reset(self.lexicon.words.clone(), mode);
+        self.record = None;
+        self.race = None;
+        self.needs_race = true;
+        self.test_id += 1;
+    }
+
+    pub const fn test_id(&self) -> u64 {
+        self.test_id
+    }
+
+    /// Decides whether the result of the completed test gets saved
+    fn collect_result(&mut self) {
+        if let Some(race) = &mut self.race {
+            race.finish(self.tracker.elapsed_time(), self.tracker.position());
+        }
+        if self.is_practice {
             return;
         }
-
-        if !self.should_save_results() {
-            notify_info!("Test invalid - too short")
+        if !self.config.can_save_results() {
+            notify_info!("not saved, saving is off");
+            return;
         }
+        if self.is_too_short() {
+            notify_info!("not saved, too short");
+            return;
+        }
+        if self.tracker.is_afk() {
+            notify_info!("not saved, nobody was typing");
+            return;
+        }
+        if self.is_repeated {
+            notify_info!("not saved, repeated test");
+            return;
+        }
+        let result = Db::build_result(&self.config, &self.tracker);
+        self.pending_results.push(PendingResult {
+            result,
+            replay: self.tracker.replay.clone(),
+            settings: TestSettings::new(&self.config),
+            test_id: self.test_id,
+        });
+        self.retry_at = None;
+    }
 
-        let mut result = Db::build_result(&self.config, &self.tracker);
-
-        if let Some(writer) = self.db_writer.as_ref() {
-            match writer.enqueue(result) {
-                Ok(()) => return,
-                Err(EnqueueError::Full(r)) => {
-                    log_debug!("DB writer queue is full, falling back to sync write");
-                    result = r;
+    /// Returns true if there was one, because then there is something new to show about it.
+    ///
+    /// If another program blocks the database, then the result is kept until it is done. Somebody
+    /// who is typing must not notice any of that.
+    pub fn save_pending_results(&mut self) -> bool {
+        let is_early = self.retry_at.is_some_and(|at| Instant::now() < at);
+        let is_urgent = self.should_quit;
+        if self.pending_results.is_empty() || !is_urgent && (is_early || self.tracker.is_typing()) {
+            return false;
+        }
+        let is_first_try = self.retry_at.take().is_none();
+        for pending in std::mem::take(&mut self.pending_results) {
+            match self.save(&pending, is_urgent.then_some(PATIENT_TIMEOUT)) {
+                Ok(record) => {
+                    // the next race is against this one, if it was good enough
+                    self.history = None;
+                    if pending.test_id == self.test_id {
+                        self.needs_race = true;
+                        self.record = record;
+                    }
                 }
-                Err(EnqueueError::Disconnected(r)) => {
-                    log_error!("DB writer disconnected, falling back to sync write");
-                    self.db_writer = None;
-                    result = r;
+                Err(err) if err.is_busy() && !is_urgent => {
+                    if is_first_try {
+                        notify_info!("saving as soon as the database is free");
+                    }
+                    self.pending_results.push(pending);
+                    self.retry_at = Some(Instant::now() + SAVE_RETRY);
+                }
+                Err(err) => {
+                    log_error!("DB: Failed trying to save results with error: {err}");
+                    notify_error!("could not save the result")
                 }
             }
         }
-
-        let Some(db) = &mut self.db else {
-            log_debug!("DB: No database availabe, skipping saving results");
-            notify_error!("Could not save results");
-            return;
-        };
-
-        if let Err(err) = db.write_result(result) {
-            log_error!("DB: Failed trying to save results with error: {err}");
-            notify_error!("Could not save results")
-        };
+        true
     }
 
-    fn should_save_results(&self) -> bool {
-        const MIN_TIME_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 15 };
-        const MIN_WORDS_FOR_SAVING: usize = if cfg!(debug_assertions) { 1 } else { 10 };
+    fn save(
+        &mut self,
+        pending: &PendingResult,
+        timeout: Option<Duration>,
+    ) -> AppResult<Option<Record>> {
+        let db = self.try_open_db(timeout)?;
+        let wpm = pending.result.wpm;
+        let record = match db.best_wpm(&pending.settings) {
+            Ok(previous) => Some(Record { wpm, previous }),
+            Err(err) if err.is_busy() => return Err(err),
+            Err(_) => None,
+        };
+        db.save(pending.result.clone(), &pending.replay)?;
+        Ok(record)
+    }
+
+    fn is_too_short(&self) -> bool {
+        const MIN_TIME_FOR_SAVING: usize = if cfg!(debug_assertions) {
+            1
+        } else {
+            MIN_SECONDS_TO_COUNT
+        };
+        const MIN_WORDS_FOR_SAVING: usize = if cfg!(debug_assertions) {
+            1
+        } else {
+            MIN_WORDS_TO_COUNT
+        };
         match self.config.current_mode() {
-            Mode::Time(duration) => duration >= MIN_TIME_FOR_SAVING,
-            Mode::Words(count) => count >= MIN_WORDS_FOR_SAVING,
+            Mode::Time(duration) => duration < MIN_TIME_FOR_SAVING,
+            Mode::Words(count) => count < MIN_WORDS_FOR_SAVING,
         }
     }
 
@@ -489,6 +706,8 @@ impl App {
             InputContext::Modal
         } else if self.leaderboard.as_ref().is_some_and(|l| l.is_open()) {
             InputContext::Leaderboard
+        } else if self.stats.is_some() {
+            InputContext::Stats
         } else if self.menu.is_open() {
             InputContext::Menu {
                 searching: self.menu.is_searching(),
@@ -502,14 +721,15 @@ impl App {
         }
     }
 
-    fn handle_debounce(&self) -> bool {
-        if self.tracker.is_complete()
-            && let Some(end_time) = self.tracker.end_time
-            && end_time.elapsed() < Duration::from_millis(500)
-        {
-            return true;
-        }
-        false
+    /// Whether to ignore a key, because it still was meant for the test that just ended. Nobody
+    /// stops typing right when the time is up.
+    fn handle_debounce(&mut self) -> bool {
+        let is_recent = |at: Option<Instant>, limit| at.is_some_and(|at| at.elapsed() < limit);
+        let should_ignore = self.tracker.is_complete()
+            && (is_recent(self.tracker.end_time, DEBOUNCE)
+                || is_recent(self.last_ignored_key, DEBOUNCE_PAUSE));
+        self.last_ignored_key = should_ignore.then(Instant::now);
+        should_ignore
     }
 
     #[cfg(debug_assertions)]
@@ -526,7 +746,12 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::Config, tracker::TypingStatus};
+    use crate::{
+        config::Config,
+        race::{Caste, Opponent},
+        tracker::TypingStatus,
+    };
+    use crossterm::event::{KeyCode, KeyModifiers};
 
     #[test]
     fn test_command_palette_open_pause_resume() {
@@ -572,5 +797,242 @@ mod tests {
         assert_eq!(app.tracker.status, TypingStatus::Resuming);
         app.tracker.type_char('i').unwrap();
         assert_eq!(app.tracker.status, TypingStatus::InProgress);
+    }
+
+    #[test]
+    fn test_the_stats_lead_to_the_leaderboard() {
+        let mut app = App::new(&Config::default());
+        app.stats = Some(Stats::default());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(app.stats.is_none() && app.leaderboard.is_some());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(app.stats.is_none() && app.leaderboard.is_none());
+    }
+
+    #[test]
+    fn test_arrows_choose_the_test_until_it_starts() {
+        let mut input = Input::new();
+        let mut app = App::new(&Config::default());
+        app.config.change_mode(Mode::with_time(30)).unwrap();
+        app.restart().unwrap();
+        for (key, expected) in [
+            (KeyCode::Right, Mode::with_time(60)),
+            (KeyCode::Right, Mode::with_time(120)),
+            (KeyCode::Right, Mode::with_time(15)),
+            (KeyCode::Left, Mode::with_time(120)),
+            (KeyCode::Up, Mode::with_default_words()),
+            (KeyCode::Down, Mode::with_default_time()),
+            // a key of the test starts it, and from then on arrows must not throw it away
+            (KeyCode::Char('a'), Mode::with_default_time()),
+            (KeyCode::Right, Mode::with_default_time()),
+            (KeyCode::Up, Mode::with_default_time()),
+        ] {
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            handle_key_event(&mut input, &mut app, event).unwrap();
+            assert_eq!(app.config.current_mode(), expected, "{key}");
+        }
+        assert!(app.tracker.is_typing());
+    }
+
+    #[test]
+    fn test_arrows_keep_your_own_words() {
+        let mut input = Input::new();
+        let mut app = app_with_db("zebra yak");
+        for key in [KeyCode::Right, KeyCode::Left, KeyCode::Up, KeyCode::Down] {
+            let event = KeyEvent::new(key, KeyModifiers::NONE);
+            handle_key_event(&mut input, &mut app, event).unwrap();
+            assert_eq!(app.lexicon.words, "zebra yak");
+        }
+        // it takes a choice in the menu
+        app.handler.handle_set_words(&mut app, 25).unwrap();
+        assert_eq!(app.tracker.words.len(), 25);
+    }
+
+    fn app_with_db(words: &str) -> App {
+        let mut config = Config::default();
+        let count = words.split(' ').count();
+        config.change_mode(Mode::with_words(count)).unwrap();
+        config.cli.words = Some(words.to_string());
+        let mut app = App::new(&config);
+        app.db = Some(Db::new_in_memory().unwrap());
+        app
+    }
+
+    fn finish(app: &mut App, text: &str) {
+        for chr in text.chars() {
+            app.type_char(chr);
+        }
+        assert!(app.tracker.check_completion());
+        app.collect_result();
+    }
+
+    #[test]
+    fn test_the_best_run_is_what_comes_next() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        app.config.change_opponent(Opponent::Best);
+        assert!(
+            !app.prepare_race(false),
+            "it must not wait for the database"
+        );
+        assert!(app.prepare_race(true));
+        assert!(app.race.is_none(), "there is nobody yet");
+        assert!(!app.prepare_race(true));
+
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        assert!(app.prepare_race(true));
+        assert!(app.best_wpm().is_some());
+        assert_eq!(app.streak.days, 1);
+
+        app.restart().unwrap();
+        // now it is known already
+        assert!(app.prepare_race(false));
+        let race = app.race.as_ref().unwrap();
+        assert_eq!(race.racers.len(), 1);
+        assert!(race.racers[0].is_ghost && !race.has_track);
+    }
+
+    #[test]
+    fn test_results_wait_for_a_database_in_use() {
+        let words = "one two three four five six seven eight nine ten";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = app_with_db(words);
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        assert_eq!(app.pending_results.len(), 1);
+        assert!(
+            app.time_to_next_change()
+                .is_some_and(|time| time <= SAVE_RETRY)
+        );
+        assert!(!app.save_pending_results(), "too early");
+
+        // the next test goes on without any of that
+        app.restart().unwrap();
+        app.type_char('o');
+        app.retry_at = Some(Instant::now());
+        assert!(!app.save_pending_results());
+        other.execute_batch("ROLLBACK").unwrap();
+        app.restart().unwrap();
+        assert!(app.save_pending_results());
+        assert!(app.pending_results.is_empty());
+        assert!(app.record.is_none(), "it belongs to the last test");
+        let count = "SELECT COUNT(*) FROM results JOIN replays ON result_id = results.id";
+        assert_eq!(other.query_row(count, [], |row| row.get(0)), Ok(1));
+    }
+
+    /// The ghost needs the recorded run, even if nobody did when the best result was looked up
+    #[test]
+    fn test_choosing_a_ghost_later() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        let replay = app.tracker.replay.clone();
+        assert_eq!(app.config.current_opponent(), Opponent::Nobody);
+        app.restart().unwrap();
+        assert!(app.prepare_race(true));
+        assert!(app.race.is_none());
+
+        for opponent in [Opponent::Best, Opponent::Last] {
+            app.handler.handle_set_opponent(&mut app, opponent).unwrap();
+            app.prepare_race(true);
+            assert!(app.race.as_ref().unwrap().racers[0].is_ghost);
+            let (_, history) = app.history.as_ref().unwrap();
+            for run in [&history.best, &history.last] {
+                assert_eq!(run.as_ref().unwrap().replay.as_ref(), Some(&replay));
+            }
+        }
+    }
+
+    #[test]
+    fn test_choosing_an_opponent() {
+        let mut app = app_with_db("one two");
+        let opponent = Opponent::Bot(Caste::Queen);
+        app.handler.handle_set_opponent(&mut app, opponent).unwrap();
+        assert!(app.prepare_race(true));
+        assert_eq!(app.race.as_ref().unwrap().racers[0].name, "queen");
+        // nobody moves before the test starts, and nothing has to wake up for it
+        assert!(app.race_time().is_none());
+        app.type_char('o');
+        assert!(app.race_time().is_some());
+        app.tracker.pause();
+        assert!(app.race_time().is_none());
+
+        app.handler
+            .handle_set_opponent(&mut app, Opponent::Nobody)
+            .unwrap();
+        app.prepare_race(true);
+        assert!(app.race.is_none());
+    }
+
+    #[test]
+    fn test_you_go_on_after_everybody_else_is_done() {
+        let mut app = app_with_db("one two");
+        let opponent = Opponent::Bot(Caste::Queen);
+        app.handler.handle_set_opponent(&mut app, opponent).unwrap();
+        app.prepare_race(true);
+        app.type_char('o');
+        let race = app.race.as_mut().unwrap();
+        race.advance(Duration::from_secs(60), 1);
+        assert_eq!(race.racers[0].place, Some(1));
+
+        assert!(!app.advance_race(), "nobody moved");
+        for (chr, position) in "ne tw".chars().zip(2..) {
+            app.type_char(chr);
+            assert!(app.advance_race());
+            assert_eq!(app.race.as_ref().unwrap().position, position);
+        }
+    }
+
+    #[test]
+    fn test_practice_missed_words() {
+        let mut app = app_with_db("one two three four five six seven eight nine ten");
+        app.prepare_race(true);
+        finish(&mut app, "one twx three fxur five six seven eight nine ten");
+        assert!(app.save_pending_results());
+        let missed: Vec<String> = app.missed_words().collect();
+        assert_eq!(missed, ["two", "four"]);
+
+        app.practice_missed_words().unwrap();
+        assert!(app.is_practice());
+        let words: Vec<&str> = app.lexicon.words.split(' ').collect();
+        assert_eq!(words.len(), 2 * PRACTICE_REPETITIONS);
+        assert!(words.iter().all(|word| missed.iter().any(|m| m == word)));
+        assert_eq!(app.tracker.words.len(), words.len());
+
+        // it does not count, and the next test is a normal one again
+        let text = app.lexicon.words.clone();
+        finish(&mut app, &text);
+        assert!(!app.save_pending_results());
+        app.restart().unwrap();
+        assert!(!app.is_practice());
+        assert!(app.lexicon.words.ends_with("nine ten"));
+    }
+
+    /// Whoever types on after the end must not start something with one of these keys
+    #[test]
+    fn test_keys_after_the_end_are_ignored() {
+        let mut app = app_with_db("one");
+        finish(&mut app, "one");
+        assert!(app.handle_debounce());
+        app.tracker.end_time = Instant::now().checked_sub(DEBOUNCE);
+        assert!(app.handle_debounce(), "still typing");
+        app.last_ignored_key = Instant::now().checked_sub(DEBOUNCE_PAUSE);
+        assert!(!app.handle_debounce());
+    }
+
+    #[test]
+    fn test_record() {
+        let record = |wpm, previous| Record { wpm, previous };
+        assert!(record(90, Some(89)).is_beaten());
+        assert!(!record(90, Some(90)).is_beaten());
+        // there is nothing to beat yet
+        assert!(!record(90, None).is_beaten());
     }
 }

@@ -15,8 +15,10 @@ pub static MENU_BASE_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 pub static MENU_SEARCH_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 pub static MODAL_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 pub static LEADERBOARD_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
+pub static STATS_KEYMAP: OnceLock<KeyMap> = OnceLock::new();
 
 const CTRL: KeyModifiers = KeyModifiers::CONTROL;
+const ALT: KeyModifiers = KeyModifiers::ALT;
 const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 
 #[derive(Debug, Clone, Default)]
@@ -82,6 +84,10 @@ pub fn leaderboard_keymap() -> &'static KeyMap {
     LEADERBOARD_KEYMAP.get_or_init(build_leaderboard_keymap)
 }
 
+pub fn stats_keymap() -> &'static KeyMap {
+    STATS_KEYMAP.get_or_init(build_stats_keymap)
+}
+
 /// Global keybinds are those keybinds that no matter the current context they will have the same`
 /// resulting action
 fn build_global_keymap() -> KeyMap {
@@ -89,6 +95,7 @@ fn build_global_keymap() -> KeyMap {
     KeyMap::new()
         .bind_with_mod(CTRL, KeyCode::Char(' '), Action::MenuToggle)
         .bind_with_mod(CTRL, KeyCode::Char('l'), Action::LeaderboardToggle)
+        .bind_with_mod(CTRL, KeyCode::Char('s'), Action::StatsToggle)
         .bind_with_mod(CTRL, KeyCode::Char('t'), Action::RandomizeTheme)
         .bind_with_mod(CTRL, KeyCode::Char('c'), Action::Quit)
         .bind_with_mod(CTRL, KeyCode::Char('z'), Action::Quit)
@@ -96,15 +103,34 @@ fn build_global_keymap() -> KeyMap {
 
 fn build_idle_keymap() -> KeyMap {
     KeyMap::new()
+        .bind(KeyCode::Left, Action::CyclePreviousLength)
+        .bind(KeyCode::Right, Action::CycleNextLength)
+        .bind(KeyCode::Up, Action::SwitchMode)
+        .bind(KeyCode::Down, Action::SwitchMode)
         .bind(KeyCode::Esc, Action::MenuOpen(MenuContext::Root))
         .bind_with_mod(CTRL, KeyCode::Char('p'), Action::CommandPaletteOpen)
+        .bind_with_mod(
+            CTRL,
+            KeyCode::Char('r'),
+            Action::MenuOpen(MenuContext::Race),
+        )
 }
 
 fn build_typing_keymap() -> KeyMap {
     KeyMap::new()
         .bind(KeyCode::Esc, Action::MenuOpen(MenuContext::Root))
         .bind(KeyCode::Backspace, Action::Backspace)
+        // most terminals send ctrl+h for ctrl+backspace
+        .bind_with_mod(CTRL, KeyCode::Backspace, Action::BackspaceWord)
+        .bind_with_mod(CTRL, KeyCode::Char('h'), Action::BackspaceWord)
+        .bind_with_mod(CTRL, KeyCode::Char('w'), Action::BackspaceWord)
+        .bind_with_mod(ALT, KeyCode::Backspace, Action::BackspaceWord)
         .bind_with_mod(CTRL, KeyCode::Char('p'), Action::CommandPaletteOpen)
+        .bind_with_mod(
+            CTRL,
+            KeyCode::Char('r'),
+            Action::MenuOpen(MenuContext::Race),
+        )
 }
 
 #[rustfmt::skip]
@@ -115,9 +141,15 @@ fn build_results_keymap() -> KeyMap {
         .bind( KeyCode::Char('m'), Action::SetResultVariant(ResultsVariant::Minimal))
         .bind( KeyCode::Char('g'), Action::SetResultVariant(ResultsVariant::Graph))
         .bind( KeyCode::Char('n'), Action::SetResultVariant(ResultsVariant::Neofetch))
+        .bind( KeyCode::Char('r'), Action::Redo)
+        .bind( KeyCode::Char('p'), Action::PracticeMissedWords)
+        .bind( KeyCode::Char('c'), Action::CopyResult)
+        .bind( KeyCode::Left, Action::CyclePreviousResult)
+        .bind( KeyCode::Right, Action::CycleNextResult)
         .bind( KeyCode::Up, Action::CycleNextArt)
         .bind( KeyCode::Down, Action::CyclePreviousArt)
         .bind_with_mod(CTRL, KeyCode::Char('p'), Action::CommandPaletteOpen)
+        .bind_with_mod(CTRL, KeyCode::Char('r'), Action::MenuOpen(MenuContext::Race))
         .bind_with_mod(SHIFT, KeyCode::Char('N'), Action::Restart)
         .bind_with_mod(SHIFT, KeyCode::Char('R'), Action::Redo)
 }
@@ -163,6 +195,12 @@ fn build_modal_keymap() -> KeyMap {
         .bind(KeyCode::Esc, Action::ModalClose)
         .bind(KeyCode::Enter, Action::ModalConfirm)
         .bind(KeyCode::Backspace, Action::ModalBackspace)
+}
+
+fn build_stats_keymap() -> KeyMap {
+    KeyMap::new()
+        .bind(KeyCode::Esc, Action::StatsClose)
+        .bind(KeyCode::Char('q'), Action::StatsClose)
 }
 
 #[rustfmt::skip]

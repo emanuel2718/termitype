@@ -54,6 +54,15 @@ impl AppError {
         Self::Other(msg.into())
     }
 
+    /// Whether another program is using the database, so that it may work later
+    pub fn is_busy(&self) -> bool {
+        use rusqlite::ErrorCode::{DatabaseBusy, DatabaseLocked};
+        let Self::SqliteError(err) = self else {
+            return false;
+        };
+        matches!(err.sqlite_error_code(), Some(DatabaseBusy | DatabaseLocked))
+    }
+
     /// Adds context to an existing error.
     pub fn with_context(self, context: &str) -> Self {
         match self {

@@ -1,10 +1,23 @@
-use crate::{
-    config::Mode, constants::MAX_EXTRA_WRONG_CHARS, error::AppError, log_debug, notifications,
-};
-use std::time::{Duration, Instant};
+//! The state of a typing test and everything that is derived from what was typed.
+//!
+//! The rules are Monkeytype's; `docs/monkeytype-rules.md` lists them next to the tests that pin
+//! them. Two properties keep a key press cheap no matter how long the test is: every operation
+//! touches at most the current word, and all statistics are running counters.
 
-const WORD_BOUNDARY_ESTIMATE_RATIO: usize = 5;
-const DEFAULT_WORD_BOUNDARY_CAPACITY: usize = 16;
+use crate::{
+    config::Mode, constants::MAX_EXTRA_LETTERS, error::AppError, log_debug, notifications,
+    replay::Replay,
+};
+use std::{
+    ops::Range,
+    time::{Duration, Instant},
+};
+
+/// A stretch without any key press this long at the end of a test means nobody was there.
+const AFK_SECONDS: usize = 5;
+
+/// Avoids absurd speeds on tests that take a blink of an eye.
+const MIN_EFFECTIVE_SECS: f64 = 0.1;
 
 /// Represents the current state of an individual typing test.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -22,62 +35,72 @@ pub enum TypingStatus {
     Completed,
 }
 
-/// Contains typing information about each token/chacter. A `Word` is composed of one or more `Tokens`
-#[derive(Debug, Clone)]
+/// A single character of the test. A `Word` is composed of one or more `Tokens`
+#[derive(Debug, Clone, Copy)]
 pub struct Token {
     /// The typed token(char)
     pub typed: Option<char>,
     /// The actual expected token
     pub target: char,
-    /// Wether this token was typed wrong or not
+    /// Whether this token was typed wrong or not
     pub is_wrong: bool,
-    /// Whether this token was skipped during space jump or not
+    /// Whether this token was skipped by committing the word early
     pub is_skipped: bool,
-    /// Time when this token was typed
-    pub typed_at: Option<Instant>,
 }
 
 impl Token {
-    pub fn is_extra_token(&self) -> bool {
-        self.is_wrong && self.target == self.typed.unwrap_or('\0') && self.target != ' '
+    const fn new(target: char) -> Self {
+        Self {
+            typed: None,
+            target,
+            is_wrong: false,
+            is_skipped: false,
+        }
     }
 
-    fn is_correct_non_space_token(&self) -> bool {
-        self.target != ' ' && self.typed == Some(self.target) && !self.is_wrong
+    const fn extra(chr: char) -> Self {
+        Self {
+            typed: Some(chr),
+            target: chr,
+            is_wrong: true,
+            is_skipped: false,
+        }
+    }
+
+    const fn clear(&mut self) {
+        *self = Self::new(self.target);
+    }
+
+    /// A letter typed past the end of its word
+    pub fn is_extra_token(&self) -> bool {
+        self.is_wrong && self.typed == Some(self.target) && self.target != ' '
     }
 }
 
-/// Contains information about a word present the the typing test word pool
+/// A word of the test
 #[derive(Debug, Clone)]
 pub struct Word {
     /// The target word text
     pub target: String,
-    /// Time when this word was started
-    pub start_time: Option<Instant>,
-    /// Time when this word was completed
-    pub end_time: Option<Instant>,
-    /// Number of errors found in the word
+    /// Number of wrong or skipped tokens in the word, not counting extra letters
     pub error_count: usize,
-    /// Wether this word has been typed completely or not
+    /// Number of letters typed past the end of the word
+    pub extra_count: usize,
+    /// There was a mistake in it at some point, corrected or not
+    pub was_missed: bool,
+    /// Whether this word has been typed completely or not
     pub completed: bool,
+    /// Index of the first token of the word. Only up to date for words that were reached, as
+    /// extra letters shift everything that comes after them.
+    start: usize,
+    /// Extra letters in all the words before this one. As up to date as `start` is.
+    extras_before: usize,
 }
 
-/// Represents a space jump operation
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct SpaceJump {
-    /// Position before the jump
-    source_pos: usize,
-    /// Position after the jump
-    target_pos: usize,
-}
-
-impl SpaceJump {
-    #[inline]
-    const fn new(source_pos: usize, target_pos: usize) -> Self {
-        Self {
-            source_pos,
-            target_pos,
-        }
+impl Word {
+    /// Everything typed so far in this word is right
+    const fn is_clean(&self) -> bool {
+        self.error_count == 0 && self.extra_count == 0
     }
 }
 
@@ -87,7 +110,7 @@ pub struct Tracker {
     pub mode: Mode,
     /// Current test status
     pub status: TypingStatus,
-    /// The acutal target text to type against
+    /// The actual target text to type against
     pub text: String,
     /// The current text typed in the current test
     pub typed_text: String,
@@ -97,9 +120,9 @@ pub struct Tracker {
     pub current_word_idx: usize,
     /// Information about each of the words on the test
     pub words: Vec<Word>,
-    /// Information about each fo the tokens(chars) on the test
+    /// Information about each of the tokens(chars) on the test
     pub tokens: Vec<Token>,
-    /// The number of errors commited in the test
+    /// The number of errors currently left in the text. Goes down when they are corrected
     pub total_errors: usize,
     /// The time the typing test started at
     pub start_time: Option<Instant>,
@@ -109,100 +132,129 @@ pub struct Tracker {
     paused_at: Option<Instant>,
     /// Total time the test has been paused
     total_paused_time: Duration,
-    /// Metrics of the current test
+    /// Metrics as of the last full second, or the end of the test
     metrics: Metrics,
-    /// Tracks positions where space jumps occurred
-    space_jump_stack: Vec<SpaceJump>,
-    /// Pre-calculated indexed of word boundaries
-    word_boundaries: Vec<usize>,
-    /// Number of extra wrong tokens added at the word boundaries
-    extra_errors_count: usize,
-    /// Snapshots of WPM samples taken every second while typing
+    /// Key presses that were right and wrong at the time. Corrections do not undo them
+    correct_keys: usize,
+    incorrect_keys: usize,
+    /// Presses of backspace that deleted something
+    backspaces: usize,
+    /// Characters in words that were committed without a mistake, committing space included
+    committed_chars: usize,
+    /// Characters currently in the text, right or wrong
+    typed_chars: usize,
+    /// Net speed at the end of every second
+    wpm_history: WpmSnapshots,
+    /// Typing speed within each second, mistakes included. Consistency is derived from it
     wpm_snapshots: WpmSnapshots,
-    /// Last time a WPM sample snapshot was taken
-    last_snapshot_time: Option<Instant>,
+    /// Wrong key presses within each second
+    error_history: Vec<usize>,
+    /// Key presses since the last snapshot
+    keys_this_second: usize,
+    /// Those of them that were wrong
+    errors_this_second: usize,
+    /// The last word was committed
+    finished: bool,
+    /// Extra letters in the text. All of them are before the cursor
+    extras: usize,
+    /// Where the cursor was at any time of the test
+    pub replay: Replay,
+    changes: Changes,
+}
+
+/// Which tokens look different than before, so that nobody has to look at all of them
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Tokens with a different state
+    pub tokens: Range<usize>,
+    /// First token whose place on the screen may have changed, because some were added or removed
+    pub layout_from: Option<usize>,
+}
+
+impl Changes {
+    fn add(&mut self, tokens: Range<usize>) {
+        self.tokens = if self.tokens.is_empty() {
+            tokens
+        } else {
+            self.tokens.start.min(tokens.start)..self.tokens.end.max(tokens.end)
+        };
+    }
+
+    fn add_layout(&mut self, from: usize) {
+        self.layout_from = Some(self.layout_from.map_or(from, |start| start.min(from)));
+    }
 }
 
 impl Tracker {
     pub fn new(text: String, mode: Mode) -> Self {
-        let words = Self::build_words(&text);
-        let tokens = Self::build_tokens(&text);
-        let word_boundaries = Self::build_word_boundaries(&text);
-
-        Self {
+        let mut tracker = Self {
             mode,
             status: TypingStatus::NotStarted,
-            text,
+            text: String::new(),
             typed_text: String::new(),
             current_pos: 0,
             current_word_idx: 0,
-            words,
-            tokens,
+            words: Vec::new(),
+            tokens: Vec::new(),
             total_errors: 0,
             start_time: None,
             end_time: None,
             paused_at: None,
             total_paused_time: Duration::ZERO,
-            space_jump_stack: Vec::new(),
-            word_boundaries,
             metrics: Metrics::default(),
+            correct_keys: 0,
+            incorrect_keys: 0,
+            backspaces: 0,
+            committed_chars: 0,
+            typed_chars: 0,
+            wpm_history: WpmSnapshots::new(),
             wpm_snapshots: WpmSnapshots::new(),
-            extra_errors_count: 0,
-            last_snapshot_time: None,
-        }
+            error_history: Vec::new(),
+            keys_this_second: 0,
+            errors_this_second: 0,
+            finished: false,
+            extras: 0,
+            replay: Replay::default(),
+            changes: Changes {
+                layout_from: Some(0),
+                ..Changes::default()
+            },
+        };
+        tracker.append(&text);
+        tracker
     }
 
     pub fn reset(&mut self, text: String, mode: Mode) {
         *self = Self::new(text, mode);
     }
 
-    fn build_words(text: &str) -> Vec<Word> {
-        let text_vec: Vec<&str> = text.split_whitespace().collect();
-        text_vec
-            .iter()
-            .map(|word| Word {
-                target: word.to_string(),
-                start_time: None,
-                end_time: None,
-                error_count: 0,
-                completed: false,
-            })
-            .collect()
+    /// Adds more words to the end of a running test, so a timed test never runs out of text
+    pub fn extend(&mut self, text: &str) {
+        self.changes.add_layout(self.current_word_start());
+        self.append(text);
     }
 
-    fn build_tokens(text: &str) -> Vec<Token> {
-        text.chars()
-            .map(|chr| Token {
-                typed: None,
-                target: chr,
-                is_wrong: false,
-                is_skipped: false,
-                typed_at: None,
-            })
-            .collect()
-    }
-
-    /// Bulids the word boundaries vec, basically all the position where each word starts after spce
-    fn build_word_boundaries(text: &str) -> Vec<usize> {
-        let capacity =
-            (text.len() / WORD_BOUNDARY_ESTIMATE_RATIO).max(DEFAULT_WORD_BOUNDARY_CAPACITY);
-        let mut boundaries = Vec::with_capacity(capacity);
-
-        boundaries.push(0); // initial pos
-
-        let mut search_pos = 0;
-        while let Some(space_pos) = text[search_pos..].find(' ') {
-            let word_start = search_pos + space_pos + 1;
-            if word_start < text.len() {
-                boundaries.push(word_start);
-                search_pos = word_start;
-            } else {
-                break;
+    /// Exactly one space goes between two words, as there is no way to type any other whitespace
+    fn append(&mut self, text: &str) {
+        self.text.reserve(text.len() + 1);
+        self.tokens.reserve(text.len() + 1);
+        for word in text.split_whitespace() {
+            if !self.words.is_empty() {
+                self.text.push(' ');
+                self.tokens.push(Token::new(' '));
             }
+            self.text.push_str(word);
+            self.tokens.extend(word.chars().map(Token::new));
+            self.words.push(Word {
+                target: word.to_string(),
+                error_count: 0,
+                extra_count: 0,
+                was_missed: false,
+                completed: false,
+                start: 0,
+                extras_before: 0,
+            });
         }
-
-        boundaries.shrink_to_fit();
-        boundaries
     }
 
     pub fn start_typing(&mut self) {
@@ -210,28 +262,19 @@ impl Tracker {
             self.status,
             TypingStatus::NotStarted | TypingStatus::Completed
         ) {
-            let now = Instant::now();
             self.status = TypingStatus::InProgress;
-            self.start_time = Some(now);
-            if let Some(word) = self.current_word_mut() {
-                word.start_time = Some(now);
-            }
-            self.invalidate_metrics_cache();
-            self.update_metrics();
+            self.start_time = Some(Instant::now());
+            self.metrics = Metrics::default();
             // NOTE: maybe we want a configurable option to let the user determine this behavior
             // for now, just clear them on test start
-            // Maybe this is a weird side-effect, not sure if I like this
-            if notifications::has_any() {
-                notifications::clear_notifications();
-            }
+            notifications::clear_notifications();
         }
     }
 
     fn resume(&mut self) {
-        if let Some(paused_at) = self.paused_at {
-            self.total_paused_time += Instant::now().duration_since(paused_at);
+        if let Some(paused_at) = self.paused_at.take() {
+            self.total_paused_time += paused_at.elapsed();
         }
-        self.paused_at = None;
         self.status = TypingStatus::InProgress;
     }
 
@@ -239,19 +282,12 @@ impl Tracker {
         if !self.is_typing() {
             return;
         }
-        // If already paused (e.g., from Resuming state), accumulate the previous pause time
-        if let Some(paused_at) = self.paused_at {
-            self.total_paused_time += Instant::now().duration_since(paused_at);
-        }
         self.status = TypingStatus::Paused;
         self.paused_at = Some(Instant::now())
     }
 
     pub fn unpause(&mut self) {
-        if !self.is_paused() {
-            return;
-        }
-        if self.start_time.is_some() {
+        if self.is_paused() && self.start_time.is_some() {
             self.status = TypingStatus::Resuming;
         }
     }
@@ -259,186 +295,314 @@ impl Tracker {
     pub fn toggle_pause(&mut self) {
         match self.status {
             TypingStatus::Paused => self.unpause(),
-            TypingStatus::InProgress | TypingStatus::Resuming => self.pause(),
+            // the clock is still stopped at the time of the original pause
+            TypingStatus::Resuming => self.status = TypingStatus::Paused,
+            TypingStatus::InProgress => self.pause(),
             _ => {}
         }
     }
 
+    /// Types a single character.
+    ///
+    /// An error means that the key was not accepted and left no trace. It is never a reason to
+    /// stop the test.
     pub fn type_char(&mut self, c: char) -> Result<(), AppError> {
+        let c = if c.is_whitespace() { ' ' } else { c };
         let is_space = c == ' ';
-        // never the first character of the test will be a space character.
-        if self.is_idle() && is_space {
-            return Err(AppError::IllegalSpaceCharacter);
-        }
 
-        // never the first character of a word is a space char, so if space is typed at the start
-        // of a word do absolutely nothing. This is what monkeytype does anyways.
+        // a word can not start with a space, and neither can the test. So if space is typed at the
+        // start of a word do absolutely nothing. This is what monkeytype does anyways.
         if is_space && self.is_at_word_start() {
             return Err(AppError::IllegalSpaceCharacter);
         }
 
-        // resume the test if paused or in refractory state after unpausing
-        if self.is_resuming() || self.is_paused() {
-            self.resume();
+        match self.status {
+            // resume the test if paused or in refractory state after unpausing
+            TypingStatus::Paused | TypingStatus::Resuming => self.resume(),
+            TypingStatus::NotStarted => self.start_typing(),
+            TypingStatus::Completed => return Err(AppError::TypingTestAlreadyCompleted),
+            TypingStatus::InProgress => {}
         }
 
-        // if we get here we should auto-start typing as we are typing a valid chacter
-        if self.is_idle() && !is_space {
-            self.start_typing();
-        }
-
-        if !self.is_typing() {
-            return Err(AppError::TypingTestNotInProgress);
-        }
-
-        if self.is_complete() {
+        // the time may have run out since anybody last looked at the clock
+        if self.should_complete() {
             return Err(AppError::TypingTestAlreadyCompleted);
         }
 
-        // this is the actual expected(target) character we are typing against
-        let expected_char = self
-            .current_token()
-            .ok_or(AppError::InvalidCharacterPosition)?
-            .target;
+        // whatever happened up to the last full second must not see this key
+        self.roll_seconds();
 
-        // add wrong tokens at word boundary. Monkey see, monkey do...
-        if expected_char == ' ' && !is_space {
-            if self.extra_errors_count < MAX_EXTRA_WRONG_CHARS {
-                let new_token = Token {
-                    typed: Some(c),
-                    target: c,
-                    is_wrong: true,
-                    is_skipped: false,
-                    typed_at: Some(Instant::now()),
-                };
-                self.tokens.insert(self.current_pos, new_token);
-                self.typed_text.push(c);
-                self.total_errors += 1;
-                // Note: we don't increment word.error_count for extra tokens at word boundaries
-                // because they are boundary errors, not errors within the word itself
-                self.extra_errors_count += 1;
-                self.current_pos += 1;
-            }
-            return Ok(());
+        let expected = self.tokens.get(self.current_pos).map(|token| token.target);
+        match expected {
+            _ if is_space => self.commit_word(),
+            Some(target) if target != ' ' => self.type_letter(target, c),
+            _ => self.type_extra_letter(c, expected.is_none())?,
         }
-
-        // space jumping shenanigans
-        if is_space
-            && expected_char != ' '
-            && let Some(target_pos) = self.calculate_space_jump_target()
-        {
-            return self.perform_space_jump(target_pos);
-        }
-
-        // upate current token information
-        if let Some(token) = self.current_token_mut() {
-            token.typed = Some(c);
-            token.typed_at = Some(Instant::now());
-            token.is_wrong = expected_char != c;
-        }
-
-        self.typed_text.push(c);
-
-        // errror tracking
-        if expected_char != c {
-            self.total_errors += 1;
-            if let Some(word) = self.current_word_mut() {
-                word.error_count += 1;
-            }
-        }
-
-        self.current_pos += 1;
-
-        if self.should_mark_word_as_completed() {
-            self.mark_word_as_completed();
-        }
-
-        // if self.should_complete() {
-        //     self.complete();
-        // }
-
+        self.record_position();
         Ok(())
     }
 
+    fn record_position(&mut self) {
+        let position = self.position();
+        self.replay.record(self.elapsed_time(), position);
+    }
+
+    /// Letters of the text that are behind the cursor. Unlike `current_pos` this means the same
+    /// place in the text for everybody, because it does not count extra letters.
+    pub const fn position(&self) -> usize {
+        self.current_pos - self.extras
+    }
+
+    /// The token at a place in the text that is given like `position`
+    pub fn token_at(&self, position: usize) -> usize {
+        if self.extras == 0 || position >= self.position() {
+            return (position + self.extras).min(self.tokens.len());
+        }
+        // somebody else may be thousands of words behind, so do not walk there
+        let reached = self.words.len().min(self.current_word_idx + 1);
+        let next = self.words[..reached]
+            .partition_point(|word| word.start - word.extras_before <= position);
+        let word = &self.words[next.saturating_sub(1)];
+        let token = position + word.extras_before;
+        // extra letters are at the end of a word, so only the space after it comes later
+        if self.tokens[token].is_extra_token() {
+            token + word.extra_count
+        } else {
+            token
+        }
+    }
+
+    /// Number of letters in the text, without extra ones
+    pub const fn length(&self) -> usize {
+        self.tokens.len() - self.extras
+    }
+
+    fn type_letter(&mut self, target: char, c: char) {
+        let is_wrong = !is_same_char(target, c);
+        let token = &mut self.tokens[self.current_pos];
+        token.typed = Some(c);
+        token.is_wrong = is_wrong;
+
+        self.changes.add(self.current_pos..self.current_pos + 1);
+        self.typed_text.push(c);
+        self.typed_chars += 1;
+        self.current_pos += 1;
+        self.count_key(!is_wrong);
+
+        if is_wrong {
+            self.total_errors += 1;
+            let word = &mut self.words[self.current_word_idx];
+            word.error_count += 1;
+            word.was_missed = true;
+        }
+
+        // The last word needs no space after it, but only once it is right. There must be a
+        // chance to fix a typo in the very last letter.
+        if self.current_pos == self.tokens.len() && self.words[self.current_word_idx].is_clean() {
+            self.committed_chars += self.current_pos - self.current_word_start();
+            self.finish_word();
+            self.finished = true;
+        }
+    }
+
+    /// add wrong tokens at word boundary. Monkey see, monkey do...
+    fn type_extra_letter(&mut self, c: char, is_last_word: bool) -> Result<(), AppError> {
+        // the space that ends a word is part of the text the limit is measured from
+        let limit = MAX_EXTRA_LETTERS + usize::from(!is_last_word);
+        let start = self.current_word_start();
+        let word = self
+            .words
+            .get_mut(self.current_word_idx)
+            .ok_or(AppError::InvalidCharacterPosition)?;
+        if word.extra_count >= limit {
+            return Err(AppError::InvalidCharacterPosition);
+        }
+        // Note: not part of `error_count` because they are boundary errors, not errors within the
+        // word itself
+        word.extra_count += 1;
+        word.was_missed = true;
+        self.extras += 1;
+        self.tokens.insert(self.current_pos, Token::extra(c));
+        self.changes.add_layout(start);
+        self.typed_text.push(c);
+        self.typed_chars += 1;
+        self.total_errors += 1;
+        self.current_pos += 1;
+        self.count_key(false);
+        Ok(())
+    }
+
+    /// Space moves on to the next word, wherever in the current one we are.
+    fn commit_word(&mut self) {
+        let word_end = self.tokens[self.current_pos..]
+            .iter()
+            .position(|token| token.target == ' ')
+            .map(|offset| self.current_pos + offset);
+        let is_last_word = word_end.is_none();
+        let next_word = word_end.map_or(self.tokens.len(), |end| end + 1);
+        let word = &mut self.words[self.current_word_idx];
+
+        if word_end == Some(self.current_pos) || self.current_pos == self.tokens.len() {
+            // all letters are there, right or wrong
+            let is_clean = word.is_clean();
+            let has_extras = word.extra_count > 0;
+            if is_clean {
+                self.committed_chars += next_word - self.words[self.current_word_idx].start;
+            }
+            if let Some(token) = self.tokens.get_mut(self.current_pos) {
+                token.typed = Some(' ');
+            }
+            self.typed_text.push(' ');
+            self.count_key(!has_extras);
+        } else {
+            // jump over the rest of the word
+            let skipped = next_word - self.current_pos;
+            word.error_count += skipped;
+            word.was_missed = true;
+            self.total_errors += skipped;
+            for token in &mut self.tokens[self.current_pos..next_word] {
+                token.typed = Some(' ');
+                token.is_wrong = true;
+                token.is_skipped = true;
+            }
+            self.typed_text.extend(std::iter::repeat_n(' ', skipped));
+            self.count_key(false);
+        }
+
+        // a word that is left with a mistake in it gets marked as a whole
+        let changed_from = if self.words[self.current_word_idx].is_clean() {
+            self.current_pos
+        } else {
+            self.current_word_start()
+        };
+        self.changes.add(changed_from..next_word);
+
+        self.current_pos = next_word;
+        self.finish_word();
+        if is_last_word {
+            self.finished = true;
+        } else {
+            self.typed_chars += 1;
+        }
+    }
+
+    fn finish_word(&mut self) {
+        self.words[self.current_word_idx].completed = true;
+        self.current_word_idx += 1;
+        if let Some(word) = self.words.get_mut(self.current_word_idx) {
+            word.start = self.current_pos;
+            word.extras_before = self.extras;
+        }
+    }
+
+    const fn count_key(&mut self, is_correct: bool) {
+        self.keys_this_second += 1;
+        if is_correct {
+            self.correct_keys += 1;
+        } else {
+            self.incorrect_keys += 1;
+            self.errors_this_second += 1;
+        }
+    }
+
     pub fn backspace(&mut self) -> Result<(), AppError> {
+        self.prepare_deletion()?;
+        if self.delete_char() {
+            self.backspaces += 1;
+            self.record_position();
+        }
+        Ok(())
+    }
+
+    /// Deletes what was typed of the current word, or the previous word if there is nothing yet
+    pub fn backspace_word(&mut self) -> Result<(), AppError> {
+        self.prepare_deletion()?;
+        if self.delete_char() {
+            self.backspaces += 1;
+            while !self.is_at_word_start() {
+                self.delete_char();
+            }
+            self.record_position();
+        }
+        Ok(())
+    }
+
+    fn prepare_deletion(&mut self) -> Result<(), AppError> {
         // resume the test if paused or in refractory state after unpausing
         if self.is_resuming() || self.is_paused() {
             self.resume();
         }
-
-        if !self.is_typing() {
+        if !self.is_typing() || self.should_complete() {
             return Err(AppError::TypingTestNotInProgress);
         }
-
         if self.current_pos == 0 {
             return Err(AppError::IllegalBackspace);
         }
-
-        // disallow backspace at word boundary after a correctly typed word,
-        // but allow backspacing over space-jumped words or words with extra tokens
-        if self.is_previous_token_a_space()
-            && let Some(prev_word) = self.prev_word()
-            && prev_word.completed
-            && prev_word.error_count == 0
-            && !self.prev_word_has_skipped_tokens()
-            && !self.prev_word_has_extra_tokens()
-        {
-            return Ok(());
-        }
-
-        // undo space jump action
-        if let Some(&jump) = self.space_jump_stack.last()
-            && self.current_pos == jump.target_pos
-        {
-            return self.undo_space_jump(jump);
-        }
-
-        self.typed_text.pop();
-
-        self.current_pos -= 1;
-
-        // are we currently backspacing over an *extra* wrong token question mark
-        if let Some(token) = self.tokens.get(self.current_pos)
-            && token.is_extra_token()
-        {
-            self.tokens.remove(self.current_pos);
-            self.total_errors = self.total_errors.saturating_sub(1);
-            self.extra_errors_count = self.extra_errors_count.saturating_sub(1);
-            return Ok(()); // do not process the extra token
-        }
-
-        // if we are backspacing over a space that completed a word, unmark the word as completed
-        if let Some(token) = self.current_token()
-            && token.target == ' '
-            && token.typed.is_some()
-            && self.current_word_idx > 0
-        {
-            self.current_word_idx -= 1;
-            if let Some(word) = self.current_word_mut() {
-                word.completed = false;
-                word.end_time = None;
-            }
-        }
-
-        if let Some(token) = self.current_token_mut() {
-            let was_wrong = token.target != token.typed.unwrap_or('\0');
-            token.typed = None;
-            token.typed_at = None;
-            token.is_wrong = false;
-            token.is_skipped = false;
-
-            if was_wrong {
-                self.total_errors = self.total_errors.saturating_sub(1);
-                if let Some(word) = self.current_word_mut() {
-                    word.error_count = word.error_count.saturating_sub(1);
-                }
-            }
-        }
+        self.roll_seconds();
         Ok(())
     }
 
-    pub fn current_target_char(&self) -> Option<char> {
-        self.current_token().map(|c| c.target)
+    /// Takes back the last key press. Returns false if that is not allowed here.
+    fn delete_char(&mut self) -> bool {
+        if self.is_at_word_start() {
+            return self.reopen_previous_word();
+        }
+
+        self.typed_text.pop();
+        self.typed_chars -= 1;
+        self.current_pos -= 1;
+
+        let start = self.current_word_start();
+        let word = &mut self.words[self.current_word_idx];
+        let token = &mut self.tokens[self.current_pos];
+        if token.is_extra_token() {
+            word.extra_count -= 1;
+            self.extras -= 1;
+            self.total_errors -= 1;
+            self.tokens.remove(self.current_pos);
+            self.changes.add_layout(start);
+        } else {
+            if token.is_wrong {
+                word.error_count -= 1;
+                self.total_errors -= 1;
+            }
+            token.clear();
+            self.changes.add(self.current_pos..self.current_pos + 1);
+        }
+        true
+    }
+
+    /// Goes back to where the previous word was committed, unless there is nothing to fix in it
+    fn reopen_previous_word(&mut self) -> bool {
+        let Some(idx) = self.current_word_idx.checked_sub(1) else {
+            return false;
+        };
+        let word = &mut self.words[idx];
+        if word.is_clean() {
+            return false;
+        }
+        word.completed = false;
+        self.current_word_idx = idx;
+        self.typed_chars -= 1;
+
+        // either only the space, or everything that was skipped by it
+        let skipped = self.tokens[word.start..self.current_pos]
+            .iter()
+            .rev()
+            .take_while(|token| token.is_skipped)
+            .count();
+        word.error_count -= skipped;
+        self.total_errors -= skipped;
+        self.changes.add(word.start..self.current_pos);
+
+        let undone = skipped.max(1);
+        let reopened_at = self.current_pos - undone;
+        for token in &mut self.tokens[reopened_at..self.current_pos] {
+            token.clear();
+        }
+        self.typed_text.truncate(self.typed_text.len() - undone);
+        self.current_pos = reopened_at;
+        true
     }
 
     pub fn is_idle(&self) -> bool {
@@ -450,9 +614,10 @@ impl Tracker {
     }
 
     pub fn in_progress(&self) -> bool {
-        matches!(self.status, TypingStatus::InProgress)
-            || matches!(self.status, TypingStatus::Paused)
-            || matches!(self.status, TypingStatus::Resuming)
+        matches!(
+            self.status,
+            TypingStatus::InProgress | TypingStatus::Paused | TypingStatus::Resuming
+        )
     }
 
     pub fn is_typing(&self) -> bool {
@@ -468,289 +633,101 @@ impl Tracker {
     }
 
     pub fn check_completion(&mut self) -> bool {
-        let typing_test_in_progress = self.is_typing() || self.is_resuming();
-        if typing_test_in_progress && self.should_complete() {
+        if (self.is_typing() || self.is_resuming()) && self.should_complete() {
             self.complete();
             return true;
         }
         false
     }
 
-    fn is_previous_token_a_space(&self) -> bool {
-        if let (Some(curr), Some(prev)) = (self.current_token(), self.prev_token()) {
-            return curr.target != ' ' && prev.target == ' ';
-        }
-        false
-    }
-
-    fn prev_token(&self) -> Option<&Token> {
-        if self.current_pos == 0 {
-            return None;
-        }
-        self.tokens.get(self.current_pos - 1)
-    }
-
-    fn prev_word_has_extra_tokens(&self) -> bool {
-        if self.current_pos == 0 {
-            return false;
-        }
-
-        let mut pos = self.current_pos - 1;
-        let mut found_space = false;
-        while pos > 0 {
-            if let Some(token) = self.tokens.get(pos) {
-                if token.target == ' ' {
-                    if found_space {
-                        break;
-                    } else {
-                        found_space = true;
-                    }
-                } else if token.is_extra_token() {
-                    return true;
-                }
-            }
-            pos -= 1;
-        }
-        false
-    }
-
-    fn prev_word_has_skipped_tokens(&self) -> bool {
-        if self.current_pos == 0 {
-            return false;
-        }
-
-        let mut pos = self.current_pos - 1;
-        while pos > 0 {
-            if let Some(token) = self.tokens.get(pos) {
-                if token.is_skipped {
-                    return true;
-                }
-                if token.target == ' ' {
-                    // space before the prev word
-                    break;
-                }
-            }
-            pos -= 1;
-        }
-        false
-    }
-
-    fn would_complete_word_at(&self, pos: usize) -> bool {
-        if pos == 0 {
-            return false;
-        }
-        // a word is `completed` if the previous token is a `<space>` or we are at the end of word
-        self.tokens
-            .get(pos - 1)
-            .is_some_and(|token| token.target == ' ')
-            || pos >= self.tokens.len()
-    }
-
-    /// Checks if the word at the given position contains errors or not
+    /// Checks if the word at the given position was left with a mistake in it
     #[inline]
     pub fn is_word_wrong(&self, pos: usize) -> bool {
         self.words
             .get(pos)
-            .is_some_and(|w| w.completed && w.error_count > 0)
+            .is_some_and(|word| word.completed && !word.is_clean())
+    }
+
+    /// The word a token belongs to. Only valid for tokens up to the end of the current word
+    pub fn word_at(&self, token_idx: usize) -> usize {
+        let reached = self.words.len().min(self.current_word_idx + 1);
+        // the wanted word is at most a few lines above the current one
+        self.words[..reached]
+            .iter()
+            .rposition(|word| word.start <= token_idx)
+            .unwrap_or_default()
+    }
+
+    /// Whether typing a letter now would add it to the end of the word instead of replacing one
+    pub fn is_at_word_end(&self) -> bool {
+        self.current_pos > 0
+            && self
+                .tokens
+                .get(self.current_pos)
+                .is_none_or(|token| token.target == ' ')
+    }
+
+    /// Index of the first token of the current word
+    pub fn current_word_start(&self) -> usize {
+        self.words
+            .get(self.current_word_idx)
+            .map_or(self.tokens.len(), |word| word.start)
+    }
+
+    /// Returns what happened since the last call
+    pub fn take_changes(&mut self) -> Changes {
+        std::mem::take(&mut self.changes)
+    }
+
+    fn is_at_word_start(&self) -> bool {
+        self.current_pos == self.current_word_start()
     }
 
     /// Gets the current token
-    #[inline]
+    #[cfg(test)]
     fn current_token(&self) -> Option<&Token> {
         self.tokens.get(self.current_pos)
     }
 
-    /// Gets the previous word
-    #[inline]
-    fn prev_word(&self) -> Option<&Word> {
-        if self.current_word_idx == 0 {
-            return None;
-        }
-        self.words.get(self.current_word_idx - 1)
-    }
-
-    /// Mutably gets the current token
-    #[inline]
-    fn current_token_mut(&mut self) -> Option<&mut Token> {
-        self.tokens.get_mut(self.current_pos)
-    }
-
-    /// Mutablly gets the current word
-    #[inline]
-    fn current_word_mut(&mut self) -> Option<&mut Word> {
-        self.words.get_mut(self.current_word_idx)
-    }
-
     /// Gets the current word
-    #[inline]
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn current_word(&self) -> Option<&Word> {
         self.words.get(self.current_word_idx)
     }
 
-    fn should_mark_word_as_completed(&self) -> bool {
-        if self.current_pos == 0 {
-            return false;
-        }
-        let curr_char = self.prev_token();
-        let is_space_x = curr_char.map_or_else(|| false, |c| c.target == ' ');
-        let is_end = self.current_pos >= self.tokens.len();
-
-        is_space_x || is_end
-    }
-
-    // NOTE: i did this words end and start time because i think it would be nice to show in a
-    // graph visualiation, but if this gets too annoying to deal with then remove it.
-    fn mark_word_as_completed(&mut self) {
-        if let Some(word) = self.current_word_mut() {
-            word.completed = true;
-            word.end_time = Some(Instant::now());
-        }
-        self.current_word_idx += 1;
-        self.extra_errors_count = 0;
-
-        if let Some(word) = self.current_word_mut() {
-            word.start_time = Some(Instant::now())
-        }
-    }
-
     pub fn should_complete(&self) -> bool {
-        // all words are typed, should end test
-        if self.current_pos >= self.tokens.len() {
+        if self.finished {
             return true;
         }
-
         match self.mode {
             Mode::Time(secs) => {
-                if self.start_time.is_some() {
-                    self.elapsed_time() >= Duration::from_secs(secs as u64)
-                } else {
-                    false
-                }
+                self.start_time.is_some() && self.elapsed_time() >= Duration::from_secs(secs as u64)
             }
             Mode::Words(count) => self.current_word_idx >= count,
         }
     }
 
     pub fn complete(&mut self) {
-        self.update_metrics();
-        let completion_time = Instant::now();
-        self.end_time = Some(completion_time);
+        let now = Instant::now();
+        // we may be late to notice, but the test was over when the time was up
+        self.end_time = Some(match (self.mode, self.start_time) {
+            (Mode::Time(secs), Some(start)) => {
+                now.min(start + Duration::from_secs(secs as u64) + self.total_paused_time)
+            }
+            _ => now,
+        });
 
-        if let Some(word) = self.current_word_mut()
-            && !word.completed
-        {
-            word.completed = true;
-            word.end_time = Some(completion_time);
+        self.roll_seconds();
+        if self.mode.is_words_mode() {
+            self.snapshot_remainder();
         }
-
+        if let Some(word) = self.words.get_mut(self.current_word_idx) {
+            word.completed = true;
+        }
         self.update_metrics();
-        log_debug!("Wpm samples: {:?}", self.wpm_snapshots);
+        log_debug!("Wpm samples: {:?}", self.wpm_history);
 
         self.status = TypingStatus::Completed;
-    }
-
-    fn is_at_word_start(&self) -> bool {
-        self.current_pos == 0 || self.prev_token().is_some_and(|prev| prev.target == ' ')
-    }
-
-    /// Calculates the target position for a space jump
-    fn calculate_space_jump_target(&self) -> Option<usize> {
-        // bin search the next word boundary
-        let next_boundary_idx = self
-            .word_boundaries
-            .partition_point(|&boundary| boundary <= self.current_pos);
-
-        let next_boundary = *self.word_boundaries.get(next_boundary_idx)?;
-
-        Some(next_boundary)
-    }
-
-    /// Activate the spacedrive and perform the space jump to the target location
-    fn perform_space_jump(&mut self, target_pos: usize) -> Result<(), AppError> {
-        let source_pos = self.current_pos;
-        let jump_length = target_pos.saturating_sub(source_pos);
-
-        if jump_length == 0 {
-            return Ok(());
-        }
-
-        self.space_jump_stack
-            .push(SpaceJump::new(source_pos, target_pos));
-
-        self.total_errors += jump_length;
-
-        // fill the offset with spaces
-        let spaces: String = " ".repeat(jump_length);
-        self.typed_text.push_str(&spaces);
-
-        // update the offset tokens and words states
-        for pos in source_pos..target_pos {
-            self.current_pos = pos;
-
-            if let Some(token) = self.current_token_mut() {
-                token.typed = Some(' ');
-                token.typed_at = Some(Instant::now());
-                token.is_wrong = true;
-                token.is_skipped = true;
-            }
-        }
-
-        // update error count for the currently skipped word
-        if let Some(word) = self.current_word_mut() {
-            word.error_count += jump_length;
-        }
-
-        self.current_pos = target_pos;
-
-        // did the jump complted a word
-        if self.should_mark_word_as_completed() {
-            self.mark_word_as_completed();
-        }
-
-        Ok(())
-    }
-
-    /// Reverses a given space jump operation
-    fn undo_space_jump(&mut self, jump: SpaceJump) -> Result<(), AppError> {
-        let positions_to_undo = jump.target_pos.saturating_sub(jump.source_pos);
-
-        self.total_errors = self.total_errors.saturating_sub(positions_to_undo);
-
-        // remove the spaces added by the space jump
-        let new_len = self.typed_text.len().saturating_sub(positions_to_undo);
-        self.typed_text.truncate(new_len);
-
-        let word_was_completed = self.would_complete_word_at(jump.target_pos);
-
-        // if a word was completed during the space jump... unmark it and go back one word
-        if word_was_completed && self.current_word_idx > 0 {
-            self.current_word_idx -= 1;
-            if let Some(word) = self.current_word_mut() {
-                word.completed = false;
-                word.end_time = None;
-            }
-        }
-
-        // decrese the error count of the space jumped word equivalent to the undid positions
-        if word_was_completed && let Some(word) = self.current_word_mut() {
-            word.error_count = word.error_count.saturating_sub(positions_to_undo);
-        }
-
-        // restore the space jumped token state
-        for pos in (jump.source_pos..jump.target_pos).rev() {
-            if let Some(token) = self.tokens.get_mut(pos) {
-                token.typed = None;
-                token.typed_at = None;
-                token.is_wrong = false;
-                token.is_skipped = false;
-            }
-        }
-
-        self.current_pos = jump.source_pos;
-        self.space_jump_stack.pop();
-
-        Ok(())
     }
 
     /// Returns an iterator over all words with their statistics
@@ -758,192 +735,283 @@ impl Tracker {
         self.words.iter()
     }
 
-    /// Returns the current WPM
-    pub fn wpm(&mut self) -> f64 {
-        self.metrics.wpm.unwrap_or(0.0)
+    /// Returns the WPM as of the last full second
+    pub fn wpm(&self) -> f64 {
+        self.metrics.wpm
     }
 
     /// Returns the current WPS (Words Per Second)
-    pub fn wps(&mut self) -> f64 {
+    pub fn wps(&self) -> f64 {
         self.wpm() / 60.0
     }
 
-    /// Returns the current accuracy as a percentage (0.0 to 1.0)
-    pub fn accuracy(&mut self) -> f64 {
-        self.metrics.accuracy.unwrap_or(0.0)
+    /// Returns the current accuracy (0.0 to 1.0)
+    pub fn accuracy(&self) -> f64 {
+        self.metrics.accuracy
     }
 
-    pub fn consistency(&mut self) -> f64 {
-        self.metrics.consistency.unwrap_or(0.0)
+    pub fn consistency(&self) -> f64 {
+        self.metrics.consistency
     }
 
     /// Returns a summary of the current typing session
     pub fn summary(&self) -> Summary {
         Summary {
-            wpm: self.metrics.wpm.unwrap_or(0.0),
-            wps: self.metrics.wpm.unwrap_or(0.0) / 60.0,
-            snapshots: self.wpm_snapshots.clone(),
-            accuracy: self.metrics.accuracy.unwrap_or(0.0),
-            consistency: self.metrics.consistency.unwrap_or(0.0),
-            total_chars: self.text.len(),
-            correct_chars: self.correct_chars_count(),
-            total_errors: self.total_errors,
+            wpm: self.metrics.wpm,
+            raw_wpm: self.metrics.raw_wpm,
+            wps: self.wps(),
+            snapshots: self.wpm_history.clone(),
+            raw_snapshots: self.wpm_snapshots.clone(),
+            error_snapshots: self.error_history.clone(),
+            chars: self.char_counts(),
+            accuracy: self.metrics.accuracy,
+            consistency: self.metrics.consistency,
+            total_chars: self.text.chars().count(),
+            correct_chars: self.correct_keys,
+            total_errors: self.incorrect_keys,
+            backspaces: self.backspaces,
             elapsed_time: self.elapsed_time(),
             total_paused_time: self.total_paused_time,
-            completed_words: self.words.iter().filter(|w| w.completed).count(),
+            completed_words: self.completed_words(),
             total_words: self.words.len(),
             progress: self.progress(),
             is_completed: self.is_complete(),
         }
     }
 
+    /// What became of the letters of the text. The space that leaves a wrong word is a letter too:
+    /// it takes the place of the first one that is missing, or comes after the extra ones.
+    fn char_counts(&self) -> CharCounts {
+        let mut counts = CharCounts {
+            correct: self.correct_word_chars(),
+            ..CharCounts::default()
+        };
+        for token in &self.tokens[..self.current_pos] {
+            if token.is_extra_token() {
+                counts.extra += 1;
+            } else if token.is_skipped {
+                counts.missed += 1;
+            } else if token.is_wrong {
+                counts.incorrect += 1;
+            }
+        }
+        let last = self.words.len().saturating_sub(1);
+        for (idx, word) in self.words[..self.completed_words()].iter().enumerate() {
+            if word.is_clean() {
+                continue;
+            }
+            // either the space itself, or an extra letter in its place
+            let is_early = word.extra_count == 0 && self.is_left_early(idx);
+            if is_early {
+                counts.missed -= 1;
+            }
+            if is_early || idx < last {
+                counts.incorrect += 1;
+            } else {
+                counts.extra += 1;
+            }
+        }
+        counts
+    }
+
+    /// Whether a completed word was left before its last letter
+    fn is_left_early(&self, idx: usize) -> bool {
+        let end = self
+            .words
+            .get(idx + 1)
+            .map_or(self.tokens.len(), |next| next.start);
+        self.tokens[..end]
+            .last()
+            .is_some_and(|token| token.is_skipped)
+    }
+
+    pub fn completed_words(&self) -> usize {
+        self.current_word_idx.min(self.words.len())
+    }
+
     /// Returns the current test progress. Takes into consideration the test mode for the progress calculation
     pub fn progress(&self) -> f64 {
         match self.mode {
-            Mode::Words(_) => (self.current_pos as f64 / self.text.len() as f64).min(1.0),
-            Mode::Time(total_seconds) => {
-                if self.status == TypingStatus::Completed {
-                    1.0
-                } else if let Some(start) = self.start_time {
-                    let elapsed = start.elapsed().as_secs_f64();
-                    (elapsed / total_seconds as f64).min(1.0)
-                } else {
-                    0.0
-                }
-            }
+            Mode::Words(_) => (self.current_pos as f64 / self.tokens.len() as f64).min(1.0),
+            Mode::Time(_) if self.is_complete() => 1.0,
+            Mode::Time(secs) => (self.elapsed_time().as_secs_f64() / secs as f64).min(1.0),
         }
     }
 
-    /// Returns the elapsed time of the curren typin test
+    /// Returns the elapsed time of the current typing test, without the time it was paused
     pub fn elapsed_time(&self) -> Duration {
-        let raw_elapsed = match (self.start_time, self.end_time) {
-            (Some(start), Some(end)) => end.duration_since(start),
-            (Some(start), None) => start.elapsed(),
-            _ => Duration::ZERO,
+        let Some(start) = self.start_time else {
+            return Duration::ZERO;
         };
-        let mut adjusted = raw_elapsed.saturating_sub(self.total_paused_time);
-        if let Some(paused_at) = self.paused_at {
-            adjusted = adjusted.saturating_sub(paused_at.elapsed());
+        // the clock stands still while paused
+        let until = self
+            .end_time
+            .or(self.paused_at)
+            .unwrap_or_else(Instant::now);
+        until
+            .saturating_duration_since(start)
+            .saturating_sub(self.total_paused_time)
+    }
+
+    /// Time until the next full second of the test, which is when something on screen changes
+    /// without a key press. None while the clock stands still.
+    pub fn time_to_next_second(&self) -> Option<Duration> {
+        self.is_typing().then(|| {
+            let into_second = self.elapsed_time().subsec_nanos();
+            Duration::from_nanos(u64::from(1_000_000_000 - into_second))
+        })
+    }
+
+    /// Number of key presses that were correct
+    pub const fn correct_chars_count(&self) -> usize {
+        self.correct_keys
+    }
+
+    /// True if nobody touched the keyboard for the last seconds of the test
+    pub fn is_afk(&self) -> bool {
+        let speeds = &self.wpm_snapshots.snapshots;
+        // keys that came after the last snapshot are in none of them
+        self.keys_this_second == 0
+            && speeds.len() >= AFK_SECONDS
+            && speeds[speeds.len() - AFK_SECONDS..]
+                .iter()
+                .all(|speed| *speed == 0.0)
+    }
+
+    /// Brings the once per second metrics up to date. Returns true if they changed.
+    pub fn try_metrics_update(&mut self) -> bool {
+        if !self.is_typing() || !self.roll_seconds() {
+            return false;
         }
-        adjusted
+        self.update_metrics();
+        true
     }
 
-    pub fn correct_chars_count(&self) -> usize {
-        self.typed_text.len() - self.total_errors
-    }
-
-    /// Returns the number of correctly typed non-space characters so far
-    pub fn correct_non_space_chars_count(&self) -> usize {
-        self.tokens
-            .iter()
-            .take(self.current_pos)
-            .filter(|token| token.is_correct_non_space_token())
-            .count()
-    }
-
-    pub fn try_metrics_update(&mut self) {
-        if !self.is_typing() || self.should_complete() {
-            return;
+    /// Takes a snapshot for every second that ended since the last call.
+    ///
+    /// This runs before each key press is applied. So no matter when it is called, the snapshots
+    /// are exactly what a timer firing at the full second would have seen.
+    fn roll_seconds(&mut self) -> bool {
+        let seconds = match self.mode {
+            Mode::Time(limit) => limit.min(self.elapsed_time().as_secs() as usize),
+            Mode::Words(_) => self.elapsed_time().as_secs() as usize,
+        };
+        let is_new_second = self.wpm_history.len() < seconds;
+        while self.wpm_history.len() < seconds {
+            let at = (self.wpm_history.len() + 1) as f64;
+            self.push_snapshot(at, 1.0);
         }
+        is_new_second
+    }
 
-        let now = Instant::now();
-
-        // store snapshot of current wpm every elapsed second while typing
-        if self.should_snapshot_wpm(now) {
-            let current_wpm = self.calculate_wpm();
-            if current_wpm > 0.0 {
-                self.wpm_snapshots.push(current_wpm);
-            }
-            self.last_snapshot_time = Some(now);
-        }
-
-        if self.should_update_metrics(now) {
-            self.update_metrics();
-            self.metrics.last_updated_at = Some(now);
+    /// Accounts for the last, incomplete second of a test that is not timed
+    fn snapshot_remainder(&mut self) {
+        let elapsed = self.elapsed_time().as_secs_f64();
+        let remainder = elapsed.fract();
+        if remainder >= 0.5 {
+            self.push_snapshot(elapsed, remainder);
+        } else if let Some(errors) = self.error_history.last_mut() {
+            *errors += self.errors_this_second;
         }
     }
 
-    fn should_snapshot_wpm(&self, now: Instant) -> bool {
-        let elapsed = self.elapsed_time();
-        elapsed >= Duration::from_secs(1)
-            && self
-                .last_snapshot_time
-                .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(1))
-    }
-
-    fn should_update_metrics(&self, now: Instant) -> bool {
-        self.metrics
-            .last_updated_at
-            .is_none_or(|last_update| now.duration_since(last_update) >= Duration::from_secs(1))
+    fn push_snapshot(&mut self, at_secs: f64, length_secs: f64) {
+        self.wpm_history
+            .push(to_wpm(self.correct_word_chars(), at_secs).round());
+        self.wpm_snapshots
+            .push(to_wpm(self.keys_this_second, length_secs).round());
+        self.error_history.push(self.errors_this_second);
+        self.keys_this_second = 0;
+        self.errors_this_second = 0;
     }
 
     pub fn update_metrics(&mut self) {
-        self.metrics.wpm = Some(self.calculate_wpm());
-        self.metrics.accuracy = Some(self.calculate_accuracy());
-        self.metrics.consistency = Some(self.calculate_consistency());
+        let secs = self.elapsed_time().as_secs_f64().max(MIN_EFFECTIVE_SECS);
+        let keys = self.correct_keys + self.incorrect_keys;
+        self.metrics = Metrics {
+            wpm: to_wpm(self.correct_word_chars(), secs),
+            raw_wpm: to_wpm(self.typed_chars, secs),
+            accuracy: if keys == 0 {
+                0.0
+            } else {
+                self.correct_keys as f64 / keys as f64
+            },
+            consistency: self.wpm_snapshots.consistency(),
+        };
     }
 
-    fn calculate_wpm(&self) -> f64 {
-        // anti keyboard smash tactic
-        if self.correct_non_space_chars_count() == 0 {
-            return 0.0;
-        }
-        let correct_chars_typed = self.correct_chars_count() as f64;
-        if correct_chars_typed <= 0.0 {
-            return 0.0;
-        }
-
-        let elapsed_secs = self.elapsed_time().as_secs_f64();
-        let effective_secs = elapsed_secs.max(0.1); // avoid spikes on short time/word tests
-
-        // wpm = (chars / 5) per minute
-        (correct_chars_typed / 5.0) / (effective_secs / 60.0)
-    }
-
-    fn calculate_accuracy(&self) -> f64 {
-        let total_typed = self.typed_text.len() as f64;
-        if total_typed > 0.0 {
-            self.correct_chars_count() as f64 / total_typed
-        } else {
-            0.0
-        }
-    }
-
-    fn calculate_consistency(&self) -> f64 {
-        let mean = self.wpm_snapshots.mean();
-        if mean == 0.0 || self.wpm_snapshots.is_empty() {
-            0.0
-        } else {
-            let std = self.wpm_snapshots.std_dev();
-            (100.0 - (std / mean) * 100.0).max(0.0)
-        }
-    }
-
-    fn invalidate_metrics_cache(&mut self) {
-        self.metrics = Metrics::default();
+    /// The characters that count for the WPM: those of correct words. The word being typed counts
+    /// as long as there is no mistake in it.
+    fn correct_word_chars(&self) -> usize {
+        let partial = match self.words.get(self.current_word_idx) {
+            Some(word) if word.is_clean() => self.current_pos - word.start,
+            _ => 0,
+        };
+        self.committed_chars + partial
     }
 }
 
-// TODO: add more metrics such as raw_wpm and such
+/// Five characters make a word
+fn to_wpm(chars: usize, secs: f64) -> f64 {
+    (chars as f64 / 5.0) / (secs / 60.0)
+}
+
+/// Some characters look the same but are not, and most keyboards only have one of them.
+fn is_same_char(target: char, typed: char) -> bool {
+    const LOOKALIKES: &[&[char]] = &[
+        &[
+            '\'', '\u{2018}', '\u{2019}', '\u{02bc}', '\u{02bb}', '\u{05f3}', '\u{1fbd}',
+        ],
+        &['"', '\u{201c}', '\u{201d}', '\u{201e}'],
+        &['-', '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}'],
+        &[',', '\u{201a}'],
+    ];
+    target == typed
+        || LOOKALIKES
+            .iter()
+            .any(|set| set.contains(&target) && set.contains(&typed))
+}
+
 #[derive(Debug, Default, Clone)]
 struct Metrics {
-    wpm: Option<f64>,
-    accuracy: Option<f64>,
-    consistency: Option<f64>,
-    last_updated_at: Option<Instant>,
+    wpm: f64,
+    raw_wpm: f64,
+    accuracy: f64,
+    consistency: f64,
 }
 
-#[derive(Debug, Clone)]
+/// Letters at the end of the test, after all corrections
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CharCounts {
+    /// Those that count for the WPM, which are the ones of correct words, spaces included
+    pub correct: usize,
+    pub incorrect: usize,
+    pub extra: usize,
+    pub missed: usize,
+}
+
+#[derive(Debug, Default, Clone)]
 pub struct Summary {
     pub wpm: f64,
+    /// Speed of everything in the text, right or wrong
+    pub raw_wpm: f64,
     pub wps: f64,
+    /// Speed since the start of the test, at the end of every second
     pub snapshots: WpmSnapshots,
+    /// Speed within each second, mistakes included
+    pub raw_snapshots: WpmSnapshots,
+    /// Wrong key presses within each second
+    pub error_snapshots: Vec<usize>,
+    pub chars: CharCounts,
     pub accuracy: f64,
     pub consistency: f64,
     pub total_chars: usize,
     pub total_words: usize,
+    /// Key presses that were wrong, whether or not they were corrected later
     pub total_errors: usize,
+    /// Key presses that were right
     pub correct_chars: usize,
+    pub backspaces: usize,
     pub elapsed_time: Duration,
     pub total_paused_time: Duration,
     pub completed_words: usize,
@@ -953,14 +1021,11 @@ pub struct Summary {
 
 impl Summary {
     pub fn raw_wpm(&self) -> f64 {
-        // basically raw wpm
-        let total_typed = (self.correct_chars + self.total_errors) as f64;
-        if total_typed <= 0.0 {
-            return 0.0;
-        }
-        let elapsed_secs = self.elapsed_time.as_secs_f64();
-        let effective_secs = elapsed_secs.max(0.1);
-        (total_typed / 5.0) / (effective_secs / 60.0)
+        self.raw_wpm
+    }
+
+    pub fn keystrokes(&self) -> usize {
+        self.correct_chars + self.total_errors
     }
 
     pub fn error_percentage(&self) -> f64 {
@@ -1051,6 +1116,16 @@ impl WpmSnapshots {
             / self.snapshots.len() as f64;
 
         variance.sqrt()
+    }
+
+    /// How even the speed was, from 0 to 100. Same curve as Monkeytype
+    pub fn consistency(&self) -> f64 {
+        let mean = self.mean();
+        if mean == 0.0 {
+            return 0.0;
+        }
+        let cov = self.std_dev() / mean;
+        100.0 * (1.0 - (cov + cov.powi(3) / 3.0 + cov.powi(5) / 5.0).tanh())
     }
 }
 
@@ -1320,7 +1395,7 @@ mod tests {
     fn test_illegal_space() {
         let mut tracker = Tracker::new("hello world".to_string(), Mode::with_time(60));
         let space_input = tracker.type_char(' ');
-        println!("space_input: {:?}", space_input);
+        println!("space_input: {space_input:?}");
         assert!(matches!(space_input, Err(AppError::IllegalSpaceCharacter))); // error
         assert_eq!(tracker.status, TypingStatus::NotStarted);
 
@@ -1698,7 +1773,8 @@ mod tests {
         // High variation: mean 60, std dev 60
         tracker.wpm_snapshots.snapshots = vec![0.0, 120.0];
         tracker.update_metrics();
-        assert_eq!(tracker.consistency(), 0.0);
+        // Monkeytype gets closer and closer to zero, but does not stop there
+        assert!((tracker.consistency() - 8.9).abs() < 0.001);
     }
 
     #[test]
@@ -1921,5 +1997,430 @@ mod tests {
         tracker.toggle_pause();
         tracker.backspace().unwrap();
         assert_eq!(tracker.current_pos, 2);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Monkeytype rules, see docs/monkeytype-rules.md
+    // ------------------------------------------------------------------------------------------
+
+    fn typed(target: &str, input: &str) -> Tracker {
+        let words = target.split_whitespace().count();
+        let mut tracker = Tracker::new(target.to_string(), Mode::with_words(words));
+        type_str(&mut tracker, input);
+        tracker
+    }
+
+    /// '<' is backspace
+    fn type_str(tracker: &mut Tracker, input: &str) {
+        for c in input.chars() {
+            let _ = match c {
+                '<' => tracker.backspace(),
+                c => tracker.type_char(c),
+            };
+        }
+    }
+
+    /// Pretends that the last keys were typed `secs` ago
+    fn age(tracker: &mut Tracker, secs: f64) {
+        let start = tracker.start_time.unwrap();
+        tracker.start_time = start.checked_sub(Duration::from_secs_f64(secs));
+    }
+
+    #[test]
+    fn test_space_after_extra_letters_goes_to_the_next_word() {
+        let mut tracker = typed("one two three", "onexx");
+        tracker.type_char(' ').unwrap();
+        assert_eq!(tracker.current_word().unwrap().target, "two");
+        assert_eq!(tracker.current_token().unwrap().target, 't');
+        // skipping the rest of a word must work after that, too
+        type_str(&mut tracker, "t ");
+        assert_eq!(tracker.current_word().unwrap().target, "three");
+        assert_eq!(tracker.current_token().unwrap().target, 't');
+        assert_eq!(tracker.current_pos, "onexx two ".len());
+    }
+
+    #[test]
+    fn test_words_are_not_limited_to_ascii() {
+        let mut tracker = typed("ñandú está aquí", "ñ ");
+        assert_eq!(tracker.current_word().unwrap().target, "está");
+        assert_eq!(tracker.current_pos, 6);
+        type_str(&mut tracker, "está aquí");
+        assert!(tracker.check_completion());
+    }
+
+    #[test]
+    fn test_input_past_the_end_is_ignored() {
+        let mut tracker = typed("hello world", "hello world");
+        assert!(tracker.type_char('x').is_err());
+        assert!(tracker.type_char(' ').is_err());
+        assert!(tracker.backspace().is_err());
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().total_errors, 0);
+    }
+
+    #[test]
+    fn test_last_word_has_to_be_correct_to_finish() {
+        let mut tracker = typed("hello world", "hello worlx");
+        assert!(!tracker.check_completion());
+        type_str(&mut tracker, "<d");
+        assert!(tracker.check_completion());
+    }
+
+    #[test]
+    fn test_space_finishes_the_last_word_with_its_mistakes() {
+        for input in ["hello worlx ", "hello wo ", "hello worlxyy "] {
+            let mut tracker = typed("hello world", input.trim_end());
+            assert!(!tracker.check_completion(), "{input}");
+            type_str(&mut tracker, " ");
+            assert!(tracker.check_completion(), "{input}");
+            assert!(tracker.is_word_wrong(1), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_number_of_extra_letters_is_limited() {
+        let extras = "x".repeat(50);
+        let tracker = typed("one two", &format!("one{extras}"));
+        assert_eq!(tracker.current_pos, 3 + MAX_EXTRA_LETTERS + 1);
+        // there is no space after the last word that would count
+        let tracker = typed("one two", &format!("one twx{extras}"));
+        assert_eq!(tracker.current_pos, 7 + MAX_EXTRA_LETTERS);
+    }
+
+    #[test]
+    fn test_corrections_do_not_undo_the_loss_of_accuracy() {
+        let mut tracker = typed("abcd", "abx<cd");
+        assert!(tracker.check_completion());
+        let summary = tracker.summary();
+        assert_eq!(summary.accuracy, 4.0 / 5.0);
+        assert_eq!((summary.correct_chars, summary.total_errors), (4, 1));
+        assert_eq!(summary.backspaces, 1);
+    }
+
+    #[test]
+    fn test_accuracy_of_spaces() {
+        // target, input, correct keys, incorrect keys
+        for (input, correct, incorrect) in [
+            ("abc ", 4, 0),
+            // too early
+            ("a ", 1, 1),
+            // the letter was wrong, but the space was not
+            ("abx ", 3, 1),
+            // too late
+            ("abcx ", 3, 2),
+            // ignored
+            ("abc  ", 4, 0),
+        ] {
+            let tracker = typed("abc def", input);
+            let keys = (tracker.correct_keys, tracker.incorrect_keys);
+            assert_eq!(keys, (correct, incorrect), "{input:?}");
+        }
+    }
+
+    /// The numbers are those of `chars.spec.ts`
+    #[test]
+    fn test_characters_that_count() {
+        for (target, input, correct_word_chars, all_chars) in [
+            ("hello world", "hello ", 6, 6),
+            ("hello world", "hel", 3, 3),
+            ("hello world", "hex", 0, 3),
+            ("hello world", "xello ", 0, 6),
+            ("hello world", "helloxx ", 0, 8),
+            ("hello world", "hel ", 0, 4),
+            ("hello world", "hello world", 11, 11),
+            ("hello world", "hello worlx ", 6, 11),
+            ("hello world", "xello world", 5, 11),
+        ] {
+            let tracker = typed(target, input);
+            let chars = (tracker.correct_word_chars(), tracker.typed_chars);
+            assert_eq!(chars, (correct_word_chars, all_chars), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_counters_match_the_text_after_any_input() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(1);
+        for _ in 0..500 {
+            let mut tracker = typed("the quick brown fox jumps over it", "");
+            for _ in 0..rng.random_range(1..80) {
+                let _ = match rng.random_range(0..10) {
+                    0..=5 => match tracker.current_token() {
+                        Some(token) => tracker.type_char(token.target),
+                        None => Ok(()),
+                    },
+                    6 => tracker.type_char('x'),
+                    7 => tracker.type_char(' '),
+                    8 => tracker.backspace(),
+                    _ => tracker.backspace_word(),
+                };
+            }
+            if tracker.should_complete() {
+                continue;
+            }
+
+            let typed = &tracker.tokens[..tracker.current_pos];
+            assert!(typed.iter().all(|token| token.typed.is_some()));
+            assert!(
+                tracker.tokens[tracker.current_pos..]
+                    .iter()
+                    .all(|token| token.typed.is_none() && !token.is_wrong && !token.is_skipped)
+            );
+            assert_eq!(tracker.typed_text.chars().count(), tracker.current_pos);
+            let errors = typed.iter().filter(|token| token.is_wrong).count();
+            assert_eq!(tracker.total_errors, errors);
+
+            // all words of the text with what was typed for them
+            let mut correct = 0;
+            let mut all = 0;
+            for word in typed.split_inclusive(|token| token.target == ' ') {
+                let is_committed = word.last().is_some_and(|token| token.target == ' ');
+                if word.iter().all(|token| !token.is_wrong) {
+                    correct += word.len();
+                }
+                let letters = word
+                    .iter()
+                    .filter(|token| token.target != ' ' && !token.is_skipped);
+                all += letters.count() + usize::from(is_committed);
+            }
+            assert_eq!(tracker.correct_word_chars(), correct);
+            assert_eq!(tracker.typed_chars, all);
+        }
+    }
+
+    #[test]
+    fn test_backspace_word() {
+        let mut tracker = typed("hello world test", "hello wox");
+        tracker.backspace_word().unwrap();
+        assert_eq!(tracker.current_pos, 6);
+        // the word before is correct and stays
+        tracker.backspace_word().unwrap();
+        assert_eq!(tracker.current_pos, 6);
+
+        for input in ["hellx ", "hel ", "helloxx "] {
+            let mut tracker = typed("hello world test", input);
+            tracker.backspace_word().unwrap();
+            assert_eq!(tracker.current_pos, 0, "{input:?}");
+            assert_eq!(tracker.total_errors, 0, "{input:?}");
+            assert_eq!(tracker.tokens.len(), "hello world test".len(), "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_word_with_only_extra_letters_is_wrong() {
+        let tracker = typed("hello world", "hellox ");
+        assert!(tracker.is_word_wrong(0));
+    }
+
+    #[test]
+    fn test_characters_that_look_the_same() {
+        let mut tracker = typed("it’s “fine” – ok", "it's \"fine\" - ok");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().accuracy, 1.0);
+        // the space of an input method for chinese or japanese
+        let tracker = typed("one two", "one\u{3000}");
+        assert_eq!(tracker.current_word_idx, 1);
+    }
+
+    #[test]
+    fn test_text_with_any_whitespace_can_be_typed() {
+        let mut tracker = typed("  two   words\n and\ttabs ", "two words and tabs");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.text, "two words and tabs");
+    }
+
+    #[test]
+    fn test_speed_at_every_second() {
+        let mut tracker = Tracker::new("aaaa bbbb cccc".to_string(), Mode::with_time(4));
+        type_str(&mut tracker, "aaaa ");
+        age(&mut tracker, 2.0);
+        // this has to notice that two seconds went by before it counts the next key
+        type_str(&mut tracker, "bbbb ");
+        age(&mut tracker, 5.0);
+        assert!(tracker.check_completion());
+
+        // 5 characters in one second are 60 wpm
+        assert_eq!(tracker.wpm_history.snapshots, [60.0, 30.0, 40.0, 30.0]);
+        assert_eq!(tracker.wpm_snapshots.snapshots, [60.0, 0.0, 60.0, 0.0]);
+        // nobody looked for too long, but a test of 4 seconds takes 4 seconds
+        let summary = tracker.summary();
+        assert_eq!(summary.elapsed_time, Duration::from_secs(4));
+        assert_eq!(summary.wpm, 30.0);
+    }
+
+    #[test]
+    fn test_time_is_up_for_the_next_key() {
+        let mut tracker = Tracker::new("aaaa bbbb".to_string(), Mode::with_time(1));
+        type_str(&mut tracker, "aa");
+        age(&mut tracker, 1.0);
+        assert!(tracker.type_char('a').is_err());
+        assert_eq!(tracker.current_pos, 2);
+    }
+
+    #[test]
+    fn test_last_part_of_a_second_counts_from_the_middle() {
+        for (secs, snapshots) in [(1.4, 1), (1.6, 2)] {
+            let mut tracker = typed("aaaa bbbb", "aaaa bbb");
+            age(&mut tracker, secs);
+            type_str(&mut tracker, "b");
+            assert!(tracker.check_completion());
+            assert_eq!(tracker.wpm_history.len(), snapshots, "{secs} seconds");
+        }
+    }
+
+    #[test]
+    fn test_afk() {
+        let mut tracker = Tracker::new("aaaa bbbb".to_string(), Mode::with_time(10));
+        type_str(&mut tracker, "aaaa");
+        age(&mut tracker, 4.5);
+        type_str(&mut tracker, " ");
+        age(&mut tracker, 5.0);
+        assert!(!tracker.is_afk());
+        age(&mut tracker, 1.0);
+        assert!(tracker.check_completion());
+        assert!(tracker.is_afk());
+    }
+
+    /// It must not matter which part of a second the last key falls into
+    #[test]
+    fn test_last_key_after_a_break_is_not_afk() {
+        for secs in [6.0, 6.2, 6.49, 6.51, 6.9] {
+            for (input, last) in [("aaaa bbb", "b"), ("aaaa bbbx", " "), ("aaaa bbb", "x ")] {
+                let mut tracker = typed("aaaa bbbb", input);
+                age(&mut tracker, secs);
+                type_str(&mut tracker, last);
+                assert!(tracker.check_completion());
+                assert!(
+                    !tracker.is_afk(),
+                    "{input:?}, {last:?} after {secs} seconds"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_next_second() {
+        let mut tracker = typed("hello world", "");
+        assert_eq!(tracker.time_to_next_second(), None);
+        type_str(&mut tracker, "h");
+        age(&mut tracker, 2.75);
+        let wait = tracker.time_to_next_second().unwrap();
+        assert!(wait <= Duration::from_millis(250) && wait > Duration::from_millis(150));
+        tracker.toggle_pause();
+        assert_eq!(tracker.time_to_next_second(), None);
+    }
+
+    #[test]
+    fn test_extending_the_text() {
+        let mut tracker = Tracker::new("one two".to_string(), Mode::with_time(30));
+        type_str(&mut tracker, "one t");
+        tracker.extend("three four");
+        assert_eq!(tracker.text, "one two three four");
+        type_str(&mut tracker, "wo three four");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().total_errors, 0);
+    }
+
+    #[test]
+    fn test_char_counts() {
+        let counts = |target, input| typed(target, input).summary().chars;
+        let expected = |correct, incorrect, extra, missed| CharCounts {
+            correct,
+            incorrect,
+            extra,
+            missed,
+        };
+        assert_eq!(counts("one two", "one two"), expected(7, 0, 0, 0));
+        assert_eq!(counts("one two", "oxe two"), expected(3, 2, 0, 0));
+        assert_eq!(counts("one two", "onexx two"), expected(3, 1, 2, 0));
+        assert_eq!(counts("one two", "o two"), expected(3, 1, 0, 2));
+        // there is no space in the text after the last word
+        assert_eq!(counts("one two", "one twx "), expected(4, 1, 1, 0));
+        assert_eq!(counts("one two", "one twxoo "), expected(4, 1, 3, 0));
+        assert_eq!(counts("one two", "one t "), expected(4, 1, 0, 1));
+        // these are the numbers of monkeytype.com
+        assert_eq!(
+            counts(
+                "only call like open nation seem because now early develop",
+                "only calx like openn nation seem because now early develop",
+            ),
+            expected(47, 3, 1, 0)
+        );
+        // what was corrected does not count
+        assert_eq!(counts("one two", "ox<ne two"), expected(7, 0, 0, 0));
+    }
+
+    #[test]
+    fn test_position_does_not_count_extra_letters() {
+        let mut tracker = Tracker::new("ab cd ef".to_string(), Mode::with_words(3));
+        tracker.start_typing();
+        for chr in "abxx c".chars() {
+            tracker.type_char(chr).unwrap();
+        }
+        assert_eq!((tracker.current_pos, tracker.position()), (6, 4));
+        assert_eq!(tracker.length(), 8);
+        let targets: String = (0..8)
+            .map(|position| tracker.tokens[tracker.token_at(position)].target)
+            .collect();
+        assert_eq!(targets, "ab cd ef");
+        assert_eq!(tracker.token_at(8), tracker.tokens.len());
+
+        let steps = tracker.replay.end_position();
+        assert_eq!(steps, 4);
+        tracker.backspace_word().unwrap();
+        assert_eq!(tracker.replay.end_position(), 3);
+    }
+
+    #[test]
+    fn test_places_in_the_text_after_any_input() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(1);
+        for round in 0..200 {
+            let mut tracker = Tracker::new("a quick fox é to".to_string(), Mode::with_time(300));
+            tracker.start_typing();
+            // some hardly make mistakes, others mostly do
+            let mistakes = [2, 10, 40][round % 3];
+            for _ in 0..rng.random_range(1..400) {
+                if tracker.words.len() - tracker.current_word_idx < 3 {
+                    tracker.extend("jumps over a dog");
+                }
+                let _ = match rng.random_range(0..100) {
+                    dice if dice >= mistakes => {
+                        let target = tracker.current_token().unwrap().target;
+                        tracker.type_char(target)
+                    }
+                    _ => match rng.random_range(0..8) {
+                        0 => tracker.type_char(' '),
+                        1 | 2 => tracker.backspace(),
+                        3 => tracker.backspace_word(),
+                        // at the end of a word these are extra letters
+                        _ => (0..rng.random_range(1..4)).try_for_each(|_| tracker.type_char('x')),
+                    },
+                };
+
+                let letters = (0..tracker.tokens.len())
+                    .filter(|token| !tracker.tokens[*token].is_extra_token());
+                let past_the_end = [tracker.tokens.len(); 2];
+                for (position, token) in letters.chain(past_the_end).enumerate() {
+                    assert_eq!(tracker.token_at(position), token, "{}", tracker.typed_text);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_errors_of_each_second() {
+        let mut tracker = Tracker::new("aaaaaaaa".to_string(), Mode::with_words(1));
+        type_str(&mut tracker, "axx<<");
+        age(&mut tracker, 1.0);
+        tracker.try_metrics_update();
+        type_str(&mut tracker, "aa");
+        age(&mut tracker, 1.0);
+        tracker.try_metrics_update();
+        assert_eq!(tracker.error_history, [2, 0]);
+        // a rest that is too short for a second of its own must not lose its errors
+        type_str(&mut tracker, "x<aaaaa");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().error_snapshots, [2, 1]);
     }
 }

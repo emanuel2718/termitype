@@ -338,7 +338,7 @@ mod tests {
         #[allow(unused_variables)]
         let (mut ps, tmp, guard) = init();
         let config_json = r#"{"mode":"Time","language":"en"}"#;
-        fs::write(&ps.path, format!("\n\n\nconfig = {}\n", config_json)).unwrap();
+        fs::write(&ps.path, format!("\n\n\nconfig = {config_json}\n")).unwrap();
 
         ps.load().unwrap();
         assert_eq!(ps.values.len(), 1);
@@ -352,7 +352,7 @@ mod tests {
         let config_json = r#"{"mode":"Words","language":"en"}"#;
         fs::write(
             &ps.path,
-            format!("\ninvalid line - random\nconfig = {}\n", config_json),
+            format!("\ninvalid line - random\nconfig = {config_json}\n"),
         )
         .unwrap();
 
@@ -366,7 +366,7 @@ mod tests {
         let config_json = r#"{"mode":"Time","language":"en"}"#;
         fs::write(
             &ps.path,
-            format!("config = {}\n#other = ignored", config_json),
+            format!("config = {config_json}\n#other = ignored"),
         )
         .unwrap();
 

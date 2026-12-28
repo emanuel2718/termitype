@@ -1,75 +1,125 @@
-use criterion::{Criterion, black_box, criterion_group, criterion_main};
+//! Benchmarks of what happens inside of the app. `tty.rs` measures it from the outside.
+
+use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 use termitype::{
+    app::App,
     builders::lexicon_builder::LexiconBuilder,
-    config::{self, Config},
-    theme::Theme,
+    config::{Config, Mode},
+    menu::{MenuContext, MenuMotion},
+    theme,
+    tui::{renderer::Renderer, screen::Screen},
 };
+
+fn config(mode: Mode) -> Config {
+    let mut config = Config::default();
+    config.change_mode(mode).unwrap();
+    config
+}
+
+/// Everything between a decoded key press and the write to the terminal
+fn bench_typing(c: &mut Criterion) {
+    let mut group = c.benchmark_group("typing");
+    for (name, mode) in [
+        ("time_30", Mode::with_time(30)),
+        ("words_5000", Mode::with_words(5000)),
+    ] {
+        let mut app = App::new(&config(mode));
+        let mut screen = Screen::new(120, 40);
+        let mut renderer = Renderer::default();
+        let mut output = Vec::with_capacity(1 << 16);
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                if app.tracker.current_pos + 1 >= app.tracker.tokens.len() {
+                    app.restart().unwrap();
+                }
+                let key = app.tracker.tokens[app.tracker.current_pos].target;
+                app.type_char(black_box(key));
+                renderer.render(&mut screen, &mut app);
+                output.clear();
+                screen.flush(&mut output).unwrap();
+            })
+        });
+    }
+    group.finish();
+}
+
+fn bench_full_redraw(c: &mut Criterion) {
+    let mut group = c.benchmark_group("full_redraw");
+    for (width, height) in [(80, 24), (200, 60)] {
+        let mut app = App::new(&config(Mode::with_time(30)));
+        let mut renderer = Renderer::default();
+        group.bench_function(format!("{width}x{height}"), |b| {
+            b.iter_batched(
+                || Screen::new(width, height),
+                |mut screen| {
+                    renderer.render(&mut screen, &mut app);
+                    screen
+                },
+                BatchSize::SmallInput,
+            )
+        });
+    }
+    group.finish();
+}
+
+/// A key press while searching in the command palette, with the frame that shows the answer
+fn bench_menu_search(c: &mut Criterion) {
+    let config = config(Mode::with_time(30));
+    let mut app = App::new(&config);
+    app.menu.open(MenuContext::CommandPalette, &config).unwrap();
+    let mut screen = Screen::new(80, 24);
+    let mut renderer = Renderer::default();
+    let mut group = c.benchmark_group("menu_search");
+    let mut queries = ["d", "da", "dar", "dark", "dar", "da", "d", ""]
+        .iter()
+        .cycle();
+    group.bench_function("typing", |b| {
+        b.iter(|| {
+            app.menu.update_search(queries.next().unwrap().to_string());
+            renderer.render(&mut screen, &mut app);
+        })
+    });
+    app.menu.update_search("e".to_string());
+    group.bench_function("moving", |b| {
+        b.iter(|| {
+            app.menu.navigate(MenuMotion::Down);
+            renderer.render(&mut screen, &mut app);
+        })
+    });
+    group.finish();
+}
 
 fn bench_lexicon(c: &mut Criterion) {
     let mut builder = LexiconBuilder::new();
-
     let mut group = c.benchmark_group("lexicon");
-
-    group.bench_function("default_config", |b| {
-        b.iter(|| {
-            let config = Config::default();
-            let _ = black_box(builder.generate_test(&config));
-        })
-    });
-
-    group.bench_function("words_mode_50", |b| {
-        b.iter(|| {
-            let config = Config::default();
-            let _ = black_box(builder.generate_test(&config));
-        })
-    });
-
-    group.bench_function("time_mode_60s", |b| {
-        b.iter(|| {
-            let config = Config::default();
-            let _ = black_box(builder.generate_test(&config));
-        })
-    });
-
-    group.bench_function("words 10k", |b| {
-        b.iter(|| {
-            let mut config = Config::default();
-            let _ = config.change_mode(config::Mode::Words(10_000));
-            let _ = black_box(builder.generate_test(&config));
+    for (name, mode) in [
+        ("time_30", Mode::with_time(30)),
+        ("words_50", Mode::with_words(50)),
+        ("words_5000", Mode::with_words(5000)),
+    ] {
+        let config = config(mode);
+        group.bench_function(name, |b| {
+            b.iter(|| builder.generate_test(black_box(&config)))
         });
-    });
-
+    }
     group.finish();
 }
 
 fn bench_themes(c: &mut Criterion) {
-    let themes = termitype::theme::available_themes();
-
-    let mut group = c.benchmark_group("themes");
-
-    group.bench_function("theme_switching", |b| {
-        b.iter(|| {
-            for theme_name in themes.iter().cycle().take(1) {
-                let _ = black_box(theme_name.parse::<Theme>());
-            }
-        })
+    let themes = theme::available_themes();
+    let mut names = themes.iter().cycle();
+    c.bench_function("theme_switching", |b| {
+        b.iter(|| theme::set_as_preview_theme(names.next().unwrap()))
     });
-
-    group.bench_function("rapid_theme_switching_burst_100", |b| {
-        b.iter(|| {
-            for theme_name in themes.iter().cycle().take(100) {
-                let _ = black_box(theme_name.parse::<Theme>());
-            }
-        })
-    });
-
-    group.finish();
 }
 
-fn bench(c: &mut Criterion) {
-    bench_lexicon(c);
-    bench_themes(c);
-}
-
-criterion_group!(benches, bench);
+criterion_group!(
+    benches,
+    bench_typing,
+    bench_full_redraw,
+    bench_menu_search,
+    bench_lexicon,
+    bench_themes
+);
 criterion_main!(benches);

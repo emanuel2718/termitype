@@ -1,12 +1,15 @@
 use crate::{
     ascii,
+    builders::lexicon_builder::LexiconBuilder,
     cli::Cli,
     constants::{
         DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_LINE_COUNT, DEFAULT_THEME,
         DEFAULT_TIME_MODE_DURATION_IN_SECS, DEFAULT_WORD_MODE_COUNT,
     },
+    desktop,
     error::AppError,
     persistence::Persistence,
+    race::Opponent,
     theme::Theme,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
@@ -24,6 +27,7 @@ pub enum Setting {
     ShowNotifications,
     ShowHostname,
     SaveResults,
+    Animations,
 }
 
 impl Setting {
@@ -214,7 +218,7 @@ pub struct ConfigState {
     pub results_variant: ResultsVariant,
     #[serde(default)]
     pub theme: Option<String>,
-    #[serde(default)]
+    #[serde(default = "default_line_count")]
     pub lines: u8,
     #[serde(default)]
     pub hide_live_wpm: bool,
@@ -224,6 +228,42 @@ pub struct ConfigState {
     pub hide_hostname: bool,
     #[serde(default)]
     pub no_save: bool,
+    #[serde(default)]
+    pub hide_animations: bool,
+    /// Not called `opponent`, because that is what an earlier version wrote without being asked to
+    #[serde(default)]
+    pub race: Opponent,
+}
+
+const fn default_line_count() -> u8 {
+    DEFAULT_LINE_COUNT
+}
+
+/// The one of the desktop, so that termitype fits in right from the start
+fn default_theme() -> &'static str {
+    if desktop::has_theme() {
+        desktop::THEME_NAME
+    } else {
+        DEFAULT_THEME
+    }
+}
+
+/// The theme with this name. The names of themes come from many places and look like it, so
+/// `rose-pine-dawn` finds `Rose Pine Dawn` too.
+fn find_theme(name: &str) -> Option<String> {
+    let simplify = |name: &str| -> String {
+        name.chars()
+            .filter(|chr| chr.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let themes = crate::theme::available_themes();
+    let is_similar = |theme: &&String| simplify(theme) == simplify(name);
+    themes
+        .iter()
+        .find(|theme| *theme == name)
+        .or_else(|| themes.iter().find(is_similar))
+        .cloned()
 }
 
 impl Default for ConfigState {
@@ -236,7 +276,7 @@ impl Default for ConfigState {
             punctuation: false,
             lines: DEFAULT_LINE_COUNT,
             language: Some(DEFAULT_LANGUAGE.to_string()),
-            theme: Some(DEFAULT_THEME.to_string()),
+            theme: Some(default_theme().to_string()),
             ascii: Some(ascii::get_default_art_by_os().to_string()),
             cursor_variant: CursorVariant::default(),
             picker_variant: PickerVariant::default(),
@@ -245,6 +285,8 @@ impl Default for ConfigState {
             hide_notifications: false,
             hide_hostname: true,
             no_save: false,
+            hide_animations: false,
+            race: Opponent::default(),
         }
     }
 }
@@ -254,6 +296,8 @@ pub struct Config {
     pub cli: Cli,
     state: ConfigState,
     persistence: Persistence,
+    /// As long as there are words from the command line. It is not what the next session starts with
+    own_words_mode: Option<Mode>,
 }
 
 impl Config {
@@ -261,13 +305,18 @@ impl Config {
         let persistence = Persistence::new()?;
         let mut config = Self {
             cli: cli.clone(),
+            own_words_mode: None,
             state: Self::load_state(&persistence)?,
             persistence,
         };
         if config.state.theme.is_none() {
-            config.state.theme = Some(DEFAULT_THEME.to_string());
+            config.state.theme = Some(default_theme().to_string());
         }
         config.apply_cli_args(cli);
+        // the state file may be from a version with other languages
+        if !LexiconBuilder::has_language(config.state.language.as_deref().unwrap_or_default()) {
+            config.state.language = Some(DEFAULT_LANGUAGE.to_string());
+        }
         config.persist()?;
         Ok(config)
     }
@@ -302,17 +351,17 @@ impl Config {
             self.state.mode = Mode::with_words(count)
         }
 
-        if let Some(words_str) = &cli.words {
-            let word_count = words_str.split_whitespace().count();
-            self.state.mode = Mode::with_words(word_count);
-        }
+        self.own_words_mode = cli
+            .words
+            .as_ref()
+            .map(|words| Mode::with_words(words.split_whitespace().count()));
 
         if let Some(theme_str) = &cli.theme {
-            if crate::assets::get_theme(theme_str).is_some() {
-                self.state.theme = Some(theme_str.clone())
+            if let Some(name) = find_theme(theme_str) {
+                self.state.theme = Some(name)
             } else if !self.state.hide_notifications && !cli.hide_notifications {
                 crate::notify_warning!(format!(
-                    "Theme '{}' not found. Keeping current theme '{}'",
+                    "theme '{}' not found, keeping '{}'",
                     theme_str,
                     self.current_theme()
                         .unwrap_or_else(|| DEFAULT_THEME.to_string())
@@ -368,11 +417,13 @@ impl Config {
             self.state.hide_hostname = true;
         }
 
-        if cli.no_save {
-            self.state.no_save = true;
+        if let Some(lines) = cli.visible_lines {
+            self.state.lines = lines;
         }
 
-        self.state.lines = cli.visible_lines;
+        if let Some(lang) = &cli.language {
+            self.state.language = Some(lang.clone());
+        }
 
         #[cfg(debug_assertions)]
         if cli.debug {
@@ -386,7 +437,7 @@ impl Config {
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.state.mode
+        self.own_words_mode.unwrap_or(self.state.mode)
     }
 
     pub fn current_language(&self) -> String {
@@ -416,6 +467,19 @@ impl Config {
         self.state.results_variant
     }
 
+    /// The one from the command line is only for this session
+    pub const fn current_opponent(&self) -> Opponent {
+        match self.cli.race {
+            Some(opponent) => opponent,
+            None => self.state.race,
+        }
+    }
+
+    pub const fn change_opponent(&mut self, opponent: Opponent) {
+        self.cli.race = None;
+        self.state.race = opponent;
+    }
+
     pub fn current_line_count(&self) -> u8 {
         self.state.lines
     }
@@ -441,6 +505,7 @@ impl Config {
 
     pub fn change_mode(&mut self, mode: Mode) -> Result<()> {
         self.cli.clear_custom_words_flag();
+        self.own_words_mode = None;
         self.state.mode = mode;
         Ok(())
     }
@@ -473,8 +538,14 @@ impl Config {
         self.state.hide_hostname
     }
 
-    pub fn can_save_results(&self) -> bool {
-        !self.state.no_save
+    /// The option is only for this session
+    pub const fn should_hide_animations(&self) -> bool {
+        self.cli.no_animations || self.state.hide_animations
+    }
+
+    /// The option is only for this session, or else all later results would be lost too
+    pub const fn can_save_results(&self) -> bool {
+        !(self.cli.no_save || self.state.no_save)
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
@@ -485,7 +556,8 @@ impl Config {
             Setting::LiveWPM => !self.state.hide_live_wpm,
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
-            Setting::SaveResults => !self.state.no_save,
+            Setting::SaveResults => self.can_save_results(),
+            Setting::Animations => !self.should_hide_animations(),
         }
     }
 
@@ -498,7 +570,14 @@ impl Config {
             Setting::LiveWPM => self.state.hide_live_wpm = !self.state.hide_live_wpm,
             Setting::ShowNotifications => self.state.hide_notifications = !self.state.hide_notifications,
             Setting::ShowHostname => self.state.hide_hostname = !self.state.hide_hostname,
-            Setting::SaveResults => self.state.no_save = !self.state.no_save,
+            Setting::SaveResults => {
+                self.state.no_save = self.can_save_results();
+                self.cli.no_save = false;
+            }
+            Setting::Animations => {
+                self.state.hide_animations = !self.should_hide_animations();
+                self.cli.no_animations = false;
+            }
         };
         Ok(())
     }
@@ -533,6 +612,34 @@ mod tests {
 
         let default_words_mode = Mode::with_default_words();
         assert_eq!(default_words_mode.count(), Some(DEFAULT_WORD_MODE_COUNT))
+    }
+
+    #[test]
+    fn test_nobody_races_without_being_asked() {
+        let mut config = Config::default();
+        assert_eq!(config.current_opponent(), Opponent::Nobody);
+        // an earlier version chose the opponent itself
+        let state = serde_json::to_string(&config.state).unwrap();
+        let state = state.replacen('{', r#"{"opponent":"Best","#, 1);
+        let state: ConfigState = serde_json::from_str(&state).unwrap();
+        assert_eq!(state.race, Opponent::Nobody);
+
+        // the option is for a single session, unless something else is chosen in the menu
+        config.cli.race = Some(Opponent::Last);
+        assert_eq!(config.current_opponent(), Opponent::Last);
+        assert_eq!(config.state.race, Opponent::Nobody);
+        config.change_opponent(Opponent::Best);
+        assert_eq!(config.current_opponent(), Opponent::Best);
+        assert_eq!(config.state.race, Opponent::Best);
+    }
+
+    #[test]
+    fn test_theme_names_are_forgiving() {
+        for name in ["Catppuccin Latte", "catppuccin-latte", "CatppuccinLatte"] {
+            assert_eq!(find_theme(name).as_deref(), Some("Catppuccin Latte"));
+        }
+        assert_eq!(find_theme("tokyonight").as_deref(), Some("tokyonight"));
+        assert_eq!(find_theme("no such theme"), None);
     }
 
     #[test]
@@ -574,6 +681,32 @@ mod tests {
         assert!(!config.should_hide_notifications());
         config.toggle(&Setting::ShowNotifications).unwrap();
         assert!(config.should_hide_notifications())
+    }
+
+    #[test]
+    fn test_options_for_a_single_session() {
+        let cli = Cli {
+            no_save: true,
+            no_animations: true,
+            ..Default::default()
+        };
+        let mut config = Config {
+            cli: cli.clone(),
+            ..Default::default()
+        };
+        config.apply_cli_args(cli);
+        assert!(!config.can_save_results() && config.should_hide_animations());
+        assert!(!config.state.no_save && !config.state.hide_animations);
+
+        // what is chosen in the menu counts from then on
+        for is_enabled in [true, false, true] {
+            for setting in [Setting::SaveResults, Setting::Animations] {
+                config.toggle(&setting).unwrap();
+                assert_eq!(config.is_enabled(setting), is_enabled);
+            }
+            assert_eq!(config.state.no_save, !is_enabled);
+            assert_eq!(config.state.hide_animations, !is_enabled);
+        }
     }
 
     #[test]
@@ -647,6 +780,8 @@ mod tests {
         config.apply_cli_args(cli);
 
         assert_eq!(config.current_mode(), Mode::Words(3));
+        // the next session is about something else
+        assert_eq!(config.state.mode, Mode::default());
     }
 
     #[test]
@@ -679,5 +814,6 @@ mod tests {
         assert!(!Setting::ShowNotifications.should_trigger_restart());
         assert!(!Setting::ShowHostname.should_trigger_restart());
         assert!(!Setting::SaveResults.should_trigger_restart());
+        assert!(!Setting::Animations.should_trigger_restart());
     }
 }

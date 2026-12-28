@@ -1,31 +1,9 @@
 use std::time;
 
-const SECS_PER_MIN: u64 = 60;
-const SECS_PER_HOUR: u64 = 3_600;
-const SECS_PER_DAY: u64 = 86_400;
-const DAYS_PER_YEAR: u64 = 365;
-const DAYS_PER_MONTH: u64 = 30;
-
-/// Formats the give time in y-m-dThh-mm-ss.mmm
+/// Formats the given time like `2001-01-31T23:59:59.999Z`
 pub fn format_timestamp(time: time::SystemTime) -> String {
-    let duration = time.duration_since(time::UNIX_EPOCH).unwrap_or_default();
-    let secs = duration.as_secs();
-    let ms = duration.as_millis();
-
-    let days_since_epoch = secs / SECS_PER_DAY;
-    let secs_in_day = secs % SECS_PER_DAY;
-
-    let years_since_epoch = days_since_epoch / DAYS_PER_YEAR;
-    let remaining_days = days_since_epoch % DAYS_PER_YEAR;
-
-    let month = (remaining_days / DAYS_PER_MONTH) + 1;
-    let day = (remaining_days % DAYS_PER_MONTH) + 1;
-    let year = 1970 + years_since_epoch;
-
-    let hour = secs_in_day / SECS_PER_HOUR;
-    let min = (secs_in_day % SECS_PER_HOUR) / SECS_PER_MIN;
-    let sec = secs_in_day % SECS_PER_MIN;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{min:02}:{sec:02}.{ms:03}")
+    let date = chrono::DateTime::<chrono::Utc>::from(time);
+    date.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
 /// Truncate a string to a maximum display width
@@ -68,9 +46,39 @@ pub fn fuzzy_match(text: &str, pattern: &str) -> bool {
     false
 }
 
+/// How well a text matches what somebody searches for. Lower is better, None is not at all.
+/// Expects both in lower case.
+pub fn match_rank(text: &str, pattern: &str) -> Option<u8> {
+    // whatever matches better has the letters in order as well, and most texts do not match
+    if !fuzzy_match(text, pattern) {
+        return None;
+    }
+    if text == pattern {
+        return Some(0);
+    }
+    if text.starts_with(pattern) {
+        return Some(1);
+    }
+    let is_word_start = |(at, _)| {
+        let before: Option<char> = text[..at].chars().next_back();
+        before.is_none_or(|chr| !chr.is_alphanumeric())
+    };
+    if text.match_indices(pattern).any(is_word_start) {
+        return Some(2);
+    }
+    Some(if text.contains(pattern) { 3 } else { 4 })
+}
+
 #[cfg(test)]
 mod tests {
-    use super::fuzzy_match;
+    use super::{format_timestamp, fuzzy_match, match_rank};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn timestamps_are_real_dates() {
+        let leap_day = UNIX_EPOCH + Duration::from_millis(1_709_251_199_007);
+        assert_eq!(format_timestamp(leap_day), "2024-02-29T23:59:59.007Z");
+    }
 
     #[test]
     fn empty_pattern_always_matches() {
@@ -118,5 +126,21 @@ mod tests {
         assert!(fuzzy_match("gruvbox-dark", "gbd"));
         assert!(fuzzy_match("Solarized Light", "sl"));
         assert!(!fuzzy_match("nord", "nz"));
+    }
+
+    #[test]
+    fn better_matches_have_a_lower_rank() {
+        let texts = [
+            "Nord",
+            "Nord Light",
+            "One Nord",
+            "Winord",
+            "Neon Orchid",
+            "Gruvbox",
+        ];
+        let ranks = texts.map(|text| match_rank(&text.to_lowercase(), "nord"));
+        let expected = [Some(0), Some(1), Some(2), Some(3), Some(4), None];
+        assert_eq!(ranks, expected);
+        assert_eq!(match_rank("ñandú", "ú"), Some(3));
     }
 }

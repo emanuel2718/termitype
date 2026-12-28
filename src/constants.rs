@@ -1,4 +1,5 @@
 pub const APP_NAME: &str = env!("CARGO_PKG_NAME");
+pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LINE_COUNT: u8 = 3;
 pub const DEFAULT_LANGUAGE: &str = "english";
 pub const DEFAULT_THEME: &str = "tokyonight";
@@ -15,10 +16,15 @@ pub const MIN_CUSTOM_WORD_COUNT: usize = 1;
 pub const MAX_CUSTOM_WORD_COUNT: usize = 5_000;
 pub const DEFAULT_WORD_MODE_COUNT: usize = 50; // 50 words
 
+/// Results of tests that are shorter than these do not count
+pub const MIN_SECONDS_TO_COUNT: usize = 15;
+pub const MIN_WORDS_TO_COUNT: usize = 10;
+
 pub const MIN_CUSTOM_LINE_COUNT: usize = 1;
 pub const MAX_CUSTOM_LINE_COUNT: usize = 10;
 
-pub const MAX_EXTRA_WRONG_CHARS: usize = 19;
+/// Letters that can be typed past the end of a word
+pub const MAX_EXTRA_LETTERS: usize = 20;
 
 pub const STATE_FILE: &str = "state";
 

@@ -5,6 +5,7 @@ use crate::{
     leaderboard::{LeaderboardMotion, SortColumn},
     menu::{MenuContext, MenuMotion},
     modal::ModalContext,
+    race::Opponent,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 use anyhow::Result;
@@ -19,6 +20,7 @@ pub enum Action {
 
     Input(char),
     Backspace,
+    BackspaceWord,
 
     MenuNav(MenuMotion),
     MenuOpen(MenuContext),
@@ -64,6 +66,22 @@ pub enum Action {
     RandomizeTheme,
     CyclePreviousArt,
     CycleNextArt,
+
+    SetOpponent(Opponent),
+
+    StatsToggle,
+    StatsClose,
+
+    /// A test with the words that had mistakes
+    PracticeMissedWords,
+    CopyResult,
+    CyclePreviousResult,
+    CycleNextResult,
+
+    /// Between a number of words and a time
+    SwitchMode,
+    CyclePreviousLength,
+    CycleNextLength,
 }
 
 pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
@@ -74,6 +92,7 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::Redo => app.redo(),
         Action::Input(c) => app.handler.handle_input(&mut *app, c),
         Action::Backspace => app.handler.handle_backspace(&mut *app),
+        Action::BackspaceWord => app.handler.handle_backspace_word(&mut *app),
         Action::MenuNav(motion) => app.handler.handle_menu_navigate(&mut *app, motion),
         Action::MenuOpen(ctx) => app.handler.handle_menu_open(&mut *app, ctx),
         Action::MenuShortcut(shortcut) => app.handler.handle_menu_shortcut(&mut *app, shortcut),
@@ -111,6 +130,16 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::RandomizeTheme => app.handler.handle_randomize_theme(&mut *app),
         Action::CycleNextArt => app.handler.handle_cycle_prev_art(&mut *app),
         Action::CyclePreviousArt => app.handler.handle_cycle_next_art(&mut *app),
+        Action::SetOpponent(opponent) => app.handler.handle_set_opponent(&mut *app, opponent),
+        Action::StatsToggle => app.handler.handle_stats_toggle(&mut *app),
+        Action::StatsClose => app.handler.handle_stats_close(&mut *app),
+        Action::PracticeMissedWords => app.practice_missed_words(),
+        Action::CopyResult => app.handler.handle_copy_result(&mut *app),
+        Action::CyclePreviousResult => app.handler.handle_cycle_result(&mut *app, false),
+        Action::CycleNextResult => app.handler.handle_cycle_result(&mut *app, true),
+        Action::SwitchMode => app.handler.handle_switch_mode(&mut *app),
+        Action::CyclePreviousLength => app.handler.handle_cycle_length(&mut *app, false),
+        Action::CycleNextLength => app.handler.handle_cycle_length(&mut *app, true),
         _ => Ok(()),
     }
 }

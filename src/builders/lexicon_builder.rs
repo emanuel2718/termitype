@@ -1,7 +1,9 @@
+//! Makes up the text of a test. Which words are picked and how punctuation and numbers are mixed in
+//! follows `words-generator.ts` of Monkeytype.
+
 use std::{collections::HashMap, sync::OnceLock};
 
-use rand::{Rng, seq::SliceRandom};
-use serde::{Deserialize, Serialize};
+use rand::{Rng, rngs::ThreadRng, seq::IndexedRandom};
 
 use crate::{
     assets,
@@ -12,28 +14,52 @@ use crate::{
 };
 
 const MIN_POSSIBLE_WORD_COUNT: usize = 100;
+/// How often to look for a better word before settling for the one we have
+const MAX_REROLLS: usize = 100;
+
 const SYMBOLS: &[char] = &[
     '@', '#', '$', '%', '&', '*', '(', ')', '+', '-', '/', '=', '?', '<', '>', '^', '_', '`', '{',
     '|', '}', '~',
 ];
-const PUNCTUATION: &[char] = &['.', ',', '!', '?', ';', ':'];
-const NUMBERS: &[char] = &['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
-const DEFAULT_LEXICON: &[&str] = &[
-    "the", "be", "to", "of", "and", "a", "in", "that", "have", "I", "it", "for", "not", "on",
-    "with", "he", "as", "you", "do", "at", "this", "but", "his", "by", "from", "they", "we", "say",
-    "her", "she", "or", "an", "will", "my", "one", "all", "would", "there", "their", "what", "so",
-    "up", "out", "if", "about", "who", "get", "which", "go", "me",
+const SYMBOL_PROBABILITY: f64 = 0.20;
+const NUMBER_PROBABILITY: f64 = 0.10;
+const MAX_NUMBER_LENGTH: usize = 4;
+
+const CODE_BRACKETS: &[(char, char)] = &[('(', ')'), ('{', '}'), ('[', ']'), ('<', '>')];
+const CODE_SPECIALS: &[&str] = &["{", "}", "[", "]", "(", ")", ";", "=", "+", "%", "/"];
+const C_SPECIALS: &[&str] = &[
+    "{", "}", "[", "]", "(", ")", ";", "=", "+", "%", "/", "/*", "*/", "//", "!=", "==", "<=",
+    ">=", "||", "&&", "<<", ">>", "%=", "&=", "*=", "++", "+=", "--", "-=", "/=", "^=", "|=",
 ];
 
-const SYMBOL_PROBABILITY: f64 = 0.20;
-const PUNCTUATION_PROBABILITY: f64 = 0.30;
-const NUMBER_PROBABILITY: f64 = 0.15;
-
-#[derive(Debug, Serialize, Deserialize)]
-struct Language {
-    name: String,
-    words: Vec<String>,
-}
+const CONTRACTIONS: &[(&str, &[&str])] = &[
+    ("are", &["aren't"]),
+    ("can", &["can't"]),
+    ("could", &["couldn't"]),
+    ("did", &["didn't"]),
+    ("does", &["doesn't"]),
+    ("do", &["don't"]),
+    ("had", &["hadn't"]),
+    ("has", &["hasn't"]),
+    ("have", &["haven't"]),
+    ("is", &["isn't"]),
+    ("it", &["it's", "it'll"]),
+    ("i", &["i'm", "i'll", "i've", "i'd"]),
+    ("you", &["you'll", "you're", "you've", "you'd"]),
+    ("that", &["that's", "that'll", "that'd"]),
+    ("must", &["mustn't", "must've"]),
+    ("there", &["there's", "there'll", "there'd"]),
+    ("he", &["he's", "he'll", "he'd"]),
+    ("she", &["she's", "she'll", "she'd"]),
+    ("we", &["we're", "we'll", "we'd"]),
+    ("they", &["they're", "they'll", "they'd"]),
+    ("should", &["shouldn't", "should've"]),
+    ("was", &["wasn't"]),
+    ("were", &["weren't"]),
+    ("will", &["won't"]),
+    ("would", &["wouldn't", "would've"]),
+    ("going", &["goin'"]),
+];
 
 #[derive(Debug)]
 pub struct Lexicon {
@@ -54,114 +80,235 @@ impl Lexicon {
         self.words = self.builder.generate_test(config)?;
         Ok(())
     }
+
+    /// Generates words that continue the current test
+    pub fn more(&mut self, config: &Config) -> Result<String, AppError> {
+        self.builder.generate(config, MIN_POSSIBLE_WORD_COUNT, None)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct LexiconBuilder {
-    languages: HashMap<String, Vec<String>>,
-    shuffled_pools: HashMap<String, Vec<usize>>,
-    rng: rand::rngs::ThreadRng,
+    languages: HashMap<String, Vec<&'static str>>,
+    rng: ThreadRng,
+    /// The last two words of the text, the most recent one last
+    previous: [String; 2],
+    /// Closing mark for the spanish sentence we are in
+    spanish_mark: Option<char>,
 }
 
 impl LexiconBuilder {
     /// Creates a new LexiconBuilder instance.
     pub fn new() -> Self {
-        let mut builder = Self {
-            languages: HashMap::new(),
-            shuffled_pools: HashMap::new(),
-            rng: rand::rng(),
-        };
-        if builder.load_language(DEFAULT_LANGUAGE).is_err() {
-            Self::add_default_words(&mut builder);
-        }
+        let mut builder = Self::default();
+        let _ = builder.load_language(DEFAULT_LANGUAGE);
         builder
     }
 
     /// Generates the lexicon used in the typing test.
     pub fn generate_test(&mut self, config: &Config) -> Result<String, AppError> {
-        // NOTE: im sure we can optimize the sh*t out of this, but good enough for now.
-        // TODO: when custom words get implemented take it into consideration here
         if let Some(custom_words) = &config.cli.words {
-            return Ok(custom_words.clone());
+            // every word takes one space to get to the next one, however the text was formatted
+            let words: Vec<&str> = custom_words.split_whitespace().collect();
+            return Ok(words.join(" "));
         }
+
+        // if we are on time mode, we must ensure we generate enough words even for mythicalrocket
+        let mode = config.current_mode();
+        let (count, limit) = if mode.is_time_mode() {
+            let count = (mode.value() * WPS_TARGET).max(MIN_POSSIBLE_WORD_COUNT);
+            (count, None)
+        } else {
+            (mode.value(), Some(mode.value()))
+        };
+        log_debug!("The word count: {count}");
+
+        self.previous = Default::default();
+        self.spanish_mark = None;
+        self.generate(config, count, limit)
+    }
+
+    /// Generates `count` words. If `limit` is given the text ends there, and so does its last
+    /// sentence.
+    fn generate(
+        &mut self,
+        config: &Config,
+        count: usize,
+        limit: Option<usize>,
+    ) -> Result<String, AppError> {
         let lang = config.current_language();
         self.ensure_language_loaded(&lang)?;
 
-        let words = &self.languages[&lang];
-        let shuffled_idxs = &mut self.shuffled_pools.get_mut(&lang).unwrap();
+        let uses_symbols = config.is_enabled(Setting::Symbols);
+        let uses_numbers = config.is_enabled(Setting::Numbers);
+        let uses_punctuation = config.is_enabled(Setting::Punctuation);
+        let keeps_case = uses_punctuation || is_code(&lang) || lang.starts_with("german");
 
-        // get new rnadom selection
-        shuffled_idxs.shuffle(&mut self.rng);
-
-        // if we are on time mode, we must ensure we genearate enough words even for mythicalrocket
-        let word_count = if config.current_mode().is_time_mode() {
-            (config.current_mode().value() * WPS_TARGET).max(MIN_POSSIBLE_WORD_COUNT)
-        } else {
-            config.current_mode().value()
-        };
-
-        log_debug!("The word count: {word_count}");
-
-        let mut selected_words: Vec<&str> = (0..word_count)
-            .map(|i| words[shuffled_idxs[i % shuffled_idxs.len()]].as_str())
-            .collect();
-
-        // re-shuffle
-        selected_words.shuffle(&mut self.rng);
-
-        Self::prevent_consecutive_duplicates(&mut selected_words);
-
-        // add extras such as punctuation, symbols, numbers, etc.
-        let extras: Vec<Option<char>> = (0..word_count)
-            .map(|_| {
-                let using_symbols = config.is_enabled(Setting::Symbols);
-                let using_numbers = config.is_enabled(Setting::Numbers);
-                let using_punctuation = config.is_enabled(Setting::Punctuation);
-
-                if using_symbols && self.rng.random_bool(SYMBOL_PROBABILITY) {
-                    Some(SYMBOLS[self.rng.random_range(0..SYMBOLS.len())])
-                } else if using_punctuation && self.rng.random_bool(PUNCTUATION_PROBABILITY) {
-                    Some(PUNCTUATION[self.rng.random_range(0..PUNCTUATION.len())])
-                } else if using_numbers && self.rng.random_bool(NUMBER_PROBABILITY) {
-                    Some(NUMBERS[self.rng.random_range(0..NUMBERS.len())])
-                } else {
-                    None
+        let mut text = String::with_capacity(count * 8);
+        let mut phrase = "".split(' ');
+        for idx in 0..count {
+            // some entries consist of more than one word
+            let picked = phrase.next().filter(|word| !word.is_empty());
+            let picked = match picked {
+                Some(word) => word,
+                None => {
+                    phrase = self
+                        .pick_word(&lang, uses_punctuation, uses_numbers)
+                        .split(' ');
+                    phrase.next().unwrap_or_default()
                 }
-            })
-            .collect();
+            };
 
-        // build the actual lexicon string
-        let mut result = String::with_capacity(word_count * 10); // rough estimate
-        for (i, word) in selected_words.iter().enumerate() {
-            result.push_str(word);
-            if let Some(extra) = extras[i] {
-                result.push(extra);
+            let mut word = if keeps_case {
+                picked.to_string()
+            } else {
+                picked.to_lowercase()
+            };
+            if uses_punctuation {
+                word = self.punctuate(word, &lang, idx, limit);
             }
-            if i < selected_words.len() - 1 {
-                result.push(' ');
+            if uses_symbols && self.rng.random_bool(SYMBOL_PROBABILITY) {
+                word.extend(SYMBOLS.choose(&mut self.rng));
+            }
+            if uses_numbers && self.rng.random_bool(NUMBER_PROBABILITY) {
+                word = self.random_number();
+            }
+
+            if idx > 0 {
+                text.push(' ');
+            }
+            text.push_str(&word);
+            self.previous.swap(0, 1);
+            self.previous[1] = word;
+        }
+        Ok(text)
+    }
+
+    /// Picks a random word that is neither of the last two and fits the settings
+    fn pick_word(&mut self, lang: &str, punctuation: bool, numbers: bool) -> &'static str {
+        let is_code = is_code(lang);
+        let previous = self.previous.each_ref().map(|word| {
+            word.replace(['.', '?', '!', '"', ':', '-', ','], "")
+                .to_lowercase()
+        });
+
+        let mut word = "";
+        for _ in 0..MAX_REROLLS {
+            let Some(candidate) = self.languages[lang].choose(&mut self.rng) else {
+                break;
+            };
+            word = *candidate;
+            let first = word.split(' ').next().unwrap_or_default().to_lowercase();
+            let is_repeated = previous.contains(&first);
+            let is_unwanted_punctuation = !punctuation
+                && (word == "I" || (!is_code && word.contains(is_punctuation_character)));
+            let is_unwanted_number = !numbers && word.contains(|c: char| c.is_ascii_digit());
+            if !(is_repeated || is_unwanted_punctuation || is_unwanted_number) {
+                break;
             }
         }
-
-        Ok(result)
+        word
     }
 
-    /// Ensure we at least build from the default words dictionary
-    fn add_default_words(builder: &mut Self) {
-        let words = DEFAULT_LEXICON
+    fn random_number(&mut self) -> String {
+        let length = self.rng.random_range(1..=MAX_NUMBER_LENGTH);
+        let lowest = 10_u32.pow(length as u32 - 1);
+        self.rng.random_range(lowest..lowest * 10).to_string()
+    }
+
+    /// Port of `punctuateWord`. The odds are not what they look like, because each of them only
+    /// comes into play when all before it did not.
+    fn punctuate(&mut self, word: String, lang: &str, idx: usize, limit: Option<usize>) -> String {
+        let is_code = is_code(lang);
+        let is_spanish = lang.starts_with("spanish");
+        let previous = &self.previous[1];
+        let last = previous.chars().last().unwrap_or(' ');
+        let after_pause = matches!(last, ',' | '.');
+        let after_colon = after_pause || matches!(last, ';' | ':');
+        let after_semicolon = after_pause || last == ';';
+        let after_dash = previous == "-";
+        let is_last = limit == Some(idx + 1);
+        let is_second_to_last = limit == Some(idx + 2);
+
+        if !is_code && (previous.is_empty() || ends_sentence(last)) {
+            let word = capitalize(&word);
+            if is_spanish {
+                let roll: f64 = self.rng.random();
+                if roll > 0.9 {
+                    self.spanish_mark = Some('?');
+                    return format!("¿{word}");
+                } else if roll > 0.8 {
+                    self.spanish_mark = Some('!');
+                    return format!("¡{word}");
+                }
+            }
+            return word;
+        }
+
+        if (self.rng.random_bool(0.1) && !after_pause && !is_second_to_last) || is_last {
+            let mark = if is_spanish {
+                // Monkeytype has no full stops in spanish, which must be an oversight
+                self.spanish_mark.take().unwrap_or('.')
+            } else {
+                match self.rng.random() {
+                    ..=0.8 => '.',
+                    ..0.9 => '?',
+                    _ => '!',
+                }
+            };
+            format!("{word}{mark}")
+        } else if self.rng.random_bool(0.01) && !after_pause {
+            format!("\"{word}\"")
+        } else if self.rng.random_bool(0.011) && !after_pause {
+            format!("'{word}'")
+        } else if self.rng.random_bool(0.012) && !after_pause {
+            let brackets = if is_code {
+                CODE_BRACKETS
+            } else {
+                &CODE_BRACKETS[..1]
+            };
+            let (open, close) = brackets
+                .choose(&mut self.rng)
+                .copied()
+                .unwrap_or(('(', ')'));
+            format!("{open}{word}{close}")
+        } else if self.rng.random_bool(0.013) && !after_colon {
+            format!("{word}:")
+        } else if self.rng.random_bool(0.014) && !after_pause && !after_dash {
+            "-".to_string()
+        } else if self.rng.random_bool(0.015) && !after_semicolon {
+            format!("{word};")
+        } else if self.rng.random_bool(0.2) && last != ',' {
+            format!("{word},")
+        } else if self.rng.random_bool(0.25) && is_code {
+            let specials = if lang.starts_with("code_c") {
+                C_SPECIALS
+            } else {
+                CODE_SPECIALS
+            };
+            let special = specials.choose(&mut self.rng).copied();
+            special.unwrap_or_default().to_string()
+        } else if self.rng.random_bool(0.5) && lang.starts_with("english") {
+            self.contract(word)
+        } else {
+            word
+        }
+    }
+
+    /// Turns "do" into "don't" and so on
+    fn contract(&mut self, word: String) -> String {
+        let contraction = CONTRACTIONS
             .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
-        let mut idxs: Vec<usize> = (0..words.len()).collect();
-        idxs.shuffle(&mut builder.rng);
-        builder
-            .languages
-            .insert(DEFAULT_LANGUAGE.to_string(), words);
-        builder
-            .shuffled_pools
-            .insert(DEFAULT_LANGUAGE.to_string(), idxs);
+            .find(|(full, _)| word.eq_ignore_ascii_case(full))
+            .and_then(|(_, contractions)| contractions.choose(&mut self.rng));
+        match contraction {
+            Some(contraction) if word.starts_with(char::is_uppercase) => capitalize(contraction),
+            Some(contraction) => (*contraction).to_string(),
+            None => word,
+        }
     }
 
-    /// Ensures the language is loaded, load it if itsn't loaded already
+    /// Ensures the language is loaded, load it if it isn't loaded already
     fn ensure_language_loaded(&mut self, lang: &str) -> Result<(), AppError> {
         if !self.languages.contains_key(lang) {
             self.load_language(lang)?;
@@ -171,36 +318,11 @@ impl LexiconBuilder {
 
     /// Loads the given language.
     fn load_language(&mut self, lang: &str) -> Result<(), AppError> {
-        if !Self::has_language(lang) {
-            return Err(AppError::InvalidLanguage(lang.to_string()));
-        }
-
-        let content = assets::get_language(lang)
-            .ok_or_else(|| AppError::Other(format!("Language not found: {lang}")))?;
-
-        let language: Language = serde_json::from_str(&content)?;
-        let mut idxs: Vec<usize> = (0..language.words.len()).collect();
-        idxs.shuffle(&mut self.rng);
-
-        self.languages.insert(language.name.clone(), language.words);
-        self.shuffled_pools.insert(language.name, idxs);
+        let words = assets::get_language(lang)
+            .ok_or_else(|| AppError::InvalidLanguage(lang.to_string()))?;
+        self.languages
+            .insert(lang.to_string(), words.lines().collect());
         Ok(())
-    }
-
-    /// Prevents back to back duplicated words
-    fn prevent_consecutive_duplicates(words: &mut [&str]) {
-        for i in 1..words.len() {
-            if words[i] == words[i - 1] {
-                let start = i + 1;
-                let end = (start + 10).min(words.len()); // dont over do it, 10 words check is fine
-                for j in start..end {
-                    if words[j] != words[i] {
-                        words.swap(i, j);
-                        break;
-                    }
-                }
-            }
-        }
     }
 
     /// Returns the list of available languages.
@@ -211,9 +333,48 @@ impl LexiconBuilder {
 
     /// Checks if the given language is available.
     pub fn has_language(language: &str) -> bool {
-        Self::available_languages()
-            .iter()
-            .any(|lang| lang == language)
+        assets::get_language(language).is_some()
+    }
+}
+
+fn is_code(lang: &str) -> bool {
+    lang.starts_with("code")
+}
+
+const fn ends_sentence(c: char) -> bool {
+    matches!(c, '.' | '?' | '!')
+}
+
+const fn is_punctuation_character(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '='
+            | '_'
+            | '+'
+            | '['
+            | ']'
+            | '{'
+            | '}'
+            | ';'
+            | '\''
+            | '\\'
+            | ':'
+            | '"'
+            | '|'
+            | ','
+            | '.'
+            | '/'
+            | '<'
+            | '>'
+            | '?'
+    )
+}
+
+fn capitalize(word: &str) -> String {
+    let mut chars = word.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
     }
 }
 
@@ -338,10 +499,120 @@ mod tests {
         assert_ne!(
             first_set, second_set,
             "Restart should generate a new set of words, not just shuffle the existing ones. \
-             First set: {:?}, Second set: {:?}",
-            first_set, second_set
+             First set: {first_set:?}, Second set: {second_set:?}"
         );
 
         assert_ne!(first_test, second_test);
+    }
+
+    fn generate(lang: &str, settings: &[Setting], count: usize) -> Vec<String> {
+        let mut config = Config::default();
+        config.change_mode(Mode::with_words(count)).unwrap();
+        config.change_language(lang.to_string());
+        for setting in settings {
+            config.toggle(setting).unwrap();
+        }
+        let text = create_builder().generate_test(&config).unwrap();
+        let words: Vec<String> = text.split(' ').map(String::from).collect();
+        assert_eq!(words.len(), count, "{lang}");
+        assert!(words.iter().all(|word| !word.is_empty()), "{lang}");
+        words
+    }
+
+    #[test]
+    fn test_plain_words_without_settings() {
+        for lang in LexiconBuilder::available_languages() {
+            let words = generate(lang, &[], 2000);
+            for word in &words {
+                assert!(
+                    !word.contains(|c: char| c.is_ascii_digit()),
+                    "{lang}: {word}"
+                );
+                if !is_code(lang) {
+                    assert_eq!(*word, word.to_lowercase(), "{lang}");
+                    assert!(!word.contains(is_punctuation_character), "{lang}: {word}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_no_word_repeats_within_three() {
+        let words = generate("english", &[], 2000);
+        for three in words.windows(3) {
+            assert!(three[0] != three[1] && three[0] != three[2], "{three:?}");
+        }
+    }
+
+    #[test]
+    fn test_numbers_replace_words() {
+        let words = generate("english", &[Setting::Numbers], 5000);
+        let numbers: Vec<_> = words
+            .iter()
+            .filter(|word| word.contains(|c: char| c.is_ascii_digit()))
+            .collect();
+        for number in &numbers {
+            assert!(number.len() <= 4 && !number.starts_with('0'), "{number}");
+            assert!(number.chars().all(|c| c.is_ascii_digit()), "{number}");
+        }
+        // one out of ten
+        assert!((400..600).contains(&numbers.len()), "{}", numbers.len());
+    }
+
+    #[test]
+    fn test_punctuation_makes_sentences() {
+        let words = generate("english", &[Setting::Punctuation], 5000);
+        assert!(words[0].starts_with(char::is_uppercase));
+        assert!(words[words.len() - 1].ends_with(ends_sentence));
+        for pair in words.windows(2) {
+            if pair[0].ends_with(ends_sentence) {
+                assert!(pair[1].starts_with(char::is_uppercase), "{pair:?}");
+            }
+        }
+        for expected in ["-", ",", ".", "?", "!", ";", ":", "\"", "'", "(", "n't"] {
+            assert!(
+                words.iter().any(|word| word.contains(expected)),
+                "{expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_spanish_marks_come_in_pairs() {
+        let words = generate("spanish", &[Setting::Punctuation], 5000);
+        let mut open = None;
+        for word in &words {
+            match word.chars().next() {
+                Some('¿') => open = Some('?'),
+                Some('¡') => open = Some('!'),
+                _ => {}
+            }
+            if let Some(mark) = word.chars().last().filter(|c| ends_sentence(*c)) {
+                assert_eq!(mark, open.take().unwrap_or('.'), "{word}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_custom_words_are_normalized() {
+        let mut config = Config::default();
+        config.cli.words = Some("  some   custom\nwords ".to_string());
+        let text = create_builder().generate_test(&config).unwrap();
+        assert_eq!(text, "some custom words");
+    }
+
+    #[test]
+    fn test_more_words_continue_the_text() {
+        let mut config = Config::default();
+        config.toggle(&Setting::Punctuation).unwrap();
+        let mut lexicon = Lexicon::new(&config).unwrap();
+        for _ in 0..50 {
+            let ended = lexicon.builder.previous[1].ends_with(ends_sentence);
+            let more = lexicon.more(&config).unwrap();
+            assert_eq!(more.split(' ').count(), MIN_POSSIBLE_WORD_COUNT);
+            if ended {
+                assert!(more.starts_with(char::is_uppercase), "{more}");
+            }
+        }
     }
 }

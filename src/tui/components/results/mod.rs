@@ -1,24 +1,30 @@
-use crate::{app::App, theme::Theme, tui::layout::ResultsLayout, variants::ResultsVariant};
-use ratatui::Frame;
+use crate::{
+    app::App,
+    theme::Theme,
+    tui::{
+        components::{footer, title},
+        layout::ResultsLayout,
+        screen::Frame,
+    },
+    variants::ResultsVariant,
+};
 
-pub mod bottom_bar;
 pub mod graph;
 pub mod minimal;
 pub mod neofetch;
 
-pub struct Results;
+pub use graph::describe_test;
 
-impl Results {
-    pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, layout: ResultsLayout) {
-        let current_variant = app.config.current_results_variant();
-        let area = layout.results_area;
-
-        match current_variant {
-            ResultsVariant::Minimal => minimal::render(frame, app, theme, area),
-            ResultsVariant::Graph => graph::render(frame, app, theme, area),
-            ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area),
-        }
-
-        bottom_bar::render_bar(frame, theme, current_variant, layout.footer_area);
+/// Renders the results as they are `reveal` of the way through their animation
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, layout: ResultsLayout, reveal: f64) {
+    if let Some(area) = layout.title {
+        title::render(frame, app, theme, area);
     }
+    let area = layout.results;
+    match app.config.current_results_variant() {
+        ResultsVariant::Minimal => minimal::render(frame, app, theme, area, reveal),
+        ResultsVariant::Graph => graph::render(frame, app, theme, area, reveal),
+        ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area),
+    }
+    footer::render(frame, app, theme, layout.hints);
 }
