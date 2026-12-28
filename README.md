@@ -1,128 +1,81 @@
 <div align="center">
 
-# 🦀 termitype
+# termitype
+
+**A typing test in your terminal**
 
 [![Crates.io](https://img.shields.io/crates/v/termitype.svg)](https://crates.io/crates/termitype)
 [![Build Status](https://github.com/emanuel2718/termitype/workflows/CI/badge.svg)](https://github.com/emanuel2718/termitype/actions)
 [![License: GPL-3](https://img.shields.io/badge/License-GPL3-blue.svg)](https://opensource.org/license/GPL-3.0)
 
-**Feature-rich terminal typing test**
+<br />
 
-<p align="center">
-    Heavily inspired by a certain typing test you might know.
-    <br />
-    <a href="#installation">Installation</a>
-    ·
-    <a href="#usage">Usage</a>
-    ·
-    <a href="#mappings">Mappings</a>
-    ·
-    <a href="#options">Options</a>
-    ·
-    <a href="#development">Development</a>
-    ·
-    <a href="#contributing">Contributing</a>
-    ·
-    <a href="#roadmap">Roadmap</a>
-    ·
-    <a href="#acknowledgments">Acknowledgments</a>
-  </p>
+<img src="assets/demo.webp" alt="Typing a test in termitype, then the result with a graph, the neofetch screen, and the whole app changing color while scrolling through the themes" width="800">
 
 </div>
 
 <br />
-<p align="center">
-  <img src="https://raw.githubusercontent.com/emanuel2718/termitype/main/assets/demo.gif" alt="Termitype demo" width="600">
-</p>
+
+If you know [Monkeytype](https://monkeytype.com), you already know how this works: open it, type, and
+see how fast and how accurate you were.
+
+- **Measured like Monkeytype.** Speed, accuracy and consistency follow its rules, and the few differences
+  are [written down](docs/monkeytype-rules.md).
+- **Remembers your progress.** Your best results, your streak and how you improve.
+- **Looks how you like.** 440 themes, with a preview before you choose.
+- **Stays on your computer.** No account, and your results are saved locally.
 
 ## Installation
 
-### Quick Install
+| With             | Run                                            |
+| ---------------- | ---------------------------------------------- |
+| Homebrew         | `brew install emanuel2718/termitype/termitype` |
+| Arch Linux (AUR) | `yay -S termitype`                             |
+| Cargo            | `cargo install termitype`                      |
+| Nix              | `nix run github:emanuel2718/termitype`         |
 
-Install the latest pre-built binary for your platform (recommended):
+Or let the install script fetch the right binary:
 
 ```sh
 curl -sSL https://raw.githubusercontent.com/emanuel2718/termitype/main/scripts/install.sh | bash
 ```
 
-Binaries are available on the [GitHub releases page](https://github.com/emanuel2718/termitype/releases).
-
-### Homebrew
-
-```sh
-brew tap emanuel2718/termitype
-brew install termitype
-```
-
-### Arch Linux (AUR)
-
-```sh
-yay -S termitype
-```
-
-### From Crates.io
-
-```sh
-cargo install termitype
-```
-
-### Nix
-
-```sh
-nix run github:emanuel2718/termitype
-```
-
-The flake also has an overlay, `overlays.default`, that adds `pkgs.termitype`.
-
-### From Source
-
-```sh
-cargo install --git https://github.com/emanuel2718/termitype.git termitype
-```
+Binaries for macOS, Linux and Windows are on the
+[releases page](https://github.com/emanuel2718/termitype/releases). The Nix flake also has an overlay,
+`overlays.default`, that adds `pkgs.termitype`.
 
 ## Usage
 
-### Basic Usage
-
 ```sh
-# Start typing
 termitype
-
-# See available CLI arg options (all options can also be configured via the in-game menu)
-termitype --help
 ```
 
-### The caret
+Start typing and the test begins. These are the keys worth knowing:
 
-In terminals that can show images ([Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/),
-and others with the [same protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)) the caret
-glides from letter to letter. It never holds up what you type: the letter is always first. Elsewhere,
-with a blinking cursor, and with `--no-animations` it is the cursor of the terminal.
+| Key                 | What it does                                 |
+| ------------------- | -------------------------------------------- |
+| `tab`               | Next test                                    |
+| `esc`               | Menu, with all settings                      |
+| `←` `→` and `↑` `↓` | Before a test: its length, and time or words |
+| `ctrl+p`            | Search for any command or theme              |
+| `ctrl+s`            | Your stats                                   |
+| `ctrl+t`            | A random theme                               |
+| `ctrl+c`            | Quit                                         |
 
-### Racing
+Everything in the menu is remembered. You can also choose from the command line:
 
-If you want company, pick somebody with `<C-r>` or in the menu. `--race` is for a single session:
+```sh
+termitype -t 60                        # 60 seconds
+termitype -c 100                       # 100 words
+termitype -l spanish                   # in Spanish
+termitype -pn                          # with punctuation and numbers
+termitype --theme "catppuccin-mocha"   # with another theme
+```
 
-| Opponent                                       | What you see                                                     |
-| ---------------------------------------------- | ---------------------------------------------------------------- |
-| `best`, `last`                                 | The ghost of your own run, moving through the text as you did it |
-| `nymph`, `worker`, `soldier`, `alate`, `queen` | A bot with 30, 50, 75, 105 or 140 wpm and a lane below the text  |
-| `rival`                                        | A bot that is always 5% faster than your average                 |
-| `colony`                                       | Your best run, your rival and the two bots closest to your speed |
-| `nobody`                                       | Just you, which is the default                                   |
+<details>
+<summary><b>All keys</b></summary>
 
-Results from older versions have no recording, so their ghosts move at a steady speed.
-
-### Coming back
-
-`<C-s>` opens your stats: the streak, a calendar with all days, the best result for each length and
-where it is going. The current streak and the result to beat are at the top of the screen.
-
-After a test, `p` practices the words that you missed, and `c` copies the result as text. Through
-SSH, on Windows, or without `wl-copy` or `xclip` on Linux, copying needs a terminal that supports
-OSC 52.
-
-## Mappings
+<br />
 
 | Mapping        | Mode      | Action                              |
 | -------------- | --------- | ----------------------------------- |
@@ -160,7 +113,12 @@ OSC 52.
 
 The mouse does nothing. To select text with it, hold `shift` (some terminals use `alt` or `fn`).
 
-## Options
+</details>
+
+<details>
+<summary><b>All options</b></summary>
+
+<br />
 
 | Option                       | Description                                                                                     |
 | :--------------------------- | :---------------------------------------------------------------------------------------------- |
@@ -175,7 +133,7 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--ascii <ASCII>`            | The ASCII art used in the `Neofetch` results                                                    |
 | `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
 | `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
-| `--race <OPPONENT>`          | Who to race against, see [Racing](#racing)                                                      |
+| `--race <OPPONENT>`          | Who to race against, see [Racing yourself](#racing-yourself)                                                      |
 | `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
 | `--hide-live-wpm`            | Hide live WPM counter                                                                           |
 | `--hide-notifications`       | Hide notifications                                                                              |
@@ -184,20 +142,55 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--no-animations`            | Show every change at once instead of animating it this time                                     |
 | `--reset`                    | Resets everything back to default state                                                         |
 
-### Examples
+</details>
 
-```sh
-# All of the options below can also be changed at runtime via the menu.
-termitype -t 60                        # Run a 60-second typing test
-termitype -c 100                       # Test will contain exactly 100 random words
-termitype --theme "catppuccin-mocha"   # Use catppuccin-mocha theme
-termitype -l spanish                   # Use Spanish test words
-termitype -spn                         # Enable symbols, punctuation, and numbers
-termitype --results neofetch           # Use neofetch inspired results
-termitype --race colony                # Race against ghosts and bots
-termitype --no-save                    # Do not save tests results
-termitype --hide-notifications         # Do not show notifications
-```
+## Good to know
+
+### Results
+
+After a test, `p` practices the words that you missed, and `c` copies the result as text. Through
+SSH, on Windows, or without `wl-copy` or `xclip` on Linux, copying needs a terminal that supports
+OSC 52.
+
+`ctrl+s` opens your stats: the streak, a calendar with all days, the best result for each length and
+where it is going.
+
+### Racing yourself
+
+If you want something to chase, press `ctrl+r` and pick one of your own earlier runs or a bot.
+`--race` does the same for a single session.
+
+<details>
+<summary><b>All opponents</b></summary>
+
+<br />
+
+| Opponent                                       | What you see                                                     |
+| ---------------------------------------------- | ---------------------------------------------------------------- |
+| `best`, `last`                                 | The ghost of your own run, moving through the text as you did it |
+| `nymph`, `worker`, `soldier`, `alate`, `queen` | A bot with 30, 50, 75, 105 or 140 wpm and a lane below the text  |
+| `rival`                                        | A bot that is always 5% faster than your average                 |
+| `colony`                                       | Your best run, your rival and the two bots closest to your speed |
+| `nobody`                                       | Just you, which is the default                                   |
+
+Results from older versions have no recording, so their ghosts move at a steady speed.
+
+</details>
+
+### Themes
+
+The themes come from the
+[iTerm2 Color Schemes](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/master/ghostty)
+collection.
+
+On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the default for new users. It has the colors of your desktop, leaves the background to your terminal, and follows along when you pick another theme, even in the middle of a test.
+
+### The caret
+
+In terminals that can show images ([Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/),
+and others with the [same protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/)) the caret
+glides from letter to letter. It never holds up what you type: the letter is always first. Elsewhere,
+with a blinking cursor, and with `--no-animations` it is the cursor of the terminal.
 
 ## Development
 
@@ -247,30 +240,17 @@ How it works and what it is worth is in [docs/performance.md](docs/performance.m
 typing test, and where they differ from Monkeytype, are in
 [docs/monkeytype-rules.md](docs/monkeytype-rules.md).
 
-## Themes
+## Roadmap
 
-Termitype includes a curated collection of themes sourced from the [iTerm2 Ghostty Color Schemes Repo](https://github.com/mbadolato/iTerm2-Color-Schemes/tree/master/ghostty) repository. Themes can be previewed and changed in real-time.
-
-On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the default for new users. It has the colors of your desktop, leaves the background to your terminal, and follows along when you pick another theme, even in the middle of a test.
+- [ ] A config file that you can edit, in `$XDG_CONFIG_HOME/termitype/config.toml`
+- [ ] Your own key mappings
+- [ ] Your own themes
+- [ ] Your own ASCII art
+- [ ] Better word lists
 
 ## Contributing
 
-> [!Warning]
-> TODO: write out the contribution guideline just in the case there's one person interested in this.
-
-## Roadmap
-
-### Upcoming Features
-
-- [ ] **Package Distribution**: Release on Homebrew, AUR, nixpkgs, etc.
-- [ ] **User config file**: Have a user editable config file in `$XDG_CONFIG_HOME/termitype/config.toml`
-- [ ] **Configurable Mappings**: Custom mappings
-- [ ] **Custom ASCII arts**: Allow usage of custom ASCII arts
-- [ ] **Custom theme**: Allow setting custom themes with names
-- [ ] **Wordlist Improvements**: Improve the quality and distribution of words
-- [ ] **Multiplayer**: Race other people in realtime with private rooms of sort (will use websockets for this)
-- [x] **Ghosts and bots**: Race against your own runs and against bots
-- [x] **Local Results Tracking**: Track test results over time (best use case is to track highest WPM on specific modes) with opt-out option
+Issues and pull requests are welcome. Please run the [checks](#checks) before you open one.
 
 ## License
 
