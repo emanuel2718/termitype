@@ -6,7 +6,7 @@
 //!
 //! It never holds up a letter: those are on their way to the terminal before the caret moves.
 
-use crate::{share::base64, variants::CursorVariant};
+use crate::{share::base64, terminal::is_terminal_app, variants::CursorVariant};
 use ratatui::{layout::Position, style::Color};
 use std::{
     env,
@@ -40,7 +40,6 @@ pub fn is_in_use() -> bool {
 /// Whether it makes sense to ask. Some print the question, or take it for a title, instead of
 /// ignoring what they do not understand
 pub fn is_worth_asking() -> bool {
-    let is = |name: &str, value: &str| env::var_os(name).is_some_and(|actual| actual == value);
     // all that is left of tmux and screen on the other side of an SSH connection
     let term = env::var("TERM").unwrap_or_default();
     env::var_os("TMUX").is_none()
@@ -48,7 +47,7 @@ pub fn is_worth_asking() -> bool {
         && !["tmux", "screen", "linux"]
             .iter()
             .any(|name| term.starts_with(name))
-        && !is("TERM_PROGRAM", "Apple_Terminal")
+        && !is_terminal_app()
 }
 
 /// What the image looks like

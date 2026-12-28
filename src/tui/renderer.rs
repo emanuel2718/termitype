@@ -116,8 +116,8 @@ impl Renderer {
             _ => theme.as_ref().clone(),
         };
         let view = self.view(now);
-        screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
         screen.set_terminal_colors(shown_theme.main(), shown_theme.bg());
+        screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
         let is_animated = !app.config.should_hide_animations();
         let variant = is_animated.then(|| app.shown_cursor_variant());
         screen.set_caret_look(variant, shown_theme.main());

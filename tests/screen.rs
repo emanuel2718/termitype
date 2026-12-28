@@ -2,7 +2,7 @@
 //! whether they add up to the same picture as drawing everything from scratch.
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use ratatui::{layout::Position, style::Color};
+use ratatui::{buffer::Cell, layout::Position, style::Color};
 use std::{
     sync::{Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant},
@@ -13,7 +13,10 @@ use termitype::{
     config::{Config, Mode, Setting},
     menu::MenuContext,
     theme,
-    tui::{renderer::Renderer, screen::Screen},
+    tui::{
+        renderer::Renderer,
+        screen::{Screen, is_like_window},
+    },
     variants::CursorVariant,
 };
 
@@ -24,8 +27,7 @@ struct Terminal {
     emulator: vt100::Parser,
     /// Bytes of the last update
     update: Vec<u8>,
-    /// Whether it reads colors like Terminal.app
-    ignores_colons: bool,
+    is_terminal_app: bool,
 }
 
 impl Terminal {
@@ -42,7 +44,7 @@ impl Terminal {
             screen: Screen::new(width, height),
             emulator: vt100::Parser::new(height, width, 0),
             update: Vec::new(),
-            ignores_colons: false,
+            is_terminal_app: false,
         }
     }
 
@@ -52,6 +54,11 @@ impl Terminal {
             renderer: Renderer::new(true),
             ..Self::new(Some(words), Mode::with_words(count), size)
         }
+    }
+
+    fn become_terminal_app(&mut self) {
+        self.is_terminal_app = true;
+        self.screen.adapt_to_terminal_app();
     }
 
     fn render(&mut self) {
@@ -67,7 +74,7 @@ impl Terminal {
     }
 
     fn show(&mut self, output: &[u8]) {
-        if self.ignores_colons {
+        if self.is_terminal_app {
             self.emulator.process(&without_colons(output));
         } else {
             self.emulator.process(output);
@@ -125,15 +132,20 @@ impl Terminal {
                     continue;
                 }
                 let place = format!("{context}: column {x}, row {y}");
+                let (expected_symbol, fg, bg) = if self.is_terminal_app {
+                    in_terminal_app(cell)
+                } else {
+                    (cell.symbol(), to_vt100(cell.fg), to_vt100(cell.bg))
+                };
                 let symbol = match shown.contents() {
                     "" => " ",
                     symbol => symbol,
                 };
-                assert_eq!(symbol, cell.symbol(), "{place}");
-                assert_eq!(shown.bgcolor(), to_vt100(cell.bg), "{place}");
+                assert_eq!(symbol, expected_symbol, "{place}");
+                assert_eq!(shown.bgcolor(), bg, "{place}");
                 if symbol != " " {
                     use ratatui::style::Modifier;
-                    assert_eq!(shown.fgcolor(), to_vt100(cell.fg), "{place} {symbol}");
+                    assert_eq!(shown.fgcolor(), fg, "{place} {symbol}");
                     let is_bold = cell.modifier.contains(Modifier::BOLD);
                     assert_eq!(shown.bold(), is_bold, "{place} {symbol}");
                     let is_underlined = cell.modifier.contains(Modifier::UNDERLINED);
@@ -146,6 +158,24 @@ impl Terminal {
             Position::new(column, row)
         });
         assert_eq!(cursor, expected.cursor(), "{context}: cursor");
+    }
+}
+
+/// Blocks are drawn with the background there, as they have a gap above them. And the background of
+/// the theme is that of the window
+fn in_terminal_app(cell: &Cell) -> (&str, vt100::Color, vt100::Color) {
+    let window = theme::current_theme().bg();
+    let background = |color| {
+        if is_like_window(color, window) {
+            vt100::Color::Default
+        } else {
+            to_vt100(color)
+        }
+    };
+    let fg = to_vt100(cell.fg);
+    match cell.symbol() {
+        "█" | "▟" | "▙" | "▜" | "▛" => (" ", fg, background(cell.fg)),
+        symbol => (symbol, fg, background(cell.bg)),
     }
 }
 
@@ -212,7 +242,9 @@ fn updates_add_up_to_a_full_redraw() {
             .collect();
         let size = (rng.random_range(35..120), rng.random_range(8..40));
         let mut terminal = Terminal::new(Some(&text.join(" ")), Mode::with_words(word_count), size);
-        terminal.ignores_colons = session % 3 == 0;
+        if session % 3 == 0 {
+            terminal.become_terminal_app();
+        }
         terminal.render();
         terminal.assert_is_up_to_date(&format!("session {session}, start"));
 
@@ -366,12 +398,52 @@ fn updates_survive_pauses_and_resizes() {
     theme::cancel_theme_preview();
 }
 
+/// The box around the settings is still there behind a menu, but it must not look like a dark one
+#[test]
+fn a_box_that_is_almost_gone_has_the_color_of_the_window() {
+    let window = Color::Rgb(50, 52, 55);
+    assert!(is_like_window(window, window));
+    assert!(is_like_window(Color::Rgb(53, 55, 57), window));
+    assert!(!is_like_window(Color::Rgb(65, 67, 69), window));
+    assert!(!is_like_window(Color::Reset, window));
+    assert!(!is_like_window(Color::Black, window));
+}
+
+/// What had the color of the window can have the color of a box in the next theme, and vice versa
+#[test]
+fn the_window_and_a_box_can_trade_colors() {
+    let colors = [Color::Rgb(10, 20, 30), Color::Rgb(40, 50, 60)];
+    let mut screen = Screen::new(2, 1);
+    screen.adapt_to_terminal_app();
+    let mut emulator = vt100::Parser::new(1, 2, 0);
+    for window in [0, 1, 0] {
+        screen.set_terminal_colors(Color::Reset, colors[window]);
+        screen.draw(|frame| {
+            for (x, color) in colors.into_iter().enumerate() {
+                frame.buffer_mut()[(x as u16, 0)].set_bg(color);
+            }
+        });
+        let mut update = Vec::new();
+        screen.flush(&mut update).unwrap();
+        emulator.process(&update);
+        for (x, color) in colors.into_iter().enumerate() {
+            let expected = if x == window {
+                vt100::Color::Default
+            } else {
+                to_vt100(color)
+            };
+            let shown = emulator.screen().cell(0, x as u16).unwrap().bgcolor();
+            assert_eq!(shown, expected, "cell {x}, window {window}");
+        }
+    }
+}
+
 #[test]
 fn a_typo_changes_no_other_colors() {
     let _theme = use_theme();
     let words = "no state than order great number many tell";
     let mut terminal = Terminal::new(Some(words), Mode::with_words(8), (80, 24));
-    terminal.ignores_colons = true;
+    terminal.become_terminal_app();
     terminal.render();
     let typed = "no state than order great numxxx many te";
     for (at, letter) in typed.chars().enumerate() {
@@ -530,30 +602,19 @@ fn large_updates_are_synchronized() {
 fn blocks_have_no_gaps_above_them() {
     let _theme = use_theme();
     let mut terminal = Terminal::new(Some("a"), Mode::with_words(1), (80, 24));
-    terminal.screen.close_gaps();
+    terminal.become_terminal_app();
     let mut replaced = String::new();
-    // the box around the settings is on the first screen, and there are large digits on the second
+    // the large digits are on the second one
     for typed in ["", "a"] {
         terminal.type_str(typed);
         terminal.app.tracker.check_completion();
         terminal.render();
-        let actual = terminal.emulator.screen();
-        for (idx, cell) in terminal.screen.buffer().content.iter().enumerate() {
-            let shown = actual.cell(idx as u16 / 80, idx as u16 % 80).unwrap();
-            let colors = (shown.fgcolor(), shown.bgcolor());
-            let (fg, bg) = (to_vt100(cell.fg), to_vt100(cell.bg));
-            match cell.symbol() {
-                "█" | "▟" | "▙" | "▜" | "▛" => {
-                    assert_eq!((shown.contents().trim(), colors.1), ("", fg));
-                }
-                "▀" => assert_eq!((shown.contents(), colors), ("▄", (bg, fg))),
-                "▄" => assert_eq!((shown.contents(), colors), ("▄", (fg, bg))),
-                _ => continue,
-            }
+        terminal.assert_is_up_to_date(typed);
+        for cell in &terminal.screen.buffer().content {
             replaced.push_str(cell.symbol());
         }
     }
-    for block in ['█', '▟', '▜', '▀', '▄'] {
+    for block in ['█', '▟', '▜'] {
         assert!(replaced.contains(block), "no {block}");
     }
 }
@@ -586,8 +647,14 @@ fn a_timed_test_never_runs_out_of_words() {
 #[test]
 fn animations_end_where_they_should() {
     let _theme = use_theme();
-    for size in [(100, 30), (80, 24), (50, 16), (35, 8)] {
+    for (idx, size) in [(100, 30), (80, 24), (50, 16), (35, 8), (100, 30), (80, 24)]
+        .into_iter()
+        .enumerate()
+    {
         let mut terminal = Terminal::animated("hello world", size);
+        if idx >= 4 {
+            terminal.become_terminal_app();
+        }
         terminal.render();
         assert_eq!(
             terminal.finish_animations(),
