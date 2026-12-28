@@ -10,7 +10,7 @@
 
 <br />
 
-<img src="https://raw.githubusercontent.com/emanuel2718/termitype/main/assets/demo.gif" alt="Somebody starts termitype in a terminal, types ten words, sees their speed and accuracy, and tries a few themes" width="800">
+<img src="assets/demo.webp" alt="Typing a test in termitype, then the result with a graph, the neofetch screen, and the whole app changing color while scrolling through the themes" width="800">
 
 </div>
 
