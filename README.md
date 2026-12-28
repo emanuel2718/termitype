@@ -236,7 +236,7 @@ To see what a change does to the typing experience, compare two builds:
 cargo bench --bench tty -- old=/path/to/old/termitype new=target/release/termitype
 ```
 
-How it works and what it is worth is in [docs/performance.md](docs/performance.md). The rules of the
+How fast termitype is, and why, is in [docs/performance.md](docs/performance.md). The rules of the
 typing test, and where they differ from Monkeytype, are in
 [docs/monkeytype-rules.md](docs/monkeytype-rules.md).
 
