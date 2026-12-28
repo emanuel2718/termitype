@@ -13,8 +13,8 @@ let
       ../assets/languages
       ../assets/themes
       ../benches
-      ../bin
       ../build.rs
+      ../examples
       ../src
       ../tests
     ];
@@ -34,8 +34,6 @@ let
   package = craneLib.buildPackage (
     withDeps
     // {
-      # The other binaries are development tools.
-      cargoExtraArgs = "--locked --bin termitype";
       # Tests are their own check.
       doCheck = false;
 

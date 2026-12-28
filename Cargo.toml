@@ -11,11 +11,11 @@ keywords = ["tui", "cli", "typing", "game"]
 repository = "https://github.com/emanuel2718/termitype.git"
 homepage = "https://github.com/emanuel2718/termitype"
 authors = ["Emanuel Ramirez <eramirez2718@gmail.com>"]
-default-run = "termitype"
 
 include = [
     "**/*.rs",
     "Cargo.toml",
+    "LICENSE",
     "assets/themes/**/*",
     "assets/languages/**/*",
     "assets/ascii/**/*",
@@ -27,14 +27,6 @@ default = []
 [[bin]]
 name = "termitype"
 path = "src/main.rs"
-
-[[bin]]
-name = "simulation"
-path = "bin/simulation.rs"
-
-[[bin]]
-name = "seed"
-path = "bin/seed.rs"
 
 # Typing speed first, size second. What runs for each key press is this crate and the ratatui
 # buffer, so those are built for speed. Everything else runs once or rarely and is built for size.
