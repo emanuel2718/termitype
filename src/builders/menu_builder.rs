@@ -165,6 +165,7 @@ fn build_options_menu(_config: &Config) -> MenuContent {
         .action("Show animations", Action::Toggle(Setting::Animations)).shortcut('a').description("Animations").tag("option")
         .action("Show hostname (Neofetch results)", Action::Toggle(Setting::ShowHostname)).shortcut('h').description("Hostname (neofetch)").tag("option")
         .action("Save results", Action::Toggle(Setting::SaveResults)).shortcut('r').description("Save Results").tag("option")
+        .action("Save replays", Action::Toggle(Setting::SaveReplays)).shortcut('R').description("Save Replays").tag("option")
         .build()
 }
 
@@ -187,6 +188,8 @@ fn build_cmd_palette_options_menu(_config: &Config) -> MenuContent {
         .action("Hide Hostname", Action::Disable(Setting::ShowHostname)).description("Hide Hostname").tag("option")
         .action("Enable Result Saving", Action::Enable(Setting::SaveResults)).description("Enable Result Saving").tag("option")
         .action("Disable Result Saving", Action::Disable(Setting::SaveResults)).description("Disable Result Saving").tag("option")
+        .action("Enable Replays", Action::Enable(Setting::SaveReplays)).description("Enable Replays").tag("option")
+        .action("Disable Replays", Action::Disable(Setting::SaveReplays)).description("Disable Replays").tag("option")
         .build()
 }
 

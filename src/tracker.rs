@@ -5,8 +5,13 @@
 //! touches at most the current word, and all statistics are running counters.
 
 use crate::{
-    config::Mode, constants::MAX_EXTRA_LETTERS, error::AppError, log_debug, notifications,
-    replay::Replay,
+    config::Mode,
+    constants::MAX_EXTRA_LETTERS,
+    error::AppError,
+    log_debug,
+    mistakes::Mistakes,
+    notifications,
+    replay::{Recording, Replay},
 };
 use std::{
     ops::Range,
@@ -159,6 +164,8 @@ pub struct Tracker {
     extras: usize,
     /// Where the cursor was at any time of the test
     pub replay: Replay,
+    /// What was typed instead of the text
+    pub mistakes: Mistakes,
     changes: Changes,
 }
 
@@ -215,6 +222,7 @@ impl Tracker {
             finished: false,
             extras: 0,
             replay: Replay::default(),
+            mistakes: Mistakes::default(),
             changes: Changes {
                 layout_from: Some(0),
                 ..Changes::default()
@@ -333,18 +341,58 @@ impl Tracker {
         self.roll_seconds();
 
         let expected = self.tokens.get(self.current_pos).map(|token| token.target);
+        let position = self.position();
+        let wrong_keys = self.incorrect_keys;
         match expected {
             _ if is_space => self.commit_word(),
             Some(target) if target != ' ' => self.type_letter(target, c),
             _ => self.type_extra_letter(c, expected.is_none())?,
         }
-        self.record_position();
+        let at = self.elapsed_time();
+        // a space after a word with extra letters is wrong, but those are the mistake
+        let is_expected_space = is_space && expected.is_none_or(|target| target == ' ');
+        if self.incorrect_keys == wrong_keys {
+            self.mistakes.add_right_key();
+        } else if !is_expected_space {
+            self.mistakes.add(at, position, c);
+        }
+        self.replay.record(at, self.position());
         Ok(())
     }
 
-    fn record_position(&mut self) {
+    /// Remembers what happened when something was deleted
+    fn record_deletion(&mut self, extras_before: usize) {
+        let at = self.elapsed_time();
         let position = self.position();
-        self.replay.record(self.elapsed_time(), position);
+        for _ in self.extras..extras_before {
+            self.mistakes.delete_extra(at, position);
+        }
+        self.replay.record(at, position);
+    }
+
+    /// Everything that it takes to see this test again. The text and the letters are left out if it
+    /// `is_private`.
+    pub fn recording(&self, is_private: bool) -> Recording {
+        if is_private {
+            return Recording {
+                replay: self.replay.clone(),
+                mistakes: self.mistakes.without_letters(),
+                text: None,
+            };
+        }
+        // a timed test has a lot more text than anybody gets to see
+        let furthest = self.replay.furthest_position();
+        let end = self
+            .text
+            .char_indices()
+            .skip(furthest)
+            .find(|(_, chr)| *chr == ' ')
+            .map_or(self.text.len(), |(idx, _)| idx);
+        Recording {
+            replay: self.replay.clone(),
+            mistakes: self.mistakes.clone(),
+            text: Some(self.text[..end].to_string()),
+        }
     }
 
     /// Letters of the text that are behind the cursor. Unlike `current_pos` this means the same
@@ -507,9 +555,10 @@ impl Tracker {
 
     pub fn backspace(&mut self) -> Result<(), AppError> {
         self.prepare_deletion()?;
+        let extras = self.extras;
         if self.delete_char() {
             self.backspaces += 1;
-            self.record_position();
+            self.record_deletion(extras);
         }
         Ok(())
     }
@@ -517,12 +566,13 @@ impl Tracker {
     /// Deletes what was typed of the current word, or the previous word if there is nothing yet
     pub fn backspace_word(&mut self) -> Result<(), AppError> {
         self.prepare_deletion()?;
+        let extras = self.extras;
         if self.delete_char() {
             self.backspaces += 1;
             while !self.is_at_word_start() {
                 self.delete_char();
             }
-            self.record_position();
+            self.record_deletion(extras);
         }
         Ok(())
     }
@@ -1132,6 +1182,8 @@ impl WpmSnapshots {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::terminal::first_of;
+    use std::collections::BTreeMap;
 
     #[test]
     fn test_new_tracker() {
@@ -2406,6 +2458,134 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Plays a recording and returns what is in the text at the end: what is wrong in which place, and
+    /// how many extra letters there are
+    fn play(recording: &Recording) -> (BTreeMap<usize, char>, usize) {
+        use crate::{mistakes::Kind, replay::Cursor};
+        let mut cursor = Cursor::default();
+        let mut steps = std::iter::from_fn(|| recording.replay.next_step(&mut cursor)).peekable();
+        let mut mistakes = recording.mistakes.iter().peekable();
+        let mut position = 0;
+        let mut wrong = BTreeMap::new();
+        let mut extras: BTreeMap<usize, usize> = BTreeMap::new();
+        while let Some(at) = first_of([
+            steps.peek().map(|step| step.at),
+            mistakes.peek().map(|mistake| mistake.at),
+        ]) {
+            let step = steps.next_if(|step| step.at == at);
+            let is_jump = step.is_some_and(|step| step.position != position + 1);
+            while let Some(mistake) = mistakes.next_if(|mistake| mistake.at == at) {
+                match mistake.kind {
+                    Kind::DeletedExtra => {
+                        let count = extras.iter_mut().rev().find(|(_, count)| **count > 0);
+                        *count.unwrap().1 -= 1;
+                    }
+                    _ if step.is_none() => *extras.entry(mistake.position).or_default() += 1,
+                    _ if is_jump => {}
+                    Kind::Typed(chr) => drop(wrong.insert(mistake.position, chr)),
+                    Kind::Hidden => drop(wrong.insert(mistake.position, '?')),
+                }
+            }
+            if let Some(step) = step {
+                position = step.position;
+                wrong.retain(|wrong, _| *wrong < position);
+            }
+        }
+        assert_eq!(position, recording.replay.end_position());
+        (wrong, extras.values().sum())
+    }
+
+    /// Nothing else is needed to know how a test looked at the end
+    #[test]
+    fn test_a_recording_is_complete() {
+        use rand::{Rng, SeedableRng, rngs::StdRng};
+        let mut rng = StdRng::seed_from_u64(2);
+        for round in 0..200 {
+            let mut tracker = Tracker::new("a quick fox é to".to_string(), Mode::with_time(300));
+            tracker.start_typing();
+            let mistakes = [2, 10, 40][round % 3];
+            for _ in 0..rng.random_range(1..400) {
+                if tracker.words.len() - tracker.current_word_idx < 3 {
+                    tracker.extend("jumps over a dog");
+                }
+                age(&mut tracker, 0.01);
+                let _ = match rng.random_range(0..100) {
+                    dice if dice >= mistakes => {
+                        let target = tracker.current_token().unwrap().target;
+                        tracker.type_char(target)
+                    }
+                    _ => match rng.random_range(0..8) {
+                        0 => tracker.type_char(' '),
+                        1 | 2 => tracker.backspace(),
+                        3 => tracker.backspace_word(),
+                        _ => tracker.type_char(rng.random_range('w'..='z')),
+                    },
+                };
+            }
+            let recording = tracker.recording(false);
+            let (wrong, extras) = play(&recording);
+            assert_eq!(extras, tracker.extras);
+            let letters = tracker
+                .tokens
+                .iter()
+                .filter(|token| !token.is_extra_token());
+            let expected: BTreeMap<usize, char> = letters
+                .enumerate()
+                .filter(|(_, token)| token.is_wrong && !token.is_skipped)
+                .map(|(position, token)| (position, token.typed.unwrap()))
+                .collect();
+            assert!(wrong.keys().eq(expected.keys()), "{}", tracker.typed_text);
+            for (position, chr) in wrong {
+                assert!(chr == '?' || chr == expected[&position]);
+            }
+            let text = recording.text.unwrap();
+            assert!(tracker.text.starts_with(&text));
+            assert!(text.chars().count() >= recording.replay.furthest_position());
+
+            let private = tracker.recording(true);
+            assert_eq!(private.text, None);
+            assert!(play(&private).0.values().all(|chr| *chr == '?'));
+        }
+    }
+
+    #[test]
+    fn test_a_recording_has_nothing_but_mistakes() {
+        use crate::mistakes::{Kind, Mistake};
+        let record = |text: &str, typed: &str| -> Vec<(usize, Kind)> {
+            let mut tracker = Tracker::new(text.to_string(), Mode::with_words(9));
+            type_str(&mut tracker, typed);
+            let recording = tracker.recording(false);
+            let what = |mistake: &Mistake| (mistake.position, mistake.kind);
+            recording.mistakes.iter().map(what).collect()
+        };
+        assert_eq!(record("one two", "one two"), []);
+        assert_eq!(record("don’t", "don't"), []);
+        assert_eq!(record("one two", "onx two"), [(2, Kind::Typed('x'))]);
+        assert_eq!(
+            record("one two", "onex< t "),
+            [
+                (3, Kind::Typed('x')),
+                (3, Kind::DeletedExtra),
+                (5, Kind::Typed(' ')),
+            ]
+        );
+        // somebody meant another window
+        assert_eq!(
+            record("one two", "hunter2"),
+            [0, 1, 2, 3, 3, 3, 3].map(|position| (position, Kind::Hidden))
+        );
+    }
+
+    #[test]
+    fn test_only_the_text_that_was_reached_is_recorded() {
+        let mut tracker = Tracker::new("ñandú two three".to_string(), Mode::with_time(30));
+        type_str(&mut tracker, "ñandú tw");
+        assert_eq!(tracker.recording(false).text.unwrap(), "ñandú two");
+        // going back does not undo it
+        type_str(&mut tracker, "x <<<<<<");
+        assert_eq!(tracker.recording(false).text.unwrap(), "ñandú two three");
     }
 
     #[test]

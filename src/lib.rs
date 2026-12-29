@@ -1,4 +1,8 @@
-use crate::{config::Config, db::reset_database, persistence::reset_persistence};
+use crate::{
+    config::Config,
+    db::{delete_replays, reset_database},
+    persistence::reset_persistence,
+};
 use clap::Parser;
 use crossterm::{
     cursor::{SetCursorStyle, Show},
@@ -25,6 +29,7 @@ pub mod input;
 pub mod leaderboard;
 pub mod logger;
 pub mod menu;
+pub mod mistakes;
 pub mod modal;
 pub mod notifications;
 pub mod persistence;
@@ -54,6 +59,11 @@ pub fn start() -> anyhow::Result<()> {
         reset_database()?;
         reset_persistence()?;
         println!("[ OK ] Successfully reset termitype back to default state.");
+        return Ok(());
+    }
+    if args.delete_replays {
+        let count = delete_replays()?;
+        println!("[ OK ] Deleted {count} replays. Your results are still there.");
         return Ok(());
     }
 

@@ -8,6 +8,7 @@ use std::{
 // TODO: maybe in the future we might wan to have this be configurable
 const MAX_NOTIFICATION_COUNT: usize = 1;
 const DEFAULT_DUATION: Duration = Duration::from_secs(3);
+const LONG_DURATION: Duration = Duration::from_secs(8);
 
 type NotificationStore = Arc<Mutex<Vec<Notification>>>;
 
@@ -138,6 +139,13 @@ fn add_notification(notification: Notification) {
 
         notifications.push(notification);
     }
+}
+
+/// Something to read, which takes longer than a glance
+pub fn explain(msg: impl Into<String>) {
+    let mut notification = Notification::new("Notice", msg, NotificationSeverity::Info);
+    notification.duration = LONG_DURATION;
+    add_notification(notification);
 }
 
 #[doc(hidden)]

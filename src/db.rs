@@ -4,27 +4,35 @@ use crate::{
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     error::{AppError, AppResult},
     log_debug, log_info,
+    mistakes::Mistakes,
     race::{History, Run},
-    replay::Replay,
-    stats::{self, Day, Stats},
+    replay::{Recording, Replay},
+    stats::{self, DAYS_TO_COMPARE, Day, SECONDS_PER_DAY, Stats, Test},
     tracker::Tracker,
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{path::Path, time::Duration};
+use std::{collections::HashMap, path::Path, time::Duration};
 
-const SCHEMA_VERSION: i32 = 5;
+const SCHEMA_VERSION: i32 = 6;
 /// Dates are stored as text in UTC
 const DATE_FORMAT: &str = "%F %T%.f%:z";
-/// The one before `idx_best`
-const LAST_VERSION_WITHOUT_BEST_INDEX: i32 = 4;
+/// From this version on there is everything that it takes to read results. Later ones have `idx_best`
+/// and `mistakes`
+const OLDEST_READABLE_VERSION: i32 = 4;
 /// How long to wait for another termitype that is just saving something. Nothing can be typed until
 /// then
 const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 /// The same if there is nothing else left to do
 pub const PATIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
+/// How many of the last replays tell how you type, so that it changes when you get better
+const REPLAYS_FOR_STATS: usize = 500;
+/// And how many older ones there are to compare them to
+const REPLAYS_TO_COMPARE: usize = 100;
+/// The number of the day that Unix time starts at
+const FIRST_UNIX_DAY: Day = 2_440_588;
 /// How many ids to look up at once if it takes a sort to find them
 const MIN_IDS_AHEAD: usize = 1000;
 
@@ -328,9 +336,9 @@ impl Db {
             )
             .unwrap_or(0);
 
-        if current_version == LAST_VERSION_WITHOUT_BEST_INDEX {
-            // Everything works without the new index, if slower. So a file that can not be written
-            // to is still good to read, and there is no reason to wait for whoever is using it.
+        if (OLDEST_READABLE_VERSION..SCHEMA_VERSION).contains(&current_version) {
+            // Reading works without what is new, if slower. So a file that can not be written to is
+            // still good to read, and there is no reason to wait for whoever is using it.
             self.conn.busy_timeout(Duration::ZERO)?;
             if let Err(err) = self.upgrade() {
                 log_info!("DB: schema not updated for now: {err}");
@@ -387,9 +395,24 @@ impl Db {
             [],
         )?;
 
+        Self::create_mistakes(conn)?;
         Self::create_indexes(conn)?;
         log_debug!("DB: tables and indexes created successfully");
 
+        Ok(())
+    }
+
+    /// The rest of a replay. In a table of its own, as nobody needs it for a race. The text is missing if
+    /// it was one of your own.
+    fn create_mistakes(conn: &Connection) -> AppResult<()> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS mistakes (
+                result_id INTEGER PRIMARY KEY REFERENCES results (id) ON DELETE CASCADE,
+                text TEXT,
+                data BLOB NOT NULL
+            )",
+            [],
+        )?;
         Ok(())
     }
 
@@ -455,11 +478,19 @@ impl Db {
         self.write_result(result)
     }
 
-    /// Either both are saved or none of them
-    pub fn save(&self, result: LeaderboardResult, replay: &Replay) -> AppResult<()> {
+    /// Either everything is saved or nothing
+    pub fn save(&self, result: LeaderboardResult, recording: Option<&Recording>) -> AppResult<()> {
         let transaction = self.conn.unchecked_transaction()?;
         let id = self.write_result(result)?;
-        self.write_replay(id, replay)?;
+        if let Some(recording) = recording {
+            self.write_replay(id, &recording.replay)?;
+            // the upgrade may still be waiting, see `init`
+            Self::create_mistakes(&self.conn)?;
+            self.conn.execute(
+                "INSERT INTO mistakes (result_id, text, data) VALUES (?1, ?2, ?3)",
+                params![id, recording.text, recording.mistakes.to_bytes()],
+            )?;
+        }
         Ok(transaction.commit()?)
     }
 
@@ -512,6 +543,43 @@ impl Db {
             params![result_id, replay.as_bytes()],
         )?;
         Ok(())
+    }
+
+    /// The replay of a result with everything that belongs to it. None if there is none, or if it is
+    /// from before mistakes were saved
+    pub fn recording(&self, result_id: i64) -> AppResult<Option<Recording>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT replays.data, mistakes.data, text
+                 FROM replays JOIN mistakes USING (result_id) WHERE result_id = ?1",
+                [result_id],
+                |row| {
+                    Ok(Recording {
+                        replay: Replay::from_bytes(row.get(0)?),
+                        mistakes: Mistakes::from_bytes(row.get_ref(1)?.as_blob()?),
+                        text: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Returns how many there were. The results stay
+    pub fn delete_replays(&self) -> AppResult<usize> {
+        self.forget_deleted()?;
+        let transaction = self.conn.unchecked_transaction()?;
+        Self::create_mistakes(&self.conn)?;
+        transaction.execute("DELETE FROM mistakes", [])?;
+        let count = transaction.execute("DELETE FROM replays", [])?;
+        transaction.commit()?;
+        log_info!("DB: deleted {count} replays");
+        Ok(count)
+    }
+
+    /// Without this, what is deleted stays in the file until something else takes its place
+    fn forget_deleted(&self) -> AppResult<()> {
+        Ok(self.conn.execute_batch("PRAGMA secure_delete = ON")?)
     }
 
     /// The highest speed so far in tests with these settings
@@ -596,64 +664,100 @@ impl Db {
 
     pub fn stats(&self) -> AppResult<Stats> {
         let today = self.today()?;
-        let mut stats = self.conn.query_row(
-            // the time that it takes to type words is not stored, but it follows from the speed
-            &format!(
-                "SELECT COUNT(*), AVG(wpm), MAX(wpm) FILTER (WHERE {}), SUM(
-                    CASE WHEN mode_kind = 'Time' THEN mode_value ELSE mode_value * 60 / MAX(wpm, 1.0) END
-                 ) FROM results",
-                long_enough()
-            ),
-            [],
-            |row| {
-                let number = |idx| row.get::<_, Option<f64>>(idx);
-                Ok(Stats {
-                    tests: row.get(0)?,
-                    average_wpm: number(1)?.unwrap_or_default().round() as u16,
-                    best_wpm: number(2)?.unwrap_or_default().round() as u16,
-                    seconds: number(3)?.unwrap_or_default() as u64,
-                    today,
-                    ..Stats::default()
-                })
-            },
+        let mut last_old_id = 0;
+        let mut ids = HashMap::new();
+        let mut languages: Vec<String> = Vec::new();
+        let mut tests = Vec::new();
+        let mut statement = self.conn.prepare(
+            "SELECT id, mode_kind, mode_value, language, wpm, accuracy, consistency,
+                unixepoch(created_at, 'localtime') AS time
+             FROM results WHERE time IS NOT NULL ORDER BY id",
         )?;
-
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT mode_kind, mode_value, MAX(wpm) FROM results
-             WHERE {} GROUP BY mode_kind, mode_value",
-            long_enough()
-        ))?;
-        let bests = statement.query_map([], |row| {
-            let kind = match row.get_ref(0)?.as_str() {
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            let kind = match row.get_ref(1)?.as_str() {
                 Ok("Time") => ModeKind::Time,
                 _ => ModeKind::Words,
             };
-            Ok((kind, row.get(1)?, row.get::<_, f64>(2)?.round() as u16))
-        })?;
-        stats.bests = bests.collect::<Result<_, _>>()?;
+            let language = shown_language(row.get(3)?);
+            let language = languages
+                .iter()
+                .position(|known| *known == language)
+                .unwrap_or_else(|| {
+                    languages.push(language);
+                    languages.len() - 1
+                });
+            let time: i64 = row.get(7)?;
+            let day = time.div_euclid(SECONDS_PER_DAY) + FIRST_UNIX_DAY;
+            let id: i64 = row.get(0)?;
+            if day <= today - DAYS_TO_COMPARE {
+                last_old_id = id;
+            }
+            ids.insert(id, tests.len());
+            tests.push(Test {
+                length: (kind, row.get(2)?),
+                language,
+                wpm: row.get(4)?,
+                accuracy: row.get(5)?,
+                consistency: row.get(6)?,
+                day,
+                second: time.rem_euclid(SECONDS_PER_DAY),
+            });
+        }
 
-        let mut statement = self
-            .conn
-            .prepare("SELECT wpm FROM results ORDER BY id DESC LIMIT 200")?;
-        let recent = statement.query_map([], |row| Ok(row.get::<_, f64>(0)?.round() as u16))?;
-        stats.recent = recent.collect::<Result<_, _>>()?;
-        stats.recent.reverse();
+        // it is only one part of it, and missing if the upgrade is still waiting, see `init`
+        let recordings = self
+            .recordings_for_stats(&ids, last_old_id)
+            .unwrap_or_else(|err| {
+                log_info!("DB: no replays to read: {err}");
+                Vec::new()
+            });
+        Ok(Stats::new(tests, languages, recordings, today))
+    }
 
+    /// The last ones, and a few up to the old one. Comes with the place of each test, which is what the
+    /// ids lead to
+    fn recordings_for_stats(
+        &self,
+        ids: &HashMap<i64, usize>,
+        last_old_id: i64,
+    ) -> AppResult<Vec<(usize, Recording)>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {} AS day, COUNT(*) FROM results GROUP BY day ORDER BY day",
-            day_of("created_at")
+            "SELECT result_id, replays.data, mistakes.data, text
+             FROM replays LEFT JOIN mistakes USING (result_id)
+             WHERE result_id IN (
+                SELECT result_id FROM replays ORDER BY result_id DESC LIMIT {REPLAYS_FOR_STATS}
+             ) OR result_id IN (
+                SELECT result_id FROM replays WHERE result_id <= ?1
+                ORDER BY result_id DESC LIMIT {REPLAYS_TO_COMPARE}
+             )"
         ))?;
-        let days: Vec<(Day, u32)> = statement
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        stats.longest_streak = stats::longest_streak(days.iter().map(|day| day.0));
-        stats.streak = stats::current_streak(days.iter().rev().map(|day| day.0), today);
-        stats.tests_per_day = days.into_iter().collect();
-        Ok(stats)
+        let mut rows = statement.query([last_old_id])?;
+        let mut recordings = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Some(idx) = ids.get(&row.get(0)?) else {
+                continue;
+            };
+            let mistakes = row
+                .get_ref(2)?
+                .as_blob_or_null()
+                .map_err(rusqlite::Error::from)?
+                .unwrap_or_default();
+            let recording = Recording {
+                replay: Replay::from_bytes(row.get(1)?),
+                mistakes: Mistakes::from_bytes(mistakes),
+                text: row.get(3)?,
+            };
+            recordings.push((*idx, recording));
+        }
+        Ok(recordings)
     }
 
     pub fn reset(&self) -> AppResult<usize> {
+        self.forget_deleted()?;
         let transaction = self.conn.unchecked_transaction()?;
+        Self::create_mistakes(&self.conn)?;
+        transaction.execute("DELETE FROM mistakes", [])?;
         transaction.execute("DELETE FROM replays", [])?;
         let affected_rows = transaction.execute("DELETE FROM results", [])?;
         transaction.commit()?;
@@ -797,16 +901,24 @@ impl Db {
 }
 
 pub fn reset_database() -> anyhow::Result<()> {
+    delete("results", Db::reset)?;
+    Ok(())
+}
+
+pub fn delete_replays() -> anyhow::Result<usize> {
+    delete("replays", Db::delete_replays)
+}
+
+fn delete(what: &str, delete: impl FnOnce(&Db) -> AppResult<usize>) -> anyhow::Result<usize> {
     if !Db::exists(db_file()) {
-        return Ok(());
+        return Ok(0);
     }
     Db::with_timeout(db_file(), PATIENT_TIMEOUT)
-        .and_then(|db| db.reset())
+        .and_then(|db| delete(&db))
         .map_err(|err| {
             let path = config_dir().unwrap_or_default().join(db_file());
-            anyhow::anyhow!("could not delete the results in {}: {err}", path.display())
-        })?;
-    Ok(())
+            anyhow::anyhow!("could not delete the {what} in {}: {err}", path.display())
+        })
 }
 
 #[cfg(test)]
@@ -887,7 +999,9 @@ mod tests {
             insert(&mut db, &settings, wpm, 0);
         }
         db.conn
-            .execute_batch("DROP INDEX idx_best; UPDATE schema_version SET version = 4;")
+            .execute_batch(
+                "DROP INDEX idx_best; DROP TABLE mistakes; UPDATE schema_version SET version = 4;",
+            )
             .unwrap();
         settings
     }
@@ -918,19 +1032,25 @@ mod tests {
         let read_only = open(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
         assert_eq!(version_and_best_indexes(&read_only), (4, 0));
         assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
+        assert_eq!(read_only.stats().unwrap().tests.len(), 3);
 
+        let tracker = Tracker::new("a".to_string(), Mode::default());
+        let new = Db::build_result(&Config::default(), &tracker);
         let other = Connection::open(&path).unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut db = open(&path, OpenFlags::default()).unwrap();
         assert_eq!(version_and_best_indexes(&db), (4, 0));
         assert_eq!(db.history(&settings).unwrap().best.unwrap().wpm, 72);
         assert_eq!(db.streak(Streak::default()).unwrap().days, 1);
+        assert!(db.save(new.clone(), Some(&Recording::default())).is_err());
         other.execute_batch("COMMIT").unwrap();
+        // whoever could not upgrade can still save
+        db.save(new, Some(&Recording::default())).unwrap();
 
         db.init(BUSY_TIMEOUT).unwrap();
-        assert_eq!(version_and_best_indexes(&db), (5, 1));
+        assert_eq!(version_and_best_indexes(&db), (6, 1));
         assert_eq!(db.best_wpm(&settings).unwrap(), Some(72));
-        assert_eq!(version_and_best_indexes(&read_only), (5, 1));
+        assert_eq!(version_and_best_indexes(&read_only), (6, 1));
         assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
     }
 
@@ -1020,12 +1140,76 @@ mod tests {
                  BEGIN SELECT RAISE(ABORT, 'the disk is full'); END",
             )
             .unwrap();
-        assert!(db.save(result.clone(), &Replay::default()).is_err());
+        let recording = Recording::default();
+        assert!(db.save(result.clone(), Some(&recording)).is_err());
         assert_eq!((count("results"), count("replays")), (0, 0));
 
         db.conn.execute_batch("DROP TRIGGER full").unwrap();
-        db.save(result, &Replay::default()).unwrap();
+        db.save(result, Some(&recording)).unwrap();
         assert_eq!((count("results"), count("replays")), (1, 1));
+    }
+
+    #[test]
+    fn test_recordings() {
+        let config = Config::default();
+        let mut tracker = Tracker::new("one two".to_string(), Mode::Words(2));
+        for chr in "onx two".chars() {
+            tracker.type_char(chr).unwrap();
+        }
+        let result = Db::build_result(&config, &tracker);
+        let db = create_test_db();
+        let recordings = [
+            Some(tracker.recording(false)),
+            Some(tracker.recording(true)),
+            None,
+        ];
+        for recording in &recordings {
+            db.save(result.clone(), recording.as_ref()).unwrap();
+        }
+        for (id, recording) in (1..).zip(&recordings) {
+            let restored = db.recording(id).unwrap();
+            let bytes = |recording: &Recording| recording.mistakes.to_bytes();
+            assert_eq!(restored.as_ref().map(bytes), recording.as_ref().map(bytes));
+            assert_eq!(
+                restored.map(|recording| (recording.replay, recording.text)),
+                recording
+                    .clone()
+                    .map(|recording| (recording.replay, recording.text))
+            );
+        }
+
+        // nobody knows what the text of the second one was
+        assert_eq!(db.stats().unwrap().report.typing.tests, 1);
+
+        assert_eq!(db.delete_replays().unwrap(), 2);
+        assert_eq!(db.count().unwrap(), 3);
+        assert!((1..=3).all(|id| db.recording(id).unwrap().is_none()));
+        assert_eq!(db.delete_replays().unwrap(), 0);
+    }
+
+    /// What was deleted must not be found in the file
+    #[test]
+    fn test_deleted_replays_are_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let has_text = || {
+            let bytes = std::fs::read(&path).unwrap();
+            bytes.windows(6).any(|part| part == b"zebra ")
+        };
+        for delete in [Db::delete_replays, Db::reset] {
+            let db = Db::open(&path, BUSY_TIMEOUT).unwrap();
+            let tracker = Tracker::new("zebra yak".to_string(), Mode::Words(2));
+            let recording = Recording {
+                text: Some("zebra yak".to_string()),
+                ..Recording::default()
+            };
+            let result = Db::build_result(&Config::default(), &tracker);
+            db.save(result, Some(&recording)).unwrap();
+            assert!(has_text());
+            delete(&db).unwrap();
+            drop(db);
+            assert!(!has_text());
+        }
     }
 
     #[test]
@@ -1144,7 +1328,7 @@ mod tests {
     #[test]
     fn test_stats() {
         let mut db = create_test_db();
-        assert_eq!(db.stats().unwrap().tests, 0);
+        assert_eq!(db.stats().unwrap().tests.len(), 0);
         assert_eq!(db.streak(Streak::default()).unwrap().days, 0);
 
         let mut settings = TestSettings::new(&Config::default());
@@ -1179,14 +1363,29 @@ mod tests {
         assert_eq!(db.streak(Streak::default()).unwrap().days, 2);
         let stats = db.stats().unwrap();
         assert_eq!((stats.streak, stats.longest_streak), (2, 4));
-        assert_eq!((stats.tests, stats.best_wpm), (7, 100));
-        assert_eq!(stats.recent, [60, 61, 62, 63, 90, 70, 100]);
+        let report = &stats.report;
+        assert_eq!((report.tests, report.best), (7, Some((100.0, stats.today))));
         // fifty words at that speed take half a minute as well
-        assert_eq!(stats.seconds, 7 * 30);
-        assert_eq!(stats.best_of(ModeKind::Time, 30), Some(90));
-        assert_eq!(stats.best_of(ModeKind::Words, 50), Some(100));
-        assert_eq!(stats.best_of(ModeKind::Words, 10), None);
-        assert_eq!(stats.tests_per_day[&stats.today], 2);
+        assert_eq!(report.seconds, 7.0 * 30.0);
+        let best = |kind, value| {
+            let mut lengths = report.lengths.iter();
+            lengths.find(|report| report.length == (kind, value))?.best
+        };
+        assert_eq!(best(ModeKind::Time, 30), Some(90.0));
+        assert_eq!(best(ModeKind::Words, 50), Some(100.0));
+        assert_eq!(best(ModeKind::Words, 10), None);
+        assert_eq!(report.tests_per_day[&stats.today], 2);
+        // the hour is the one on the clock, which SQLite knows as well
+        let hour: i64 = db
+            .conn
+            .query_row(
+                "SELECT CAST(strftime('%H', created_at, 'localtime') AS INTEGER)
+                 FROM results WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stats.tests[0].hour(), hour);
     }
 
     /// Previous versions saved them as well
@@ -1212,13 +1411,9 @@ mod tests {
         }
 
         let stats = db.stats().unwrap();
-        assert_eq!((stats.tests, stats.best_wpm), (4, 90));
-        assert_eq!(stats.average_wpm, 145);
-        assert_eq!(stats.recent, [200, 210, 80, 90]);
-        assert_eq!(stats.best_of(ModeKind::Time, 14), None);
-        assert_eq!(stats.best_of(ModeKind::Words, 9), None);
-        assert_eq!(stats.best_of(ModeKind::Time, 15), Some(80));
-        assert_eq!(stats.best_of(ModeKind::Words, 10), Some(90));
+        let best = stats.report.best.map(|(wpm, _)| wpm);
+        assert_eq!((stats.report.tests, best), (4, Some(90.0)));
+        assert_eq!(stats.report.recent.wpm, 145.0);
         assert_eq!(
             db.query_data(&LeaderboardQuery::default()).unwrap().count,
             4

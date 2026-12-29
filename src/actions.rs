@@ -6,6 +6,7 @@ use crate::{
     menu::{MenuContext, MenuMotion},
     modal::ModalContext,
     race::Opponent,
+    stats::FilterPart,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 use anyhow::Result;
@@ -71,6 +72,12 @@ pub enum Action {
 
     StatsToggle,
     StatsClose,
+    /// The next one, or the one before
+    StatsPage(bool),
+    StatsFilter(FilterPart, bool),
+    /// Looks at the next key, or at the one before
+    StatsKey(bool),
+    StatsOrder,
 
     /// A test with the words that had mistakes
     PracticeMissedWords,
@@ -133,6 +140,12 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::SetOpponent(opponent) => app.handler.handle_set_opponent(&mut *app, opponent),
         Action::StatsToggle => app.handler.handle_stats_toggle(&mut *app),
         Action::StatsClose => app.handler.handle_stats_close(&mut *app),
+        Action::StatsPage(is_next) => app.handler.handle_stats_page(&mut *app, is_next),
+        Action::StatsKey(is_next) => app.handler.handle_stats_key(&mut *app, is_next),
+        Action::StatsOrder => app.handler.handle_stats_order(&mut *app),
+        Action::StatsFilter(part, is_next) => {
+            app.handler.handle_stats_filter(&mut *app, part, is_next)
+        }
         Action::PracticeMissedWords => app.practice_missed_words(),
         Action::CopyResult => app.handler.handle_copy_result(&mut *app),
         Action::CyclePreviousResult => app.handler.handle_cycle_result(&mut *app, false),
