@@ -115,8 +115,8 @@ for an animation: its letter is sent at once, and the next frame carries on from
 **Races do not get in the way.** A racer is nothing but a position and the time of its next step.
 The app sleeps until then, and at least 40 ms, so there are at most 25 updates per second, however
 many take part. Only the cells between the old and the new position are written. A recorded test
-takes one or two bytes for each key, less than a kilobyte for a minute. See `src/race.rs` and
-`src/replay.rs`.
+takes one or two bytes for each key, less than a kilobyte for a minute. The text comes on top of that,
+and four to six bytes for each mistake. See `src/race.rs`, `src/replay.rs` and `src/mistakes.rs`.
 
 **Let the kernel watch.** On Omarchy termitype changes its colors along with the desktop. It neither
 asks for them again and again nor has a thread for that. The kernel reports a new theme with the

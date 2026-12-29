@@ -2,6 +2,7 @@ use crate::actions::Action;
 use crate::leaderboard::{LeaderboardMotion, SortColumn};
 use crate::log_debug;
 use crate::menu::{MenuContext, MenuMotion};
+use crate::stats::FilterPart;
 use crate::variants::ResultsVariant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use std::collections::HashMap;
@@ -197,10 +198,23 @@ fn build_modal_keymap() -> KeyMap {
         .bind(KeyCode::Backspace, Action::ModalBackspace)
 }
 
+#[rustfmt::skip]
 fn build_stats_keymap() -> KeyMap {
     KeyMap::new()
         .bind(KeyCode::Esc, Action::StatsClose)
         .bind(KeyCode::Char('q'), Action::StatsClose)
+        .bind(KeyCode::Right, Action::StatsPage(true))
+        .bind(KeyCode::Tab, Action::StatsPage(true))
+        .bind(KeyCode::Left, Action::StatsPage(false))
+        .bind(KeyCode::Down, Action::StatsKey(true))
+        .bind(KeyCode::Up, Action::StatsKey(false))
+        .bind(KeyCode::Char('s'), Action::StatsOrder)
+        .bind(KeyCode::Char('r'), Action::StatsFilter(FilterPart::Range, true))
+        .bind_with_mod(SHIFT, KeyCode::Char('R'), Action::StatsFilter(FilterPart::Range, false))
+        .bind(KeyCode::Char('m'), Action::StatsFilter(FilterPart::Length, true))
+        .bind_with_mod(SHIFT, KeyCode::Char('M'), Action::StatsFilter(FilterPart::Length, false))
+        .bind(KeyCode::Char('l'), Action::StatsFilter(FilterPart::Language, true))
+        .bind_with_mod(SHIFT, KeyCode::Char('L'), Action::StatsFilter(FilterPart::Language, false))
 }
 
 #[rustfmt::skip]

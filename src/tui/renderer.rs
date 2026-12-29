@@ -262,10 +262,16 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         return;
     }
 
-    let has_overlay = app.modal.is_some()
-        || app.leaderboard.is_some()
-        || app.stats.is_some()
-        || app.menu.is_open();
+    // there is so much to see that it needs the whole screen
+    if let Some(stats) = &app.stats {
+        stats::render(frame, stats, theme, area);
+        if !app.config.should_hide_notifications() {
+            toasts::render(frame, theme, area);
+        }
+        return;
+    }
+
+    let has_overlay = app.modal.is_some() || app.leaderboard.is_some() || app.menu.is_open();
     let behind;
     let screen_theme = if has_overlay {
         behind = theme.faded(BEHIND_OVERLAY);
@@ -289,8 +295,6 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         modal_dialog::render(frame, modal, theme, area);
     } else if app.leaderboard.is_some() {
         leaderboard::render(frame, app, theme, area);
-    } else if let Some(stats) = &app.stats {
-        stats::render(frame, stats, theme, area);
     } else if app.menu.is_open() {
         picker::render(frame, app, theme, area);
     }

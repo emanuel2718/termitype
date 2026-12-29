@@ -11,6 +11,7 @@ use crate::{
     notify_info,
     race::Opponent,
     share::{self, copy_to_clipboard},
+    stats::FilterPart,
     theme,
     tui::components::mode_bar,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
@@ -41,25 +42,22 @@ impl AppHandler {
         if setting.should_trigger_restart() {
             app.restart()?;
         }
+        if setting == Setting::SaveReplays && !app.config.can_save_replays() {
+            notify_info!("no more replays, and `termitype --delete-replays` deletes the old ones");
+        }
         Ok(())
     }
 
     pub fn handle_enable_setting(self, app: &mut App, setting: Setting) -> Result<(), AppError> {
         if !app.config.is_enabled(setting.clone()) {
-            app.config.toggle(&setting)?;
-            if setting.should_trigger_restart() {
-                app.restart()?;
-            }
+            self.handle_toggle_setting(app, setting)?;
         }
         Ok(())
     }
 
     pub fn handle_disable_setting(self, app: &mut App, setting: Setting) -> Result<(), AppError> {
         if app.config.is_enabled(setting.clone()) {
-            app.config.toggle(&setting)?;
-            if setting.should_trigger_restart() {
-                app.restart()?;
-            }
+            self.handle_toggle_setting(app, setting)?;
         }
         Ok(())
     }
@@ -387,6 +385,39 @@ impl AppHandler {
             }
             Some(Err(err)) => log_error!("DB: Failed to read the stats: {err}"),
             None => {}
+        }
+        Ok(())
+    }
+
+    pub fn handle_stats_page(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
+        if let Some(stats) = &mut app.stats {
+            stats.change_page(is_next);
+        }
+        Ok(())
+    }
+
+    pub fn handle_stats_filter(
+        self,
+        app: &mut App,
+        part: FilterPart,
+        is_next: bool,
+    ) -> Result<(), AppError> {
+        if let Some(stats) = &mut app.stats {
+            stats.change_filter(part, is_next);
+        }
+        Ok(())
+    }
+
+    pub fn handle_stats_key(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
+        if let Some(stats) = &mut app.stats {
+            stats.change_key(is_next);
+        }
+        Ok(())
+    }
+
+    pub fn handle_stats_order(self, app: &mut App) -> Result<(), AppError> {
+        if let Some(stats) = &mut app.stats {
+            stats.change_order();
         }
         Ok(())
     }

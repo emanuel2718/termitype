@@ -27,6 +27,7 @@ pub enum Setting {
     ShowNotifications,
     ShowHostname,
     SaveResults,
+    SaveReplays,
     Animations,
 }
 
@@ -40,7 +41,7 @@ impl Setting {
     }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
 pub enum ModeKind {
     Time,
     Words,
@@ -229,6 +230,11 @@ pub struct ConfigState {
     #[serde(default)]
     pub no_save: bool,
     #[serde(default)]
+    pub no_replays: bool,
+    /// Whether termitype has told that there are replays, and how to turn them off
+    #[serde(default)]
+    pub knows_replays: bool,
+    #[serde(default)]
     pub hide_animations: bool,
     /// Not called `opponent`, because that is what an earlier version wrote without being asked to
     #[serde(default)]
@@ -288,6 +294,8 @@ impl Default for ConfigState {
             hide_notifications: false,
             hide_hostname: true,
             no_save: false,
+            no_replays: false,
+            knows_replays: false,
             hide_animations: false,
             race: Opponent::default(),
         }
@@ -556,6 +564,16 @@ impl Config {
         !(self.cli.no_save || self.state.no_save)
     }
 
+    /// Whether results come with a replay. The option is only for this session
+    pub const fn can_save_replays(&self) -> bool {
+        !(self.cli.no_replays || self.state.no_replays)
+    }
+
+    /// Returns true the first time
+    pub const fn introduce_replays(&mut self) -> bool {
+        !std::mem::replace(&mut self.state.knows_replays, true)
+    }
+
     pub fn is_enabled(&self, setting: Setting) -> bool {
         match setting {
             Setting::Symbols => self.state.symbols,
@@ -565,6 +583,7 @@ impl Config {
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
             Setting::SaveResults => self.can_save_results(),
+            Setting::SaveReplays => self.can_save_replays(),
             Setting::Animations => !self.should_hide_animations(),
         }
     }
@@ -581,6 +600,10 @@ impl Config {
             Setting::SaveResults => {
                 self.state.no_save = self.can_save_results();
                 self.cli.no_save = false;
+            }
+            Setting::SaveReplays => {
+                self.state.no_replays = self.can_save_replays();
+                self.cli.no_replays = false;
             }
             Setting::Animations => {
                 self.state.hide_animations = !self.should_hide_animations();
@@ -695,6 +718,7 @@ mod tests {
     fn test_options_for_a_single_session() {
         let cli = Cli {
             no_save: true,
+            no_replays: true,
             no_animations: true,
             ..Default::default()
         };
@@ -704,15 +728,21 @@ mod tests {
         };
         config.apply_cli_args(cli);
         assert!(!config.can_save_results() && config.should_hide_animations());
+        assert!(!config.can_save_replays() && !config.state.no_replays);
         assert!(!config.state.no_save && !config.state.hide_animations);
 
         // what is chosen in the menu counts from then on
         for is_enabled in [true, false, true] {
-            for setting in [Setting::SaveResults, Setting::Animations] {
+            for setting in [
+                Setting::SaveResults,
+                Setting::SaveReplays,
+                Setting::Animations,
+            ] {
                 config.toggle(&setting).unwrap();
                 assert_eq!(config.is_enabled(setting), is_enabled);
             }
             assert_eq!(config.state.no_save, !is_enabled);
+            assert_eq!(config.state.no_replays, !is_enabled);
             assert_eq!(config.state.hide_animations, !is_enabled);
         }
     }
@@ -822,6 +852,7 @@ mod tests {
         assert!(!Setting::ShowNotifications.should_trigger_restart());
         assert!(!Setting::ShowHostname.should_trigger_restart());
         assert!(!Setting::SaveResults.should_trigger_restart());
+        assert!(!Setting::SaveReplays.should_trigger_restart());
         assert!(!Setting::Animations.should_trigger_restart());
     }
 }

@@ -96,6 +96,10 @@ termitype --theme "catppuccin-mocha"   # with another theme
 | `c`            | `Results` | Copy the result                     |
 | `<Left/Right>` | `Results` | Switch between the variants         |
 | `<Left/Right>` | `Idle`    | Shorter or longer test              |
+| `<Left/Right>` | `Stats`   | Previous or next page               |
+| `<Up/Down>`    | `Stats`   | Look at the next or previous key    |
+| `r` `m` `l`    | `Stats`   | Filter by range, length, language   |
+| `s`            | `Stats`   | Sort keys and words                 |
 | `<Up/Down>`    | `Idle`    | Switch between time and words       |
 | `q`            | `Results` | Quit Application                    |
 | `m`            | `Results` | Switch to `Minimal` Variant         |
@@ -139,6 +143,8 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `--hide-notifications`       | Hide notifications                                                                              |
 | `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
 | `--no-save`                  | Do not save tests results this time                                                             |
+| `--no-replays`               | Save results without a replay this time, see [Replays](#replays)                                |
+| `--delete-replays`           | Deletes all replays, but keeps the results                                                      |
 | `--no-animations`            | Show every change at once instead of animating it this time                                     |
 | `--reset`                    | Resets everything back to default state                                                         |
 
@@ -152,8 +158,20 @@ After a test, `p` practices the words that you missed, and `c` copies the result
 SSH, on Windows, or without `wl-copy` or `xclip` on Linux, copying needs a terminal that supports
 OSC 52.
 
-`ctrl+s` opens your stats: the streak, a calendar with all days, the best result for each length and
-where it is going.
+`ctrl+s` opens your stats, and `←` and `→` go through the pages:
+
+- **overview**: whether you get faster, a calendar with a year of tests, the slowest, average and fastest
+  speed of each week below it, and which keys cost you speed
+- **keys**: a QWERTY keyboard where the keys that slow you down stand out, how many wpm you would gain
+  without that, and what you type instead. `↑` and `↓` pick a key
+- **words**: the words that cost you the most time, the letters that hold you up in them, and what kind of
+  mistakes you make
+- **habits**: how much you type each week, whether it helps you to warm up, the time of day when you are
+  fastest, and how accurate you are at each speed
+
+`r` changes how far back they look, `m` shows a single length, and `l` a single language. With `shift`
+they go the other way. `s` sorts keys and words by what they cost, how often you miss them, or how slow
+they are. Both come from the last 500 [replays](#replays), so they start empty.
 
 ### Racing yourself
 
@@ -174,6 +192,31 @@ If you want something to chase, press `ctrl+r` and pick one of your own earlier 
 | `nobody`                                       | Just you, which is the default                                   |
 
 Results from older versions have no recording, so their ghosts move at a steady speed.
+
+</details>
+
+### Replays
+
+When a test is saved, termitype saves a replay with it: the text of the test, your timing and your
+mistakes. Your ghost is made of that, and so are the keys and words in your stats.
+termitype only sees what you type into it, and nothing leaves your computer.
+
+You do not want that? Turn off `Save replays` in the options of the menu, and there are no more of them.
+`termitype --delete-replays` deletes the ones that you have. Everything else works as before, only your
+ghost moves at a steady speed and a part of your stats stays empty.
+
+<details>
+<summary><b>What exactly is in there</b></summary>
+
+<br />
+
+- What you typed right is not saved, as that is the text of the test.
+- A mistake is saved with the letter that you typed instead. After more than three mistakes in a row
+  the letters are left out: maybe you were in the wrong window, and that is nobody's business.
+- With `--words` neither the text nor any letters are saved, only where the mistakes were.
+- There is no replay of a test that does not get saved, for example because you did not finish it.
+
+It is in a SQLite database next to the settings, in the tables `replays` and `mistakes`.
 
 </details>
 

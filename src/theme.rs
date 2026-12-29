@@ -98,6 +98,8 @@ struct Roles {
     success: Color,
     warning: Color,
     info: Color,
+    /// From the oldest week of a year to the last one
+    year: [Color; 4],
 }
 
 impl Roles {
@@ -167,6 +169,7 @@ impl Roles {
             success: hue(2),
             warning: hue(3),
             info: hue(4),
+            year: [hue(6), hue(4), hue(5), hue(1)],
         }
     }
 
@@ -202,6 +205,7 @@ impl Roles {
             success: f(self.success, other.success),
             warning: f(self.warning, other.warning),
             info: f(self.info, other.info),
+            year: std::array::from_fn(|idx| f(self.year[idx], other.year[idx])),
         }
     }
 }
@@ -291,6 +295,7 @@ impl Theme {
                 success: Color::Green,
                 warning: Color::LightYellow,
                 info: Color::Cyan,
+                year: [Color::Cyan, Color::Blue, Color::Magenta, Color::Red],
             },
             is_see_through: false,
             revision: 0,
@@ -364,6 +369,14 @@ impl Theme {
     }
     pub fn info(&self) -> Color {
         self.roles.info
+    }
+
+    /// The color of a time in a year, where 0 is long ago and 1 is now
+    pub fn year(&self, share: f64) -> Color {
+        let colors = &self.roles.year;
+        let place = share.clamp(0.0, 1.0) * (colors.len() - 1) as f64;
+        let idx = (place as usize).min(colors.len() - 2);
+        mix(colors[idx], colors[idx + 1], place - idx as f64)
     }
 
     /// What to draw on
@@ -732,6 +745,15 @@ palette = 15=#ffffff
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_a_year_goes_through_all_colors() {
+        let theme = Theme::from_colorscheme("test", COLORSCHEME).unwrap();
+        assert_eq!(theme.year(-1.0), theme.year(0.0));
+        assert_eq!(theme.year(0.0), Color::Rgb(0, 255, 255));
+        assert_eq!(theme.year(2.0 / 3.0), Color::Rgb(255, 0, 255));
+        assert_eq!(theme.year(1.0), theme.year(9.0));
     }
 
     #[test]

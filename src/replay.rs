@@ -1,9 +1,12 @@
 //! Remembers a whole test, so that it can be raced against later.
 //!
-//! What counts is where the cursor was at what time. A letter typed within 128 milliseconds after
+//! What counts is where the cursor was at what time. A letter typed within 64 milliseconds after
 //! the previous one takes a single byte, and nearly all others take two. So a minute of typing
 //! needs less than a kilobyte, and recording one costs next to nothing.
+//!
+//! What was typed is not in here, and neither is the text. See [`Recording`] for the rest.
 
+use crate::mistakes::{Kind, Mistakes};
 use std::time::Duration;
 
 /// Where the cursor was, in letters of the text, and when it got there
@@ -30,24 +33,15 @@ impl Replay {
         let wait = millis - self.last_millis;
         // the lowest bit tells whether it is anything else than one letter further
         if position == self.last_position + 1 {
-            self.push(wait << 1);
+            push_number(&mut self.bytes, wait << 1);
         } else {
-            self.push(wait << 1 | 1);
+            push_number(&mut self.bytes, wait << 1 | 1);
             let moved = position as i64 - self.last_position as i64;
             // small numbers stay small, whichever direction they go
-            self.push((moved << 1 ^ moved >> 63) as u64);
+            push_number(&mut self.bytes, (moved << 1 ^ moved >> 63) as u64);
         }
         self.last_millis = millis;
         self.last_position = position;
-    }
-
-    /// Seven bits per byte. The highest one tells that there are more
-    fn push(&mut self, mut value: u64) {
-        while value >= 0x80 {
-            self.bytes.push(value as u8 | 0x80);
-            value >>= 7;
-        }
-        self.bytes.push(value as u8);
     }
 
     pub fn as_bytes(&self) -> &[u8] {
@@ -77,14 +71,23 @@ impl Replay {
         self.last_position
     }
 
+    /// The letters of the text that anybody ever saw behind the cursor
+    pub fn furthest_position(&self) -> usize {
+        let mut cursor = Cursor::default();
+        std::iter::from_fn(|| self.next_step(&mut cursor))
+            .map(|step| step.position)
+            .max()
+            .unwrap_or_default()
+    }
+
     /// Returns the step after the cursor and moves the cursor there
     pub fn next_step(&self, cursor: &mut Cursor) -> Option<Step> {
-        let wait = self.read(cursor)?;
+        let wait = read_number(&self.bytes, &mut cursor.offset)?;
         cursor.millis = cursor.millis.checked_add(wait >> 1)?;
         let moved = if wait & 1 == 0 {
             1
         } else {
-            let moved = self.read(cursor)?;
+            let moved = read_number(&self.bytes, &mut cursor.offset)?;
             (moved >> 1) as i64 ^ -((moved & 1) as i64)
         };
         cursor.position = cursor.position.checked_add_signed(moved as isize)?;
@@ -93,18 +96,63 @@ impl Replay {
             position: cursor.position,
         })
     }
+}
 
-    fn read(&self, cursor: &mut Cursor) -> Option<u64> {
-        let mut value = 0;
-        for shift in (0..64).step_by(7) {
-            let byte = *self.bytes.get(cursor.offset)?;
-            cursor.offset += 1;
-            value |= u64::from(byte & 0x7f) << shift;
-            if byte < 0x80 {
-                return Some(value);
-            }
+/// Seven bits per byte. The highest one tells that there are more
+pub fn push_number(bytes: &mut Vec<u8>, mut value: u64) {
+    while value >= 0x80 {
+        bytes.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    bytes.push(value as u8);
+}
+
+/// Returns the number at the offset and moves the offset behind it
+pub fn read_number(bytes: &[u8], offset: &mut usize) -> Option<u64> {
+    let mut value = 0;
+    for shift in (0..64).step_by(7) {
+        let byte = *bytes.get(*offset)?;
+        *offset += 1;
+        value |= u64::from(byte & 0x7f) << shift;
+        if byte < 0x80 {
+            return Some(value);
         }
-        None
+    }
+    None
+}
+
+/// Everything that is saved to see a test again
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Recording {
+    pub replay: Replay,
+    pub mistakes: Mistakes,
+    /// What there was to type, as far as anybody got. None if it is one of your own texts, which may
+    /// be private
+    pub text: Option<String>,
+}
+
+impl Recording {
+    /// Goes through all steps: the step, where the cursor was before, what went wrong with the letter, and
+    /// whether there were extra letters in between
+    pub fn for_each_step(&self, mut look_at: impl FnMut(Step, usize, Option<Kind>, bool)) {
+        let mut mistakes = self.mistakes.iter().peekable();
+        let mut cursor = Cursor::default();
+        let mut position = 0;
+        while let Some(step) = self.replay.next_step(&mut cursor) {
+            // extra letters come and go without a step
+            let mut mistake = None;
+            let mut is_disturbed = false;
+            while let Some(next) = mistakes.next_if(|next| next.at <= step.at) {
+                let is_here = next.at == step.at && next.position == position;
+                if is_here && next.kind != Kind::DeletedExtra {
+                    mistake = Some(next.kind);
+                } else {
+                    is_disturbed = true;
+                }
+            }
+            look_at(step, position, mistake, is_disturbed);
+            position = step.position;
+        }
     }
 }
 

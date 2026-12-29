@@ -98,9 +98,17 @@ pub struct Cli {
     #[arg(long = "no-save")]
     pub no_save: bool,
 
+    /// Save results without a replay this time. In the menu it can be turned off for good
+    #[arg(long = "no-replays")]
+    pub no_replays: bool,
+
     /// Show every change at once instead of animating it this time
     #[arg(long = "no-animations")]
     pub no_animations: bool,
+
+    /// Deletes all replays, but keeps the results
+    #[arg(long = "delete-replays")]
+    pub delete_replays: bool,
 
     /// Resets everything back to default state
     #[arg(long = "reset")]

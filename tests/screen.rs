@@ -774,6 +774,180 @@ fn nothing_moves_without_a_reason() {
     }
 }
 
+/// Somebody who types a lot, gets faster, misses `g`, is slow on `x`, and gets tired
+fn sample_stats() -> termitype::stats::Stats {
+    use termitype::{
+        config::ModeKind,
+        mistakes::Mistakes,
+        replay::Recording,
+        stats::{Stats, Test},
+    };
+    const TODAY: i64 = 2_461_403;
+    const TESTS: usize = 650;
+    const RECORDINGS: usize = 90;
+    let words = [
+        "the", "people", "great", "because", "light", "begin", "always", "number", "very", "being",
+        "maybe", "through", "young", "body", "large", "play", "question", "just", "next", "from",
+        "school", "think", "example", "of", "and", "would",
+    ];
+    let mut rng = StdRng::seed_from_u64(7);
+    let mut tests = Vec::new();
+    let mut recordings = Vec::new();
+    // a few of them after each other, but not on every day
+    let (mut day, mut hour, mut place, mut left) = (0, 0, 0, 0);
+    for idx in 0..TESTS {
+        if left == 0 || idx + 1 == TESTS {
+            let days_ago = (TESTS - 1 - idx) as i64 * 540 / TESTS as i64;
+            day = TODAY - days_ago;
+            hour = [9, 12, 13, 18, 20, 21, 21, 22, 22, 23][rng.random_range(0..10)];
+            (place, left) = (0, rng.random_range(1..8));
+        }
+        let second = hour * 3600 + place * 120;
+        let cold = if place == 0 { -6.0 } else { 0.0 };
+        (place, left) = (place + 1, left - 1);
+        let length = [
+            (ModeKind::Time, 15),
+            (ModeKind::Time, 30),
+            (ModeKind::Time, 30),
+            (ModeKind::Time, 60),
+            (ModeKind::Words, 25),
+            (ModeKind::Words, 50),
+        ][rng.random_range(0..6)];
+        let shorter = if length.1 < 30 { 6.0 } else { 0.0 };
+        let evening = if hour > 20 { 4.0 } else { 0.0 };
+        let wpm = 62.0
+            + 26.0 * (idx as f64 / TESTS as f64).sqrt()
+            + shorter
+            + evening
+            + cold
+            + rng.random_range(-11.0..11.0);
+        tests.push(Test {
+            length,
+            language: usize::from(idx % 9 == 0),
+            wpm,
+            accuracy: rng.random_range(91.0..100.0),
+            consistency: rng.random_range(65.0..88.0),
+            day,
+            second,
+        });
+        if idx < TESTS - RECORDINGS {
+            continue;
+        }
+
+        let text: Vec<&str> = (0..50)
+            .map(|_| words[rng.random_range(0..words.len())])
+            .collect();
+        let text = text.join(" ");
+        let mut recording = Recording::default();
+        let mut mistakes = Mistakes::default();
+        let mut at = 0.0;
+        let mut before = ' ';
+        for (position, letter) in text.chars().enumerate() {
+            let usual = match (before, letter) {
+                (_, ' ') | (' ', _) => 160.0,
+                (_, 'x' | 'q') => 235.0,
+                (_, 'b' | 'y' | 'z') => 175.0,
+                ('t', 'h') | ('h', 'e') => 85.0,
+                _ if "yuiophjklnm".contains(letter) => 122.0,
+                _ => 134.0,
+            };
+            let tired = 1.0 + 0.12 * position as f64 / text.len() as f64;
+            at += usual * tired * rng.random_range(0.7..1.3);
+            let (rate, typed) = match letter {
+                'g' => (0.09, 'h'),
+                'b' => (0.06, 'v'),
+                'y' => (0.05, 't'),
+                'r' | 'i' => (0.03, 'e'),
+                ' ' => (0.0, ' '),
+                _ => (0.008, 's'),
+            };
+            if rng.random_bool(rate) {
+                mistakes.add(Duration::from_millis(at as u64), position, typed);
+                recording
+                    .replay
+                    .record(Duration::from_millis(at as u64), position + 1);
+                at += 170.0;
+                recording
+                    .replay
+                    .record(Duration::from_millis(at as u64), position);
+                at += 150.0;
+            }
+            mistakes.add_right_key();
+            recording
+                .replay
+                .record(Duration::from_millis(at as u64), position + 1);
+            before = letter;
+        }
+        recording.mistakes = mistakes;
+        recording.text = Some(text);
+        recordings.push((idx, recording));
+    }
+    let languages = vec!["english".to_string(), "spanish".to_string()];
+    Stats::new(tests, languages, recordings, TODAY)
+}
+
+/// Each page has its own keys, and what they do can be seen at the top
+#[test]
+fn the_stats_have_pages_and_filters() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use termitype::{
+        actions::handle_action,
+        input::{Input, InputContext},
+    };
+    let _theme = use_theme();
+    for size in [(80, 24), (125, 42)] {
+        let mut terminal = Terminal::new(Some("hello"), Mode::with_words(1), size);
+        terminal.app.stats = Some(sample_stats());
+        let mut input = Input::new();
+        let mut press = |terminal: &mut Terminal, code, modifiers| {
+            let event = KeyEvent::new(code, modifiers);
+            let result = input.handle(event, InputContext::Stats);
+            handle_action(&mut terminal.app, result.action).unwrap();
+            terminal.render();
+            terminal.assert_is_up_to_date("stats");
+        };
+        terminal.render();
+        let none = KeyModifiers::NONE;
+        for texts in [
+            ["accuracy", "faster than a year ago", "wed"],
+            ["cost you", "what to work on", "slowest pairs"],
+            ["the most time", "your words", "key next to it"],
+            ["Your first test is", "minutes each week", "evening"],
+        ] {
+            for text in texts {
+                assert!(find(&terminal, text).is_some(), "{text} {size:?}");
+            }
+            press(&mut terminal, KeyCode::Right, none);
+        }
+        // back at the first one
+        for (key, before, after) in [
+            ('r', "all time", "last 3 months"),
+            ('m', "all tests", "15 sec"),
+            ('l', "all tests", "english"),
+        ] {
+            assert!(find(&terminal, before).is_some(), "{before} {size:?}");
+            press(&mut terminal, KeyCode::Char(key), none);
+            assert!(find(&terminal, after).is_some(), "{after} {size:?}");
+            let upper = KeyCode::Char(key.to_ascii_uppercase());
+            press(&mut terminal, upper, KeyModifiers::SHIFT);
+            assert!(find(&terminal, before).is_some(), "{before} {size:?}");
+        }
+
+        let stats = |terminal: &Terminal| terminal.app.stats.clone().unwrap();
+        press(&mut terminal, KeyCode::Right, none);
+        press(&mut terminal, KeyCode::Down, none);
+        assert_eq!(stats(&terminal).picked_key, 1);
+        press(&mut terminal, KeyCode::Up, none);
+        assert_eq!(stats(&terminal).picked_key, 0);
+        let order = stats(&terminal).order;
+        press(&mut terminal, KeyCode::Char('s'), none);
+        assert_ne!(stats(&terminal).order, order);
+        // the same key opens and closes them
+        press(&mut terminal, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert!(terminal.app.stats.is_none());
+    }
+}
+
 /// Every screen has to cope with every size
 #[test]
 fn everything_fits_on_every_screen() {
@@ -781,7 +955,7 @@ fn everything_fits_on_every_screen() {
         actions::{Action, handle_action},
         menu::MenuContext,
         modal::ModalContext,
-        stats::Stats,
+        stats::{FilterPart, Page, Stats},
         variants::ResultsVariant,
     };
     let _theme = use_theme();
@@ -806,6 +980,11 @@ fn everything_fits_on_every_screen() {
         ResultsVariant::Neofetch,
         ResultsVariant::Minimal,
     ];
+    let stats = sample_stats();
+    let mut filtered = stats.clone();
+    filtered.change_filter(FilterPart::Language, false);
+    filtered.change_filter(FilterPart::Length, false);
+    filtered.change_filter(FilterPart::Range, false);
     for width in [1, 34, 35, 36, 45, 59, 60, 64, 79, 80, 100, 101, 250] {
         for height in [1, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 30, 70] {
             for (idx, actions) in screens.into_iter().enumerate() {
@@ -816,6 +995,15 @@ fn everything_fits_on_every_screen() {
                 }
                 terminal.app.stats = (idx + 1 == screens.len()).then(Stats::default);
                 terminal.render();
+            }
+            for stats in [Stats::default(), stats.clone(), filtered.clone()] {
+                let mut terminal =
+                    Terminal::new(Some("hello"), Mode::with_words(1), (width, height));
+                terminal.app.stats = Some(stats);
+                for _ in Page::ALL {
+                    handle_action(&mut terminal.app, Action::StatsPage(true)).unwrap();
+                    terminal.render();
+                }
             }
             for variant in variants {
                 let mut terminal =

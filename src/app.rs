@@ -14,7 +14,7 @@ use crate::{
     modal::Modal,
     notifications, notify_error, notify_info,
     race::{Goal, History, Race},
-    replay::Replay,
+    replay::Recording,
     stats::Stats,
     terminal::{Event, Events, first_of, is_terminal_app, stopped_by},
     theme,
@@ -217,7 +217,8 @@ fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<boo
 #[derive(Debug)]
 struct PendingResult {
     result: LeaderboardResult,
-    replay: Replay,
+    /// None if replays are turned off
+    recording: Option<Recording>,
     settings: TestSettings,
     test_id: u64,
 }
@@ -590,9 +591,22 @@ impl App {
             return;
         }
         let result = Db::build_result(&self.config, &self.tracker);
+        let recording = self
+            .config
+            .can_save_replays()
+            .then(|| self.tracker.recording(self.config.has_own_words()));
+        if recording.is_some()
+            && !self.config.should_hide_notifications()
+            && self.config.introduce_replays()
+        {
+            notifications::explain(
+                "This test was saved with a replay of your mistakes, only on this computer. \
+                 To turn that off: menu, options, save replays",
+            );
+        }
         self.pending_results.push(PendingResult {
             result,
-            replay: self.tracker.replay.clone(),
+            recording,
             settings: TestSettings::new(&self.config),
             test_id: self.test_id,
         });
@@ -648,7 +662,7 @@ impl App {
             Err(err) if err.is_busy() => return Err(err),
             Err(_) => None,
         };
-        db.save(pending.result.clone(), &pending.replay)?;
+        db.save(pending.result.clone(), pending.recording.as_ref())?;
         Ok(record)
     }
 
@@ -765,6 +779,7 @@ mod tests {
     use super::*;
     use crate::{
         config::Config,
+        config::Setting,
         race::{Caste, Opponent},
         tracker::TypingStatus,
     };
@@ -1026,6 +1041,51 @@ mod tests {
                 assert_eq!(run.as_ref().unwrap().replay.as_ref(), Some(&replay));
             }
         }
+    }
+
+    #[test]
+    fn test_replays_can_be_turned_off() {
+        let words = "one two three four five six seven eight nine ten";
+        for is_enabled in [true, false] {
+            let mut app = app_with_db(words);
+            app.config.change_opponent(Opponent::Best);
+            if !is_enabled {
+                let setting = Setting::SaveReplays;
+                app.handler
+                    .handle_disable_setting(&mut app, setting)
+                    .unwrap();
+            }
+            finish(&mut app, words);
+            assert!(app.save_pending_results());
+            let settings = TestSettings::new(&app.config);
+            let best = app.db.as_ref().unwrap().history(&settings).unwrap().best;
+            assert_eq!(best.unwrap().replay.is_some(), is_enabled);
+            // the ghost is still there, it only moves at a steady speed
+            app.restart().unwrap();
+            app.prepare_race(true);
+            assert!(app.race.as_ref().unwrap().racers[0].is_ghost);
+        }
+    }
+
+    /// Everybody gets to know about it, but only once
+    #[test]
+    fn test_replays_are_introduced() {
+        let words = "one two three four five six seven eight nine ten";
+        let is_introduced = |app: &mut App| {
+            notifications::clear_notifications();
+            app.is_repeated = false;
+            finish(app, words);
+            let all = notifications::get_active_notifications();
+            all.iter().any(|one| one.message.contains("save replays"))
+        };
+        let mut app = app_with_db(words);
+        app.config.toggle(&Setting::SaveReplays).unwrap();
+        assert!(!is_introduced(&mut app), "there is nothing to tell");
+        app.restart().unwrap();
+        app.config.toggle(&Setting::SaveReplays).unwrap();
+        assert!(is_introduced(&mut app));
+        app.restart().unwrap();
+        assert!(!is_introduced(&mut app));
     }
 
     #[test]
