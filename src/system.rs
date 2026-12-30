@@ -203,8 +203,9 @@ mod platform {
     use std::{fs, io::Read, time::Duration};
 
     pub fn os() -> Option<String> {
-        let text = fs::read_to_string("/etc/os-release").ok()?;
-        super::os_release_name(&text)
+        // small containers do not have it
+        let text = fs::read_to_string("/etc/os-release").unwrap_or_default();
+        Some(super::os_release_name(&text))
     }
 
     pub fn cpu() -> Option<String> {
@@ -280,11 +281,16 @@ mod platform {
 }
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
-fn os_release_name(text: &str) -> Option<String> {
+fn os_release_name(text: &str) -> String {
     let value = |key| text.lines().find_map(|line| line.strip_prefix(key));
-    let name = value("PRETTY_NAME=").or_else(|| value("NAME="))?;
-    let name = name.trim().trim_matches(['"', '\'']);
-    (!name.is_empty()).then(|| name.to_string())
+    let name = value("PRETTY_NAME=").or_else(|| value("NAME="));
+    let name = name.unwrap_or_default().trim().trim_matches(['"', '\'']);
+    let is_android = cfg!(target_os = "android");
+    match name {
+        "" if is_android => "Android".to_string(),
+        "" => "Linux".to_string(),
+        name => name.to_string(),
+    }
 }
 
 /// The file has kibibytes
@@ -345,9 +351,11 @@ mod tests {
     #[test]
     fn test_linux_files() {
         let release = "NAME=Fedora\nPRETTY_NAME=\"Fedora Linux 43\"\nID=fedora";
-        assert_eq!(os_release_name(release).unwrap(), "Fedora Linux 43");
-        assert_eq!(os_release_name("NAME='Void'").unwrap(), "Void");
-        assert_eq!(os_release_name("ID=arch"), None);
+        assert_eq!(os_release_name(release), "Fedora Linux 43");
+        assert_eq!(os_release_name("NAME='Void'"), "Void");
+        for unnamed in ["", "ID=arch", "NAME=\"\""] {
+            assert_eq!(os_release_name(unnamed), "Linux");
+        }
         let memory = "MemTotal:       16384 kB\nMemAvailable:    4096 kB\n";
         assert_eq!(meminfo(memory, "MemTotal:"), Some(16 << 20));
         assert_eq!(meminfo(memory, "SwapTotal:"), None);
