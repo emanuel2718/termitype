@@ -10,7 +10,7 @@
 
 <br />
 
-<a href="assets/demo.gif"><img src="assets/demo.png" alt="The result of a test in termitype: 105 words per minute, 99% accuracy, and a graph of the speed. Click to play the video" width="800"></a>
+<a href="assets/demo.gif"><img src="assets/demo.png" alt="The result of a test in termitype, shown like neofetch: a logo made of letters next to the speed, the accuracy and more. Click to play the video" width="640"></a>
 
 </div>
 
