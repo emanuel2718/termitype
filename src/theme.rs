@@ -1,5 +1,6 @@
 use crate::{
     common::{
+        art::{ArtColor, Shade},
         color::{colorfulness, contrast, difference, mix, mix_to_contrast},
         colorscheme::{self, COLOR_COUNT, PALETTE_START},
     },
@@ -369,6 +370,25 @@ impl Theme {
     }
     pub fn info(&self) -> Color {
         self.roles.info
+    }
+
+    /// The colors of pictures. In contrast to those of the palette they can always be seen
+    pub fn art_color(&self, shade: Shade, position: f64) -> Color {
+        let [cyan, blue, magenta, red] = self.roles.year;
+        let color = |color| match color {
+            ArtColor::Main => self.main(),
+            ArtColor::Text => self.fg(),
+            ArtColor::Dim => self.sub(),
+            ArtColor::Red => red,
+            ArtColor::Orange => mix(red, self.warning(), 0.5),
+            ArtColor::Yellow => self.warning(),
+            ArtColor::Green => self.success(),
+            ArtColor::Cyan => cyan,
+            ArtColor::Blue => blue,
+            ArtColor::Magenta => magenta,
+        };
+        let (from, to, share) = shade.at(position);
+        mix(color(from), color(to), share)
     }
 
     /// The color of a time in a year, where 0 is long ago and 1 is now

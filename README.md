@@ -10,7 +10,7 @@
 
 <br />
 
-<img src="assets/demo.webp" alt="Typing a test in termitype, then the result with a graph, the neofetch screen, and the whole app changing color while scrolling through the themes" width="800">
+<a href="assets/demo.gif"><img src="assets/demo.png" alt="The result of a test in termitype, shown like neofetch: a logo made of letters next to the speed, the accuracy and more. Click to play the video" width="640"></a>
 
 </div>
 
@@ -228,6 +228,36 @@ collection.
 
 On [Omarchy](https://omarchy.org) there is one more, `omarchy`, and it is the default for new users. It has the colors of your desktop, leaves the background to your terminal, and follows along when you pick another theme, even in the middle of a test.
 
+### ASCII art
+
+The `Neofetch` results come with more than sixty pictures, in the colors of your theme. Each of them
+is there at several sizes, so there is always one that suits your terminal. The text next to it takes
+its colors from the picture.
+
+To add your own, put text files into the `ascii` folder next to the settings:
+
+- Linux: `~/.config/termitype/ascii/My Art.txt`
+- macOS: `~/Library/Application Support/termitype/ascii/My Art.txt`
+- Windows: `%APPDATA%\termitype\ascii\My Art.txt`
+
+They are in the menu the next time you start termitype. For more than one color, name them in the
+first line and use `$1` to `$9` to switch between them. This also works for the logos of
+[fastfetch](https://github.com/fastfetch-cli/fastfetch/tree/dev/src/logo/ascii).
+
+```text
+colors: yellow red
+$1  /\_/\
+ ( $2o.o$1 )
+  > ^ <
+```
+
+There is `main`, `text`, `dim`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue` and `magenta`, and
+`cyan>blue` goes from one to the other, from the top to the bottom. A dollar sign is `$$`. To have
+smaller versions for small terminals, put them below the first one, with a line of `---` in between.
+An art with the name of a bundled one replaces it.
+
+The bundled logos are drawn from vector images, see [art](art/README.md).
+
 ### The caret
 
 In terminals that can show images ([Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/),
@@ -288,7 +318,7 @@ typing test, and where they differ from Monkeytype, are in
 - [ ] A config file that you can edit, in `$XDG_CONFIG_HOME/termitype/config.toml`
 - [ ] Your own key mappings
 - [ ] Your own themes
-- [ ] Your own ASCII art
+- [x] Your own ASCII art
 - [ ] Better word lists
 
 ## Contributing

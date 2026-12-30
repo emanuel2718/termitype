@@ -10,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[allow(dead_code)]
+#[path = "src/common/art.rs"]
+mod art;
 #[path = "src/common/colorscheme.rs"]
 mod colorscheme;
 
@@ -17,6 +20,7 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=src/common/art.rs");
     println!("cargo:rerun-if-changed=src/common/colorscheme.rs");
     println!("cargo:rerun-if-changed=assets/themes");
     println!("cargo:rerun-if-changed=assets/languages");
@@ -94,6 +98,7 @@ fn bake_languages(code: &mut String) -> Result<()> {
 fn bake_ascii(code: &mut String) -> Result<()> {
     writeln!(code, "static ASCII_ARTS: &[(&str, &str)] = &[")?;
     for (name, art) in read_assets("ascii", ".txt")? {
+        art::Picture::parse(&art).map_err(|err| format!("ascii art {name}: {err}"))?;
         writeln!(code, "    ({name:?}, {art:?}),")?;
     }
     writeln!(code, "];")?;

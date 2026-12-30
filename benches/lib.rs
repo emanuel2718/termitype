@@ -63,6 +63,33 @@ fn bench_full_redraw(c: &mut Criterion) {
     group.finish();
 }
 
+/// Another picture next to the results, up to the write to the terminal
+fn bench_pictures(c: &mut Criterion) {
+    let mut group = c.benchmark_group("pictures");
+    for (width, height) in [(80, 24), (200, 60)] {
+        let mut config = config(Mode::with_words(3));
+        config.change_results_variant(termitype::variants::ResultsVariant::Neofetch);
+        let mut app = App::new(&config);
+        while !app.tracker.check_completion() {
+            let key = app.tracker.tokens[app.tracker.current_pos].target;
+            app.type_char(key);
+        }
+        let mut screen = Screen::new(width, height);
+        let mut renderer = Renderer::default();
+        let mut output = Vec::with_capacity(1 << 16);
+        let mut names = termitype::ascii::list_ascii().into_iter().cycle();
+        group.bench_function(format!("{width}x{height}"), |b| {
+            b.iter(|| {
+                app.config.change_ascii_art(names.next().unwrap());
+                renderer.render(&mut screen, &mut app);
+                output.clear();
+                screen.flush(&mut output).unwrap();
+            })
+        });
+    }
+    group.finish();
+}
+
 /// A key press while searching in the command palette, with the frame that shows the answer
 fn bench_menu_search(c: &mut Criterion) {
     let config = config(Mode::with_time(30));
@@ -118,6 +145,7 @@ criterion_group!(
     benches,
     bench_typing,
     bench_full_redraw,
+    bench_pictures,
     bench_menu_search,
     bench_lexicon,
     bench_themes

@@ -1,15 +1,135 @@
-⣿⣿⣿⣿⣿⣿⣿⣿⠿⠛⠋⠉⠁⠀⠀⠀⠀⠈⠉⠙⠛⠿⣿⣿⣿⣿⣿⣿⣿⣿
-⣿⣿⣿⣿⣿⠿⠋⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠈⠙⠿⣿⣿⣿⣿⣿
-⣿⣿⣿⡟⠁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢠⣾⣿⣦⠀⠀⠀⠈⢻⣿⣿⣿
-⣿⣿⠏⠀⠀⠀⠀⠀⠀⠀⠀⢠⣶⣶⣾⣷⣶⣆⠸⣿⣿⡟⠀⠀⠀⠀⠀⠹⣿⣿
-⣿⠃⠀⠀⠀⠀⠀⠀⣠⣾⣷⡈⠻⠿⠟⠻⠿⢿⣷⣤⣤⣄⠀⠀⠀⠀⠀⠀⠘⣿
-⡏⠀⠀⠀⠀⠀⠀⣴⣿⣿⠟⠁⠀⠀⠀⠀⠀⠀⠈⠻⣿⣿⣦⠀⠀⠀⠀⠀⠀⢹
-⠁⠀⠀⢀⣤⣤⡘⢿⣿⡏⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢹⣿⣿⡇⠀⠀⠀⠀⠀⠈
-⠀⠀⠀⣿⣿⣿⡇⢸⣿⡁⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢈⣉⣉⡁⠀⠀⠀⠀⠀⠀
-⡀⠀⠀⠈⠛⠛⢡⣾⣿⣇⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣸⣿⣿⡇⠀⠀⠀⠀⠀⢀
-⣇⠀⠀⠀⠀⠀⠀⠻⣿⣿⣦⡀⠀⠀⠀⠀⠀⠀⢀⣴⣿⣿⠟⠀⠀⠀⠀⠀⠀⣸
-⣿⡄⠀⠀⠀⠀⠀⠀⠙⢿⡿⢁⣴⣶⣦⣴⣶⣾⡿⠛⠛⠋⠀⠀⠀⠀⠀⠀⢠⣿
-⣿⣿⣆⠀⠀⠀⠀⠀⠀⠀⠀⠘⠿⠿⢿⡿⠿⠏⢰⣿⣿⣧⠀⠀⠀⠀⠀⣰⣿⣿
-⣿⣿⣿⣧⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠘⢿⣿⠟⠀⠀⠀⢀⣼⣿⣿⣿
-⣿⣿⣿⣿⣿⣶⣄⡀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣠⣶⣿⣿⣿⣿⣿
-⣿⣿⣿⣿⣿⣿⣿⣿⣶⣤⣄⣀⡀⠀⠀⠀⠀⢀⣀⣠⣤⣶⣿⣿⣿⣿⣿⣿⣿⣿
+colors: orange>red
+                  ___uuuuu/   _udMMMqu_
+             ._uqMMMMMMMMl  _dMMMMMMMMMb,
+           _uMMMMMMMMMMMM  .OMMMMMMMMMMMO
+         ;dMMMMMMOP^"```   .MMMMMMMMMMMMM`
+       _dMMMMMO^`           YMMMMMMMMMMMP
+      :PMOMMO"               "OMMMMMMMP"  _q,
+          `"`                  `""^""`  .;MMb,
+  _;qqOqqu_                            'OMMMMb
+.uMMMMMMMMMb,                           'MMMMM;
+dMMMMMMMMMMMM.                           XMMMMl
+MMMMMMMMMMMMM|                           /MMMMM
+"MMMMMMMMMMMP`                           iMMMMM
+ "OMMMMMMMMP`                            dMMMMK
+   `"^PP^"`                             ;MMMMM"
+        .__                            _MMMMMP
+     "MMMMMi.                .__;;__   "XMMMP`
+      "MMMMMM;.            .uMMMMMMMMu,  "MP`
+       'XMMMMMMu_.        .MMMMMMMMMMMM,  "
+         "MMMMMMMMqu;__.  iMMMMMMMMMMMMl
+           `YOMMMMMMMMM|  ~MMMMMMMMMMMMl
+              `"YOMMMMMM,  "MMMMMMMMMM^
+                  ``"""^^   `"YOMMOP^`
+---
+                 ____;;;   _uqqqu;_
+            __uqMMMMMMP` _dMMMMMMMMc.
+         .;dMMMMMMMMMO` .OMMMMMMMMMMl
+       .uMMMMMMP^"``    'MMMMMMMMMMMl
+      ;MMMMMP"`          "MMMMMMMMMO` .
+     '"""YP"              `"MMMMOP"  _di
+   __;;__                          .qMMMi
+ ;dMMMMMMb;                         XMMMM;
+)MMMMMMMMMM(                        'MMMMl
+MMMMMMMMMMMO                         MMMMM
+"MMMMMMMMMMl                         MMMMM
+ "MMMMMMMP"                         :MMMMl
+   ``""``                          .dMMMM`
+    .;;;uq,                        dMMMMl
+     "MMMMO;             _udMMMqu_  "MM^
+      "OMMMM8;_         uMMMMMMMMMi  ""
+       `"MMMMMMqu___.  :MMMMMMMMMMM|
+         `"YMMMMMMMMM. 'MMMMMMMMMMM`
+            `""YOMMMMi  "MMMMMMMMM^
+                 ```""`  `"^PPP^"`
+---
+              .___;;;  ._uqqu;_
+          __uOMMMMMM` _MMMMMMMMc
+        _qMMMMMMOPP^ .MMMMMMMMMM;
+      _dMMMMP"`       OMMMMMMMMM`
+     /OMMMP`          'YMMMMMMP" .;
+    ..  ``              `""""` .;MM(
+ _qOMMMqi,                     "MMMM;
+)MMMMMMMMO,                     YMMMl
+MMMMMMMMMMl                     :MMMM
+"MMMMMMMMO`                     :MMMM
+ "YMMMMO^`                      )MMMl
+    ``                         ;MMMM`
+    \qdM8,             _____,  YMMM^
+     YMMMMq_         _qMMMMMMq, "M^
+      "OMMMMqu_.    .MMMMMMMMMM. `
+        "YMMMMMMOq; 'MMMMMMMMMM`
+          `"YMMMMMb. "MMMMMMMM^
+               ``"""  `"YPPP"`
+---
+           __uuqqc  _qMMMq;
+        _uOMMMMMM` dMMMMMMMi
+      _dMMMMP^"``  MMMMMMMMM
+    .dMMMP"        "MMMMMMM^ .
+    ``"""           `"YPP^` ;M;
+ _uqqqu_                   YMMM,
+;MMMMMMMi                  'MMMl
+MMMMMMMMM.                  OMMM
+"MMMMMMMP                   OMMM
+ "YOOOP"                   .MMMl
+   ..__,                  .dMMM`
+   'OMMM;          _;uqu;, "MM^
+    'YMMMb_.      ;MMMMMMM; ""
+      "OMMMMqu__ .MMMMMMMMM
+        `^OMMMMM, YMMMMMMMP
+           `""^Pl  "YMMMP"
+---
+          __uuqq/ .udMM8u,
+       _qMMMMMMO`.MMMMMMMM.
+     ;OMMMP"``   'MMMMMMMM`
+    ~POM^`        'YMMMMP` ;,
+  _;;__              ``  :dM8,
+_OMMMMMq.                `OMMl
+MMMMMMMM|                 iMMM
+"MMMMMMO`                 iMMM
+ `"YP^"                  .OMMl
+   :;;u,            __   dMMO`
+   `YMMMc,       _qMMMMq, "P`
+     "OMMMq;__  .MMMMMMMM,
+       "YOMMMMM.'OMMMMMMM`
+          `""YPl `"OMMOP`
+---
+       ._;uqqc _qMMOu,
+     _uMMMOPP`.MMMMMMK
+   .qMMP"`     XMMMMMl .
+   _`""         ""^"`_qb.
+_qMMMq;              "MMl
+MMMMMMM.              MMM
+"MMMMMP               MMM
+ `"""`               ;MMl
+  'qdO;        _;u;_ YMP`
+   `YMMb;_    )MMMMMi "
+     `YMMMMq; OMMMMMM`
+        `"^PY.'YOMOP`
+---
+       __;uu:.uqqu_
+    _uMMOPP^ OMMMMM:
+   /MO^`     "OMMO^._
+.;uuu_          ` :OM;
+OMMMMM.            iMO
+"OMMMP             )MO
+  .__,         .  :MM^
+  `YMMc_    .qMMMq,"^
+    `^OMOqu iMMMMMl
+       `""^~ "YPP"
+---
+    _;uqd';dM8;
+  _qMP"`` XMMMP
+.___`      `"`:d;
+dMMMl         'MO
+"OMP^         .MO
+  uu,     ___,~M^
+  'YMq;_.:MMMM;`
+    `"YPl'YMMP`
+---
+  ._udX`dMb,
+ .~P`  `YPP_,
+qMM(       Y8
+"PP`       )O
+ 'Oc_  _qq;"`
+   "YXl"MMP

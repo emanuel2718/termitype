@@ -7,7 +7,11 @@ use std::{
     collections::HashMap,
     fs::{self, File},
     io::{self, BufRead, BufWriter, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
+    process,
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::Duration,
 };
 
 // TODO: Evaluate when done with the settings to ensure we set a sane default here
@@ -187,7 +191,8 @@ impl Persistence {
 
     /// Saves current state to disk.
     ///
-    /// Uses atomic writes by saving to a temporary file first, then renaming.
+    /// Uses atomic writes by saving to a temporary file first, then renaming. Every copy of the app
+    /// has its own temporary file, or else one could move it away while another still needs it.
     ///
     /// # Returns
     /// Returns `Ok(())` on success.
@@ -195,19 +200,26 @@ impl Persistence {
     /// # Errors
     /// Returns an error if writing or renaming fails.
     fn save(&mut self) -> AppResult<()> {
-        let temp_path = self.path.with_extension("tmp");
-        let file = create_file(&temp_path)?;
-        let mut writer = BufWriter::new(file);
+        let temp_path = temp_path(&self.path);
+        let result = self
+            .write_to(&temp_path)
+            .and_then(|()| Ok(replace(&temp_path, &self.path)?));
+        if result.is_err() {
+            // nobody else would ever clean it up
+            let _ = fs::remove_file(&temp_path);
+        }
+        result?;
+        self.dirty = false;
 
+        Ok(())
+    }
+
+    fn write_to(&self, path: &PathBuf) -> AppResult<()> {
+        let mut writer = BufWriter::new(create_file(path)?);
         for (k, v) in &self.values {
             writeln!(writer, "{k} = {v}")?;
         }
-
         writer.flush()?;
-
-        fs::rename(temp_path, &self.path)?;
-        self.dirty = false;
-
         Ok(())
     }
 
@@ -223,6 +235,27 @@ impl Persistence {
             self.save()?;
         }
         Ok(())
+    }
+}
+
+/// Next to the file, and different for each process and each save
+fn temp_path(path: &Path) -> PathBuf {
+    static SAVES: AtomicU32 = AtomicU32::new(0);
+    let save = SAVES.fetch_add(1, Ordering::Relaxed);
+    path.with_extension(format!("{}-{save}.tmp", process::id()))
+}
+
+/// Windows refuses this for the moment in which another copy of the app does the same
+fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    let mut tries = if cfg!(windows) { 20 } else { 1 };
+    loop {
+        tries -= 1;
+        match fs::rename(from, to) {
+            Err(err) if tries > 0 && err.kind() == io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            result => return result,
+        }
     }
 }
 
@@ -461,5 +494,28 @@ mod tests {
         assert_eq!(ps.len(), 0);
         assert!(ps.is_empty());
         assert_eq!(ps.get("key1"), None);
+    }
+
+    /// Like many copies of the app that start at the same moment
+    #[test]
+    fn test_saving_at_the_same_time() {
+        let (ps, _tmp, _guard) = init();
+        let dir = ps.path.parent().unwrap().to_path_buf();
+        thread::scope(|scope| {
+            for writer in 0..8 {
+                let mut ps = ps.clone();
+                scope.spawn(move || {
+                    for save in 0..50 {
+                        ps.set("theme", &format!("{writer}-{save}")).unwrap();
+                        ps.flush().unwrap();
+                    }
+                });
+            }
+        });
+
+        let mut saved = ps.clone();
+        saved.load().unwrap();
+        assert!(saved.get("theme").unwrap().ends_with("-49"));
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 1, "nothing is left");
     }
 }

@@ -1,0 +1,135 @@
+colors: green cyan blue red yellow
+        $5.udMMq,                 $1.__,
+        $5iMMMMMM.uqq;.   $1._uqq; )MMMMq,
+        $5'OMMMMPdMMMO`  $1;MMMMMM;MMMMMMl
+        $5_;i|iuOMMMP` $1.dMMMMMMMb"OMMMP`
+       $5dMMMMMMOOMM`  $1)MMP` `"MMMquiu_
+       $5XMMMM"    `  $1.MMP     "MMMMMMM.
+       $5'MMMM.       $1.MM`     'PP^^YYP
+        $5'YMMb_      $1.MK
+     $4_uq, $5"YMMMu_.   $1"l    $2_;uqqdqqqu_.
+    $4:MMMM;  $5`""YPPY*: $1" $2.)XPP^^^^YOMMMMq,
+ $4_;u;"MMMMO;                       $2"MMMMM,
+$4)MMMMM(MMMP`       .;: $3`\i,        $2_MMMMO`
+$4OMMMMMlMMM`      _uM^    $3"Mi    $2__qMMO"iuu_
+$4`"MOP^dMMM_   _;qMO"      $3YMb   $2OMMMO;MMMMMl
+     $4~MMMMMMMMMMO^`       $3'MMl  $2'MMMO~MMMMMP
+      $4"YOOOOPP^`   $3_;.     MMM  $2.MMMM`"YMP^`
+              $3__;uMMM8;_._uMMM  $2.""``
+              $3"MMMMMMMMMMMMMMP
+               "PP"____YMMMMP`
+                 .dMMMMq'"^"
+                 'MMMMMM`
+                  "OMMP"
+---
+        $5_qMMqi                 $1___.
+        $5OMMMMM|uOqu,   $1_uqqq;.dMMMM;
+        $5"MMMOYuMMMP` $1.qMMMMMM/MMMMMP
+       $5;qqqqqMMMMP  $1.MMMPPYMMb/YPP^`
+      $5.MMMMMP^""^`  $1dMO`   'MMMMMMq,
+       $5OMMM|       $1.MM`     ~MMMMMM|
+       $5'YMMb_      $1.MO           ``
+     $4_;; $5"YMMq;_    $1"l    $2.__uuuu;__
+    $4:MMMc, $5`"^PMXni, $1" $2.;dPPPPPPOMMMOu,
+ $4_;;_YMMMMp.           $2`         `OMMMM;
+$4uMMMMM/MMM`       .u: $3`\i,       $2.dMMMO`
+$4XMMMMM\MMl      _uM^    $3"M(   $2_;qMMO"uqqi,
+ $4"^P")MMM8____udMP`      $3XMi  $2'MMMM\MMMMM8
+     $4"MMMMMMMMMP"        $3'MM|  $2XMMM/OMMMMP
+      $4`""""""`  $3__qO;    ;MMl  $2/OPP` `""`
+             $3:qOMMMMMMquqMMMl
+              "MMP^""^OMMMMO`
+                 ;OMM8;"PP^`
+                .MMMMMM.
+                 "MMMP"
+---
+       $5_qMMq;              $1.___.
+       $5iMMMMM;OMq;  $1.;dMMq.OMMMM,
+       $5."PPY)MMMP` $1;MMMMMM|OMMMM`
+      $5)MMMMMMMMO  $1;MMP"`"MMqil|_
+      $5XMMMP`  ``  $1MM^    "MMMMMM
+      $5'OMM|       $1MO     '"""""^
+     $4__$5`"OMq;_    $1Yl     $2______.
+    $4qMMi. $5"^YObu;_$1`l $2.;uOOMMOMMM8u_
+ $4___/OMMMu           $2``       "MMMM(
+$4dMMMMiOMM`      .;: $3'\;       $2_MMMO^
+$4YMMMMlMMl     _uM^   $3.Y8,  $2.udMM^uqqq,
+ $4`""`MMMMuuuqMMP`     $3'MM; $2`OMMKiMMMMM
+     $4"OMMMMOP"` $3._     iMK  $2iMMM'YOOP"
+            $3__uqMM8;___MMO  $2'""`
+            $3'MMMOPPMMMMMMl
+             `"`uqqu"OMO^
+               iMMMM8
+               'YMMP"
+---
+      $5.uqq;             $1.__
+      $5iMMMM\qOq.  $1_qdq;)MMMb.
+      $5_"YYiOMM^ $1_dMMMMO)MMMP`
+     $5iMMMOPPPP $1.MM^``"MMquu;
+     $5"MMM`     $1:Ml    iOOOMK
+      $5"OMq_    $1'M`         `
+   $4.qM; $5"YO8u__ $1". $2_uqOMMMOqu_
+ $4___OMMb;   $5````  $2'``    `"MMMi
+$4dMMM8XMP`     _/  $3"i.     $2_MMO^
+$4"OMOlOMl   _;dP`   $3"M;  $2qMMP)dMOc
+    $4XMMMOdMMP"      $3OM, $2"MMlOMMMP
+     $4"""""``$3__uq_  .OMl $2'PP^ """
+          $3'MMMMMMMqMMM"
+           `"")uu/OMO^
+             iMMMM.
+             '^PP"
+---
+     $5.qMMq.__    $1.__ .;u_
+     $5'OMMO)MMP $1.uMMMlOMMMl
+     $5uqqqdMMP $1.MMP^MMiYY^`
+    $5'MMM^```` $1dM`   OMMMM;
+     $5"OMi.    $1Xl    ````"`
+   $4_qc$5."YOq;_ $1'l $2._uqqqqq;_
+ $4__)MM8;  $5````  $2."`````"YMMb.
+$4dMMMiMM`    .;~ $3'u,    $2_dMOP`
+$4"YMP)MO_.__uO"   $3'M( $2'OMM\OMMc
+   $4'XMMMMOP"`$3_    iM; $2iMM/OMMP
+     $4````$3._uqMb;__dMl $2"""  `
+          $3YOP^"YMMMO`
+            qMMM/""`
+            "OMP`
+---
+     $5uqu,..    $1.  ___
+    $5'XMOlMM~ $1;OMM/MMM:
+    $5uOqOPOl $1dO""Y8iO|
+    $5YMK    $1.M`  .PPPP`
+   $4_,$5"Mb;_  $1X  $2__;;;__
+$4.__OMq,$5``""'$1` $2""```"OMb,
+$4OMMKMP`   _/ $3`\_  $2._dOY_.
+$4`""XM8;;ud^`  $3`O( $2YMMiMM8
+   $4'"^^""$3__u_  )M.$2:PP`""`
+        $3"MOPYOMMP
+          qMM(""
+          "PP"
+---
+    $5;qu._.  $1__ ___
+    $5"OXdM^$1_dMMiOMP
+   $5iMO""" $1O^ `OOq(
+   $4_$5"O;_  $1X  $2.___$1`
+$4._)Mu,$5`""'$1` $2~""""Mq;
+$4OMMOO`  _/ $3'i, $2_;OYl_
+$4``'MMqpX^$3`  'M,$2"MlOMP
+    $4``$3.uqMq;uM`$2'"` `
+       $3``qq/P^
+        'YP`
+---
+   $5iMi;; $1_u;uq,
+  $5.qOXM`$1)P"OOO`
+  $5.Yl_  $1X  '""`
+$4._Oi$5,"^:$1'$2.~^"Yq;
+$4OMKM` _/`$3'i $2,uKi_
+  $4"PYP"$3_, )|$2'O~PP
+     $3'PYYOM^
+      .OM'`
+---
+  $5:q;; $1__;;
+  $5dP""$1)""Oi
+$4.;i$5"~:$1"$2.-~i;
+$4YYM__/`$3";$2:dOu
+  $4``$3\diuK$2'"``
+     $3~P`

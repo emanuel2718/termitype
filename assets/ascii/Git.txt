@@ -1,0 +1,135 @@
+colors: orange>red
+                   _uqu_
+                 _dMMMMMb_
+               .dMMMMMMMMMb_
+             _. `"MMMMMMMMMMb_
+           _dMMi. `"MMMMMMMMMMb_
+         _dMMMMMMi.    `YMMMMMMMb_
+       _dMMMMMMMMM|     .MMMMMMMMMb_
+     _dMMMMMMMMMMMb_     "MMMMMMMMMMb_
+   _dMMMMMMMMMMMMMMM;  ;. `"MMMMMMMMMMb_
+ _dMMMMMMMMMMMMMMMMM|  OMi. `"""YMMMMMMMb_
+dMMMMMMMMMMMMMMMMMMM|  OMMM;     "MMMMMMMMi
+YMMMMMMMMMMMMMMMMMMM|  OMMM|     .MMMMMMMMP
+ "MMMMMMMMMMMMMMMMMM|  OMMMMq___uMMMMMMMP"
+   "MMMMMMMMMMMMMMMM|  OMMMMMMMMMMMMMMP"
+     "MMMMMMMMMMMMO"`  `YMMMMMMMMMMMP"
+       "MMMMMMMMMM|     .MMMMMMMMMP"
+         "MMMMMMMMb_   .)MMMMMMMP"
+           "MMMMMMMM8qqMMMMMMMP"
+             "MMMMMMMMMMMMMMP"
+               "MMMMMMMMMMP"
+                 "MMMMMMP"
+                   "YPP"
+---
+                 .uOMOc,
+               .uMMMMMMMc,
+               "OMMMMMMMMMu,
+           _uq_ ."OMMMMMMMMMu,
+         _uMMMMq_  """YMMMMMMMu_
+       _uMMMMMMMM(     'MMMMMMMMq_
+     _uMMMMMMMMMMl.    'OMMMMMMMMMq_
+   _qMMMMMMMMMMMMMM;  _  "MMMMMMMMMMq_
+ _qMMMMMMMMMMMMMMMM|  Mb_  "P^YMMMMMMMq_
+uMMMMMMMMMMMMMMMMMM|  MMMb.    `OMMMMMMMi
+YMMMMMMMMMMMMMMMMMM|  MMMM;     dMMMMMMMP
+ "YMMMMMMMMMMMMMMMM|  MMMMMu;_;dMMMMMMP`
+   `YMMMMMMMMMMMMMM|  MMMMMMMMMMMMMMP`
+     `YMMMMMMMMMMO`   `"MMMMMMMMMMP`
+       `YMMMMMMMMl     .MMMMMMMMP`
+         `YMMMMMMMu___;OMMMMMMP`
+           `YMMMMMMMMMMMMMMMP`
+             `"MMMMMMMMMMMP`
+               `"MMMMMMMP`
+                 `"OMO^`
+---
+               _qMMq_
+             _qMMMMMMq_
+           . `YMMMMMMMMq_
+         _qMq_ `YMMMMMMMMq_
+       _qMMMMMq,   `"MMMMMMq_
+     _qMMMMMMMM|    .MMMMMMMMq_
+   _qMMMMMMMMMMMu  . `YMMMMMMMMq_
+ _qMMMMMMMMMMMMMM  iq_ `YPMMMMMMMq_
+uMMMMMMMMMMMMMMMM  iMMp    `XMMMMMMc
+YMMMMMMMMMMMMMMMM  iMMM,    )MMMMMMP
+ `YMMMMMMMMMMMMMM  iMMMMquudMMMMMP`
+   `YMMMMMMMMMMMP  ~MMMMMMMMMMMP`
+     `YMMMMMMMMl    'MMMMMMMMP`
+       `YMMMMMMl,   ;MMMMMMP`
+         `YMMMMMMqqMMMMMMP`
+           `YMMMMMMMMMMP`
+             `YMMMMMMP`
+               `YMMP`
+---
+             _uMMq_
+           .uMMMMMMq_
+         __ `YMMMMMMMq_
+       _uMMb_ `^^YMMMMMq_
+     _uMMMMMMl    "MMMMMMq_
+   _uMMMMMMMMM_   'YMMMMMMMq_
+ _uMMMMMMMMMMMM. i_ `YOOMMMMMq_
+uMMMMMMMMMMMMMM. OMb,   `OMMMMMc
+YMMMMMMMMMMMMMM. OMMl   .OMMMMMP
+ `YMMMMMMMMMMMM. OMMM8qqMMMMMP`
+   `YMMMMMMMMM^  "OMMMMMMMMP`
+     `YMMMMMMl    :MMMMMMP`
+       `YMMMMMq__uMMMMMP`
+         `YMMMMMMMMMMP`
+           `YMMMMMMP`
+             `YMMP`
+---
+           _uMMu,
+          ~MMMMMMu,
+       _uc.`YMMMMMMu,
+     _uMMMMc ``"MMMMMu,
+   _uMMMMMMM,   YMMMMMMu,
+ _uMMMMMMMMMM: i.`YMMMMMMu,
+uMMMMMMMMMMMM: MMi   "MMMMMc
+"MMMMMMMMMMMM: MMM,  _MMMMMP
+ `YMMMMMMMMMM: MMMMOOMMMMP`
+   `YMMMMMMM"  `OMMMMMMP`
+     `YMMMMM_  _OMMMMP`
+       `YMMMMMMMMMMP`
+         `YMMMMMMP`
+           `YMMP`
+---
+         .uMMc,
+         YMMMMMc,
+     .uMq_`YPOMMMc,
+   .uMMMMM;  .MMMMMc,
+ .uMMMMMMMO;._`YMMMMMc,
+)MMMMMMMMMM|.Mq,``"MMMMc
+"MMMMMMMMMM|.MMi.._MMMM^
+ `"MMMMMMMM`.OMMMMMMM^`
+   `"MMMMM|  .MMMMM^`
+     `"MMMOuudMMM^`
+       `"MMMMMM^`
+         `"MM^`
+---
+       _qMq_
+     __"OMMMq,
+   .uMMq.`"MMMu,
+ .uMMMMMi ."MMMMc,
+;MMMMMMMM Oc.""MMMi
+"MMMMMMMM OM;__MMM^
+ `"MMMMMP "MMMMMP`
+   `YMMM;__MMMP`
+     `YMMMMMP`
+       'YMP`
+---
+      .;qi,
+    _;,YOMMu_
+  _qMMM; 'MMMq_
+_dMMMMMM q,""OMb;
+"OMMMMMM OM;;dMO^
+  "YMMM| 'MMMP"
+    `YMMqMMP`
+      `"P^`
+---
+     ;q;.
+  _uq;"YMu_
+_qMMMM.i"YMq_
+"MMMMM`MquMP"
+  `YMb_dMP`
+    `"P^`

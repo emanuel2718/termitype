@@ -1,4 +1,5 @@
 use crate::{
+    common::art::Art,
     terminal::is_terminal_app,
     theme::Theme,
     tui::screen::{Canvas, Frame, Ink},
@@ -27,6 +28,30 @@ pub fn put(
         .buffer_mut()
         .set_stringn(x, y, text, usize::from(end - x), style);
     x
+}
+
+/// Draws a picture from the top left of the area, with the colors of the theme
+pub fn put_art(frame: &mut Frame, area: Rect, art: &Art, theme: &Theme) {
+    let (mut x, mut last_row) = (area.x, 0);
+    let last = art.height().saturating_sub(1).max(1) as f64;
+    art.for_each_piece(|row, text, shade| {
+        if row != last_row {
+            (x, last_row) = (area.x, row);
+        }
+        if row < usize::from(area.height) {
+            let y = area.y + row as u16;
+            let color = theme.art_color(shade, row as f64 / last);
+            // letters are only as dense as in a picture if they are bold
+            x = put(
+                frame,
+                x,
+                y,
+                area.right(),
+                text,
+                Style::new().fg(color).bold(),
+            );
+        }
+    });
 }
 
 /// Like `put`, but shows when there is not enough space for all of the text

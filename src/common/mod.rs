@@ -1,3 +1,4 @@
+pub mod art;
 pub mod color;
 pub mod colorscheme;
 pub mod filesystem;
