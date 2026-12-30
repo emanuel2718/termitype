@@ -10,7 +10,7 @@
 
 <br />
 
-<img src="assets/demo.webp" alt="Typing a test in termitype, then the result with a graph, the neofetch screen, and the whole app changing color while scrolling through the themes" width="800">
+<a href="assets/demo.gif"><img src="assets/demo.png" alt="The result of a test in termitype: 105 words per minute, 99% accuracy, and a graph of the speed. Click to play the video" width="800"></a>
 
 </div>
 
