@@ -1,0 +1,62 @@
+# What `cargo run --release --example draw_art` draws: the file, the letter to fill it with, and the
+# colors of $1, $2 and so on. `cyan>blue` goes from one to the other, from the top to the bottom.
+
+AlmaLinux: almalinux M green cyan blue red yellow
+Alpine Linux: alpinelinux M cyan>blue
+Amazon: amazon M yellow>orange
+Among Us: among-us M red cyan
+Android: android M green
+Aperture: aperture # cyan>blue
+Apple: apple M green>yellow>orange>red>magenta>blue
+Arch Linux: archlinux M cyan>blue
+Artix Linux: artixlinux M cyan>blue
+Asahi Linux: asahilinux M yellow>red
+Black Mesa: black-mesa M orange
+CachyOS: cachyos M green>cyan
+CentOS: centos M green magenta orange blue
+Debian Linux: debian M magenta>red
+Deepin: deepin M cyan>blue
+Docker: docker M blue cyan
+elementary OS: elementary M text>blue
+EndeavourOS: endeavouros M magenta>blue
+Fedora Linux: fedora M cyan>blue
+Firefox: firefox M yellow>orange>red>magenta
+FreeBSD: freebsd M red
+Garuda Linux: garudalinux M cyan>magenta
+Gentoo Linux: gentoo M magenta>text
+Ghostty: ghostty M cyan>blue
+Git: git M orange>red
+Half Life: half-life M orange
+Hyprland: hyprland M cyan>blue
+Kali Linux: kalilinux M cyan>blue
+KDE: kde M cyan>blue
+KDE neon: kdeneon M green>cyan
+Linux: linux M dim text yellow
+Linux Mint: linuxmint M green
+Manjaro Linux: manjaro M green
+MX Linux: mxlinux M text>blue
+Neovim: neovim M cyan>green
+NetBSD: netbsd M orange>red text
+NixOS: nixos M blue cyan
+Nobara: nobaralinux M text>magenta
+OpenBSD: openbsd M yellow text
+openSUSE: opensuse M green
+Pac-Man: pac-man M yellow text red
+Pop!_OS: popos M cyan
+Python: python M blue yellow
+Qubes OS: qubesos M cyan>blue
+Raspberry Pi: raspberrypi M green red
+Red Hat: redhat M red
+Rocky Linux: rockylinux M green
+Rust: rust M orange
+Slackware: slackware M blue
+Solus: solus M cyan>blue
+Space Invader: space-invader # green
+Star Trek: startrek M yellow>orange
+SteamOS: steam M cyan>blue
+Triforce: triforce M yellow
+Ubuntu Linux: ubuntu M orange>red
+Void Linux: voidlinux M green
+Windows 11: windows11 M cyan>blue
+Windows7: windows7 M red green blue yellow
+Zorin OS: zorin M cyan>blue

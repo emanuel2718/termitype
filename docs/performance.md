@@ -41,7 +41,7 @@ of one core, and none in terminals without images.
 | Typing at 800 WPM, 5000 words: memory | 2.5 MiB |
 | Output for a correct letter | 1 byte |
 | 1000 keys at once | 0.8 ms |
-| Binary | 2.0 MiB |
+| Binary | 2.4 MiB |
 | Launch until the first screen | 11 ms |
 
 These are without the caret, as the benchmark is not a terminal that can show images. For the launch,
@@ -125,6 +125,13 @@ signal that terminals send when their size changes, and the app wakes up from th
 
 **Prepare at compile time.** `build.rs` turns the themes and all word lists into tables that need no
 parsing and no allocation when the app starts.
+
+**Pictures are drawn before anybody asks for them.** Finding the letters that look like a logo takes far
+longer than a frame may, so `examples/draw_art` does that once, for nine sizes, and the app only picks the
+one that fits. What it shows about the computer comes from system calls, and never from another program.
+The next picture takes 40 µs at 80x24, and is about 1 KiB of plain letters, which every terminal has at
+hand.
+
 
 **Load less.** The database is opened after the first screen is there, and closed once the streak and
 the ghost are known. SQLite is built without full-text search and other parts that are not used

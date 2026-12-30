@@ -10,8 +10,10 @@ use crate::{
     theme::{self, Theme},
     tui::{
         components::theme_preview,
-        helpers::{Hint, draw_box, fill, put, put_right, put_shortened, render_hints, width},
-        layout::overlay_area,
+        helpers::{
+            Hint, draw_box, fill, put, put_art, put_right, put_shortened, render_hints, width,
+        },
+        layout::{centered_rect, overlay_area},
         screen::Frame,
     },
 };
@@ -347,8 +349,12 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         }
         Some(MenuVisualizer::AsciiVisualizer) => {
             let name = app.menu.current_item().map(|item| item.name());
-            let art = name.and_then(ascii::get_ascii).unwrap_or_default();
-            render_art(frame, theme, inner, art);
+            let picture = name.and_then(ascii::get_ascii);
+            let art = picture.and_then(|it| ascii::fitting(&it, inner.width, inner.height));
+            if let Some(art) = art {
+                let area = centered_rect(ascii::width(&art), ascii::height(&art), inner);
+                put_art(frame, area, &art, theme);
+            }
         }
         None => {}
     }
@@ -373,14 +379,4 @@ fn render_sample(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u
         x = put(frame, x, area.y, area.right(), text, color);
     }
     Some((cursor, area.y))
-}
-
-fn render_art(frame: &mut Frame, theme: &Theme, area: Rect, art: &str) {
-    let art_width = art.lines().map(width).max().unwrap_or(0);
-    let art_height = art.lines().count() as u16;
-    let x = area.x + area.width.saturating_sub(art_width) / 2;
-    let y = area.y + area.height.saturating_sub(art_height) / 2;
-    for (line, y) in art.lines().zip(y..area.bottom()) {
-        put(frame, x, y, area.right(), line, theme.main());
-    }
 }

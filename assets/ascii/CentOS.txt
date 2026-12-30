@@ -1,0 +1,135 @@
+colors: green magenta orange blue
+                    _uOu_
+                 ._qMMMMMq_.
+                :^^^^^^^^^^^:
+      .qqqqqqqqqqqqqq   $2qqqqqqqqqqqqqq.
+      $1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM:
+      $1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM:
+      $1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM:
+      $1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM:
+   $4.u:$1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM::q,
+  $4;MM:$1:MMMMMMMMMMMMMM   $2MMMMMMMMMMMMMM::MM;
+$4_dMMM:$1`""""""""""""""   $2""""""""""""""`:MMMb_
+$4"OMMM:.______________   $3______________.$2:MMMO"
+  $4"MM::MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:$2:MM^
+   $4`Y::MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:$2:P`
+      $4:MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:
+      $4:MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:
+      $4:MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:
+      $4:MMMMMMMMMMMMMM   $3MMMMMMMMMMMMMM:
+      $4'PPPPPPPPPPPPPP   $3PPPPPPPPPPPPPP`
+                :uuuuuuuuuuu-
+                 ."MMMMMMP"`
+                    `"OP`
+---
+                 _uOu_
+               _qMMMMMq_
+              '""""""""""
+     .MMMMMMMMMMMM: $2.MMMMMMMMMMMM`
+     $1.MMMMMMMMMMMM: $2.MMMMMMMMMMMM`
+     $1.MMMMMMMMMMMM: $2.MMMMMMMMMMMM`
+     $1.MMMMMMMMMMMM: $2.MMMMMMMMMMMM`
+   $4_;$1.MMMMMMMMMMMM: $2.MMMMMMMMMMMM`:,
+ $4.)Ml$1.MMMMMMMMMMMM: $2.MMMMMMMMMMMM`iMc.
+$4_dMMl$1.""""""""""""` $2'""""""""""""`iMM8,
+$4"OMMl.____________. $3.____________.$2iMMO"
+ $4`"Ml.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`$2iM^`
+   $4'^.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`$2/`
+     $4.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`
+     $4.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`
+     $4.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`
+     $4.MMMMMMMMMMMM: $3.MMMMMMMMMMMM`
+              ,_________,
+               "YMMMMMP"
+                 `"OP`
+---
+                 _u_
+              _uMMMMMu_
+     .________"""""""""$2________.
+     $1:MMMMMMMMMMM; $2:MMMMMMMMMMM|
+     $1:MMMMMMMMMMM; $2:MMMMMMMMMMM|
+     $1:MMMMMMMMMMM; $2:MMMMMMMMMMM|
+   $4.,$1:MMMMMMMMMMM; $2:MMMMMMMMMMM|..
+  $4;M|$1:MMMMMMMMMMM; $2:MMMMMMMMMMM|:M;
+$4_dMM|$1'"""""""""""` $2'"""""""""""`:MMb_
+$4"OMM|.___________. $3.___________,$2:MMP"
+  $4"M|:MMMMMMMMMMM; $3:MMMMMMMMMMM|$2:M^
+   $4``:MMMMMMMMMMM; $3:MMMMMMMMMMM|$2'`
+     $4:MMMMMMMMMMM; $3:MMMMMMMMMMM|
+     $4:MMMMMMMMMMM; $3:MMMMMMMMMMM|
+     $4:MMMMMMMMMMM; $3:MMMMMMMMMMM|
+     $4`````````$3_________`````````
+              `"MMMMMP`
+                 "Y"
+---
+              _uc_
+            _qMMMMq_
+    .;;;;;;;;;;``$2;;;;;;;;;;.
+    $1.MMMMMMMMMM  $2MMMMMMMMMM:
+    $1.MMMMMMMMMM  $2MMMMMMMMMM:
+    $1.MMMMMMMMMM  $2MMMMMMMMMM:
+  $4;($1.MMMMMMMMMM  $2MMMMMMMMMM:i;
+$4_dMl$1'""""""""""  $2""""""""""`XMb_
+$4"OMl.;;;;;;;;;;  $3;;;;;;;;;;.$2XMP"
+  $4"l.MMMMMMMMMM  $3MMMMMMMMMM:$2)^
+    $4.MMMMMMMMMM  $3MMMMMMMMMM:
+    $4.MMMMMMMMMM  $3MMMMMMMMMM:
+    $4.MMMMMMMMMM  $3MMMMMMMMMM:
+    $4'""""""""""$3..""""""""""`
+            "YMMMMP"
+              `"^`
+---
+            _u_
+          ;XMMMXi
+    qqqqqqqq( $2)qqqqqqqp
+    $1MMMMMMMMl $2iMMMMMMMM
+    $1MMMMMMMMl $2iMMMMMMMM
+  $4;.$1MMMMMMMMl $2iMMMMMMMM.i
+$4_dM`$1^^^^^^^^^ $2"^^^^^^^^.Mb_
+$4"OM`uuuuuuuu; $3;uuuuuuuu$2.MO"
+  $4"`MMMMMMMMl $3iMMMMMMMM$2.^
+    $4MMMMMMMMl $3iMMMMMMMM
+    $4MMMMMMMMl $3iMMMMMMMM
+    $4YPPPPPPPl $3~PPPPPPPP
+          "dqqqd~
+            "Y"
+---
+          _uc_
+        .~YPYY~.
+   :MMMMMMM:$2.MMMMMMM|
+   $1:MMMMMMM:$2.MMMMMMM|
+  $4;$1:MMMMMMM:$2.MMMMMMM|;
+$4_dK$1'PPPPPPP`$2'PPPPPPP'Ob_
+$4"OK:uuuuuuu.$3.uuuuuuu;$2OP"
+  $4":MMMMMMM:$3.MMMMMMM|$2"
+   $4:MMMMMMM:$3.MMMMMMM|
+   $4:MMMMMMM:$3.MMMMMMM|
+        `-uuuu/`
+          `"^`
+---
+        _uu_
+   _____|""|$2_____
+   $1MMMMMM|$2:MMMMMM
+  $4.$1MMMMMM|$2:MMMMMM.
+$4_d|$1PPPPPP`$2'PPPPPP:b_
+$4"O|qqqqqq;$3:qqqqqq$2:P"
+  $4`MMMMMM|$3:MMMMMM$2`
+   $4MMMMMM|$3:MMMMMM
+   $4"""""$3|__|"""""
+        `"^`
+---
+      .uOu,
+  :qqqqp $2qqqqq(
+  $1:MMMMM $2MMMMM|
+$4_d$1~PPPPP $2YPPPP~b_
+$4"X:qqqqp $3qqqqq;$2P"
+  $4:MMMMM $3MMMMM|
+  $4~MMMMX $3XMMMM|
+      'YOP`
+---
+     ;u;
+ .MMMM$2.MMMM.
+$4_;$1MMMM$2.MMMM\_
+$4"~qqqq$3.qqqq$2/`
+ $4.MMMM$3.MMMM.
+     "Y"

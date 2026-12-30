@@ -1,0 +1,112 @@
+colors: yellow
+                     .q,
+                    _MMM,
+                   _MMMMM;
+                  ;MMMMMMM;
+                 )MMMMMMMMMi
+                uMMMMMMMMMMMi
+              .dMMMMMMMMMMMMMb.
+             .dMMMMMMMMMMMMMMMb,
+            .OMMMMMMMMMMMMMMMMM8,
+           .YPPPPPPPPPPPPPPPPPPPP.
+          _,                     _;
+         ;MM;                   _MM;
+        )MMMM;                 ;MMMM(
+       uMMMMMMi               )MMMMMMi
+     .dMMMMMMMMi             uMMMMMMMMi.
+    .dMMMMMMMMMMb.         .dMMMMMMMMMMb,
+   .dMMMMMMMMMMMMb,       .dMMMMMMMMMMMM8,
+  _MMMMMMMMMMMMMMM8,     _OMMMMMMMMMMMMMMM,
+ _MMMMMMMMMMMMMMMMMM;   _MMMMMMMMMMMMMMMMMM;
+;MMMMMMMMMMMMMMMMMMMM; _MMMMMMMMMMMMMMMMMMMM;
+---
+                    )i
+                  .uMMi.
+                 .dMMMMb,
+                _OMMMMMM8,
+               _MMMMMMMMMM;
+              ;MMMMMMMMMMMM;
+             )MMMMMMMMMMMMMMi
+           .uMMMMMMMMMMMMMMMMi.
+           YPPPPPPPPPPPPPPPPPPl
+         .;                    ;,
+        _MMi                  uMM,
+       ;MMMMb.              .dMMMM;
+      )MMMMMMb,            .dMMMMMMi
+    .uMMMMMMMMM,          _MMMMMMMMMi.
+   .dMMMMMMMMMMM;        _MMMMMMMMMMMb,
+  .dMMMMMMMMMMMMM(      )MMMMMMMMMMMMM8,
+ _MMMMMMMMMMMMMMMMi    uMMMMMMMMMMMMMMMM;
+;MMMMMMMMMMMMMMMMMMb,.dMMMMMMMMMMMMMMMMMM;
+---
+                .q,
+               _OMO,
+              _MMMMM;
+             _MMMMMMM;
+            ;MMMMMMMMM;
+           )MMMMMMMMMMM(
+          )MMMMMMMMMMMMMi
+         /PPPPPPPPPPPPPPPl
+       .i.               .i.
+      .dMb,             .dMb.
+     .dMMMb,           .dMMMb,
+    .dMMMMMO,         .OMMMMM8,
+   _MMMMMMMMM,       _MMMMMMMMM,
+  _MMMMMMMMMMM;     _MMMMMMMMMMM;
+ _MMMMMMMMMMMMM;   ;MMMMMMMMMMMMM;
+;MMMMMMMMMMMMMMM( ;MMMMMMMMMMMMMMM;
+---
+              .q,
+             _MMM,
+            _MMMMM;
+           ;MMMMMMM;
+          ;MMMMMMMMM(
+         )MMMMMMMMMMMi
+        /PPPPPPPPPPPPPl
+      .u.             .u.
+     .dMb,           .dMb.
+    .dMMM8,         .OMMMb,
+   _OMMMMMM,       _MMMMMM8,
+  _MMMMMMMMM;     _MMMMMMMMM;
+ _MMMMMMMMMMM;   ;MMMMMMMMMMM;
+;MMMMMMMMMMMMMi )MMMMMMMMMMMMM;
+---
+            .q,
+           _MMM,
+          _MMMMM;
+         ;MMMMMMM;
+        )MMMMMMMMMi
+       /MMMMMMMMMMMl
+     .u,           .u.
+    .dM8,         .dMb,
+   .dMMMM,       _MMMM8,
+  _MMMMMMM;     _MMMMMMM,
+ _MMMMMMMMM(   ;MMMMMMMMM;
+;MMMMMMMMMMMi )MMMMMMMMMMM;
+---
+          .q,
+         _MMM;
+        ;MMMMM;
+       )MMMMMMM(
+      /OOOOOOOOOl
+    .u,         .u.
+   .dMO,       _OMb,
+  _OMMMM;     _MMMM8,
+ _MMMMMMM(   ;MMMMMMM;
+;MMMMMMMMMi )MMMMMMMMM;
+---
+        _q,
+       _MMM;
+      ;MMMMM(
+     )OOOOOOOi
+   .u,       _q.
+  .dMM;     _MMb,
+ _MMMMM(   ;MMMMM,
+;MMMMMMMi.uMMMMMMM;
+---
+      _q,
+     _MMM;
+    )OOOOOi
+  .q,     _q,
+ _OMM;   ;MM8,
+_MMMMMi.uMMMMM;

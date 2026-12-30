@@ -1,0 +1,135 @@
+colors: orange>red text
+$2_;uuc                         $1.._..
+$2'MMMM(               $1.__;uqqOMMOPP^^^~-.
+ $2"MMMMi$1__________uuqOMMMMMP^"______
+  $2"MMM$1MMMMMMMMMMMMMMMMMMOqMMMMPP^^"""~.
+   $2"MMM$1MMMMMMMMMMMMMMMMMMP^"`
+    $2"MMM$1MMMMMMMMMMMMMP^`
+     $2"MMMM$1MMMMMOP^"`
+      $2YMMMM,
+       YMMMM,
+        YMMMO,
+        `XMMM8,
+         `OMMMb.
+          'OMMMb.
+           'OMMMb.
+            'MMMMi
+             'MMMMi
+              'MMMMi
+               "MMMMi
+                "MMMM(
+                 "MMMM(
+                  "MMMM;
+                   "P""`
+---
+$2,;uq;                       $1.____.
+$2'MMMM;             $1.__;uqdMMOPP^""""'.
+ $2'MMMM$1uu;;__;;uuqqMMMMMOP"__;;;;___
+  $2'MMM$1MMMMMMMMMMMMMMMMMMMMOP^""``````
+   $2'MMM$1MMMMMMMMMMMMMMMP^"`
+    $2'MMMM$1MMMMMMMMOP"`
+     $2"MMMM$1|"""``
+      $2"MMMM;
+       "MMMM;
+        "MMMM;
+         "MMMM;
+          "MMMM;
+           "MMMM,
+            "MMMM,
+             "MMMM,
+              "MMMM,
+               "MMMM,
+                "MMMM,
+                 "MMMM,
+                  "P^"`
+---
+$2iuqq.                 $1.________
+$2'OMMb.        $1.__;uqdMMPP^"``````
+ $2'MMM$1MOqqqqqdMMMMMMMOiuqqqon=-:.
+  $2'MMM$1MMMMMMMMMMMMMMMP^"`
+   $2'MMM$1MMMMMMMMMMP^`
+    $2"MMMM$1PPPP^"`
+     $2"MMMi
+      "MMM(
+       "MMM(
+        "MMM;
+         YMMM;
+          YMMM;
+          .YMMM;
+           `XMMM,
+            'OMMM,
+             'OMM8,
+              'OMM8,
+               'OP^"
+---
+$2;uq(                $1._______
+$2'OMM(       $1.__;uqdMOP^""`````
+ $2'MMM$1MMOOOMMMMMMMMOqqdXPY^~~:
+  $2'MMM$1MMMMMMMMMMMOP"`
+   $2'MMM$1MMMMMOP^"`
+    $2'MMM|$1``
+     $2'MMM;
+      "MMM;
+       "MMM;
+        "MMM;
+         "MMM;
+          "MMM;
+           "MMM;
+            "MMM;
+             "MMM;
+              "P^"
+---
+$2iuq,             $1._______.
+$2'OMM$1_________uqqMOP^"`_````
+ $2'OMM$1MMMMMMMMMMMMMPP^""``'
+  $2'OMM$1MMMMMMMOP^``
+   $2'OMM$1P^""``
+    $2'OMM;
+     'OMM;
+      'OMM;
+       'OMM;
+        'OMM;
+         'OMM;
+          'OMM;
+           'OMM;
+            'P^"
+---
+$2iOb.        $1___uuu=-:.
+$2.XMb$1uuuuuqdMMMiiuu-:.
+ $2`OM$1MMMMMMMMOP"`
+  $2'OM$1MPPP^"`
+   $2'OMi
+    'MM(
+     'MM;
+      "MM;
+       "MM;
+        "MM,
+         "MM,
+          YOP
+---
+$2iq,      $1__;ui--.
+$2'OM$1qqqqdMMMu*~~-
+ $2'MM$1MMMMP^`
+  $2'MK$1``
+   $2"Mi
+    "Mi
+     "M(
+      YM;
+      .XM;
+       'YP
+---
+$2iq.   $1___u=--.
+$2`O$1MMMMMMOY""`
+ $2'OM$1^^"`
+  $2'Oi
+   'M(
+    'M;
+     "M;
+      "P:
+---
+$2i;$1____;;:.
+$2'O$1MMOP"``
+ $2'O,
+  'O,
+   '8,
+    "l

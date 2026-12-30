@@ -37,6 +37,7 @@ pub mod race;
 pub mod replay;
 pub mod share;
 pub mod stats;
+pub mod system;
 pub mod terminal;
 pub mod theme;
 pub mod tracker;

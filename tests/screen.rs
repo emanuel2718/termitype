@@ -1087,14 +1087,7 @@ fn nothing_jumps_on_the_results() {
     use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
     let _theme = use_theme();
     for size in [(80, 24), (94, 30), (150, 50)] {
-        let labels = [
-            "termitype",
-            "OS:",
-            "Duration:",
-            "↑↓ art",
-            "tab next",
-            "esc menu",
-        ];
+        let labels = ["termitype", "OS:", "WPM:", "↑↓ art", "tab next", "esc menu"];
         let mut places = termitype::ascii::list_ascii().into_iter().map(|art| {
             let terminal = show_results("hello world", size, |app| {
                 app.config.change_results_variant(Neofetch);
@@ -1133,6 +1126,112 @@ fn neofetch_fits_on_the_usual_terminal() {
         .collect();
     for idx in 1..8 {
         assert!(shown.contains(&to_vt100(theme.palette(idx))), "color {idx}");
+    }
+}
+
+fn show_art(art: &str, size: (u16, u16)) -> Terminal {
+    show_results("hello world", size, |app| {
+        let neofetch = termitype::variants::ResultsVariant::Neofetch;
+        app.config.change_results_variant(neofetch);
+        app.config.change_ascii_art(art.to_string());
+    })
+}
+
+fn color_of(terminal: &Terminal, text: &str) -> vt100::Color {
+    let (x, y) = find(terminal, text).unwrap_or_else(|| panic!("no {text}"));
+    let cell = terminal.emulator.screen().cell(y as u16, x as u16);
+    cell.unwrap().fgcolor()
+}
+
+/// The picture and the text next to it have the same colors, which are those of the theme
+#[test]
+fn pictures_have_the_colors_of_the_theme() {
+    use termitype::common::art::{
+        ArtColor::{Blue, Main, Yellow},
+        Shade,
+    };
+    let _theme = use_theme();
+    let theme = theme::current_theme();
+    let color = |color| to_vt100(theme.art_color(Shade::new(color), 0.0));
+    let python = show_art("Python", (100, 30));
+    assert_eq!(color_of(&python, "MMMM"), color(Blue));
+    assert_eq!(color_of(&python, "OS:"), color(Blue));
+    // the body is dark, which would be hard to read
+    let linux = show_art("Linux", (100, 30));
+    assert_eq!(color_of(&linux, "OS:"), color(Yellow));
+    let own = show_art("there is no such picture", (100, 30));
+    assert_eq!(color_of(&own, "WPM:"), color(Main));
+}
+
+/// Every key press has to show something, or else it looks like it takes a while
+#[test]
+fn every_picture_is_another_one() {
+    let _theme = use_theme();
+    for size in [(80, 24), (110, 32)] {
+        let screens = termitype::ascii::list_ascii().into_iter().map(|art| {
+            let terminal = show_art(&art, size);
+            // the uptime and the memory may change at any time
+            let picture = |line: String| line.chars().take(usize::from(size.0) / 2).collect();
+            let lines: Vec<String> = terminal
+                .emulator
+                .screen()
+                .rows(0, size.0)
+                .map(picture)
+                .collect();
+            (art, lines.join("\n"))
+        });
+        let screens: Vec<(String, String)> = screens.collect();
+        for (idx, (art, screen)) in screens.iter().enumerate() {
+            let same = screens[..idx].iter().find(|(_, other)| other == screen);
+            assert!(same.is_none(), "{art} and {same:?} at {size:?}");
+        }
+    }
+}
+
+/// What matters is there on every screen, whatever has to go for it
+#[test]
+fn neofetch_works_at_any_size() {
+    let _theme = use_theme();
+    for width in (35..160).step_by(15) {
+        for height in (8..60).step_by(5) {
+            let terminal = show_art("Arch Linux", (width, height));
+            for label in ["WPM:", "Accuracy:", "Test:", "esc menu"] {
+                assert!(find(&terminal, label).is_some(), "{label} {width}x{height}");
+            }
+        }
+    }
+}
+
+/// There is no space for a picture next to it, or none that is small enough
+#[test]
+fn neofetch_is_in_the_middle_without_a_picture() {
+    let _theme = use_theme();
+    for (art, size) in [
+        ("Arch Linux", (35, 8)),
+        ("Arch Linux", (51, 15)),
+        ("Arch Linux", (45, 20)),
+        ("Nier Automata 2B", (66, 24)),
+        ("there is no such picture", (100, 30)),
+    ] {
+        let terminal = show_art(art, size);
+        let rows: Vec<String> = terminal.emulator.screen().rows(0, size.0).collect();
+        let first = rows.iter().position(|row| row.contains('@')).unwrap();
+        let last = rows
+            .iter()
+            .position(|row| row.contains("esc menu"))
+            .unwrap();
+        let rows = rows[first..last]
+            .iter()
+            .filter(|row| !row.trim().is_empty());
+        let sides = rows.map(|row| {
+            let start = row.chars().take_while(|chr| *chr == ' ').count();
+            let end = row.trim_end().chars().count();
+            (start, usize::from(size.0) - end)
+        });
+        let (left, right) = sides.fold((usize::MAX, usize::MAX), |(left, right), side| {
+            (left.min(side.0), right.min(side.1))
+        });
+        assert!(left.abs_diff(right) <= 1, "{left} and {right} at {size:?}");
     }
 }
 

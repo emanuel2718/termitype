@@ -1,0 +1,6 @@
+<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+<path data-color="1" d="M3.6 3.6h7.6v7.6h-7.6ZM12 0L15.4 2.8H8.6Z"/>
+<path data-color="2" d="M12.8 3.6h7.6v7.6h-7.6ZM24 12L21.2 15.4V8.6Z"/>
+<path data-color="3" d="M12.8 12.8h7.6v7.6h-7.6ZM12 24L8.6 21.2H15.4Z"/>
+<path data-color="4" d="M3.6 12.8h7.6v7.6h-7.6ZM0 12L2.8 8.6V15.4Z"/>
+</svg>
