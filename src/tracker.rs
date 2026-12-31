@@ -122,7 +122,7 @@ pub struct Tracker {
     /// The current text typed in the current test
     pub typed_text: String,
     /// An input method can send a letter and its accent in separate events.
-    composing: Option<char>,
+    composing: Option<(char, Duration)>,
     /// The current token position in the text
     pub current_pos: usize,
     /// The current word position
@@ -322,7 +322,7 @@ impl Tracker {
     /// stop the test.
     pub fn type_char(&mut self, c: char) -> Result<(), AppError> {
         let mut c = if c.is_whitespace() { ' ' } else { c };
-        if let Some(base) = self.composing {
+        if let Some((base, _)) = self.composing {
             // NFC also handles accents received in a different canonical
             // order, for example a circumflex followed by a dot below.
             let mut combined = [base, c].into_iter().nfc();
@@ -366,22 +366,23 @@ impl Tracker {
             && !token.target.is_ascii()
             && starts_letter(token.target, c)
         {
-            self.composing = Some(c);
+            self.composing = Some((c, self.elapsed_time()));
             return Ok(());
         }
-        self.record_key(c)
+        self.record_key(c, self.elapsed_time())
     }
 
     /// A following key, deletion or timeout left the accent off. Count the
     /// original letter as a single mistake, including in the replay.
     fn finish_composition(&mut self) {
-        if let Some(base) = self.composing.take() {
+        if let Some((base, at)) = self.composing.take() {
             // A partial letter always has a non-space target at the cursor.
-            self.record_key(base).expect("pending letter has a target");
+            self.record_key(base, at)
+                .expect("pending letter has a target");
         }
     }
 
-    fn record_key(&mut self, c: char) -> Result<(), AppError> {
+    fn record_key(&mut self, c: char, at: Duration) -> Result<(), AppError> {
         let is_space = c == ' ';
         let expected = self.tokens.get(self.current_pos).map(|token| token.target);
         let position = self.position();
@@ -391,7 +392,6 @@ impl Tracker {
             Some(target) if target != ' ' => self.type_letter(target, c),
             _ => self.type_extra_letter(c, expected.is_none())?,
         }
-        let at = self.elapsed_time();
         // a space after a word with extra letters is wrong, but those are the mistake
         let is_expected_space = is_space && expected.is_none_or(|target| target == ' ');
         if self.incorrect_keys == wrong_keys {
@@ -997,7 +997,22 @@ impl Tracker {
 
     /// Brings the once per second metrics up to date. Returns true if they changed.
     pub fn try_metrics_update(&mut self) -> bool {
-        if !self.is_typing() || !self.roll_seconds() {
+        if !self.is_typing() {
+            return false;
+        }
+        // A timer tick can fall between a base and its combining mark.
+        // Give them a chance to arrive together, but settle a missing accent
+        // before taking snapshots so a timeout never looks like a new key.
+        if let Some((_, at)) = self.composing {
+            let elapsed = self.elapsed_time();
+            if elapsed.as_secs() == at.as_secs()
+                || elapsed.saturating_sub(at) < Duration::from_millis(100)
+            {
+                return false;
+            }
+            self.finish_composition();
+        }
+        if !self.roll_seconds() {
             return false;
         }
         self.update_metrics();
@@ -2773,6 +2788,34 @@ mod tests {
         age(&mut timed, 2.0);
         assert!(timed.check_completion());
         assert_eq!(timed.incorrect_keys, 1);
+    }
+
+    #[test]
+    fn an_unfinished_accent_counts_when_the_key_was_pressed() {
+        let mut tracker = Tracker::new("école".into(), Mode::Time(15));
+        tracker.type_char('e').unwrap();
+        age(&mut tracker, 15.1);
+        assert!(tracker.try_metrics_update());
+        assert!(tracker.check_completion());
+        assert!(tracker.is_afk());
+        assert_eq!(tracker.error_history[0], 1);
+        assert_eq!(tracker.incorrect_keys, 1);
+        let first = tracker.replay.next_step(&mut Default::default()).unwrap();
+        assert!(first.at < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn timer_ticks_do_not_split_an_accent() {
+        let mut tracker = Tracker::new("aé".into(), Mode::Words(1));
+        tracker.type_char('a').unwrap();
+        age(&mut tracker, 0.98);
+        tracker.type_char('e').unwrap();
+        age(&mut tracker, 0.03);
+        tracker.try_metrics_update();
+        tracker.type_char('\u{301}').unwrap();
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.incorrect_keys, 0);
+        assert_eq!(tracker.typed_text, "aé");
     }
 
     #[test]
