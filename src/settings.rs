@@ -168,7 +168,7 @@ const ENTRIES: &[Entry] = &[
         read: |state, value| {
             let name = text(value)?;
             // looking for those of the user takes longer, and most of the time it is a bundled one
-            if assets::get_ascii(name).is_none() && ascii::get_ascii(name).is_none() {
+            if assets::get_ascii(name).is_none() && !ascii::has_ascii(name) {
                 return Err(format!("there is no '{name}'"));
             }
             state.ascii = Some(name.to_string());

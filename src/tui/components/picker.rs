@@ -378,7 +378,7 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         }
         Some(MenuVisualizer::AsciiVisualizer) => {
             let name = app.menu.current_item().map(|item| item.name());
-            let picture = name.and_then(ascii::get_ascii);
+            let picture = name.and_then(ascii::get_preview);
             let art = picture.and_then(|it| ascii::fitting(&it, inner.width, inner.height));
             if let Some(art) = art {
                 let area = centered_rect(ascii::width(&art), ascii::height(&art), inner);

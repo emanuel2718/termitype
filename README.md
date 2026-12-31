@@ -25,7 +25,7 @@ What's in it:
 - Quotes from classic books in English, Spanish, French and German
 - Practice for the words you got wrong
 - Stats that show if you're getting faster, and which keys and words slow you down
-- Neofetch-style results, with your own ASCII art if you like
+- Neofetch-style results with ASCII art: a logo, your own, or a picture that depends on your speed
 - Over 400 themes
 
 ## Installation
@@ -201,8 +201,8 @@ On [Omarchy](https://omarchy.org), termitype uses your desktop theme by default 
 
 ### ASCII art
 
-The `Neofetch` results include over 60 logos and pictures. To add your own, see
-[docs/ascii-art.md](docs/ascii-art.md).
+The `Neofetch` results include over 60 logos and pictures. With `Speed`, the picture depends on how fast you were.
+To add your own, see [docs/ascii-art.md](docs/ascii-art.md).
 
 ## Development
 
@@ -249,7 +249,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 - [ ] A daily test with the same words for everyone
 - [ ] An option to stop on mistakes
 - [ ] Export results as CSV or JSON
-- [ ] [ASCII art that depends on your speed](https://github.com/emanuel2718/termitype/issues/71)
+- [x] [ASCII art that depends on your speed](https://github.com/emanuel2718/termitype/issues/71)
 - [ ] [A light default theme for light terminals](https://github.com/emanuel2718/termitype/issues/57)
 
 ## Contributing

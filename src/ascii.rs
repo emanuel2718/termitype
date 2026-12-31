@@ -17,13 +17,46 @@ const USER_ART_DIR: &str = "ascii";
 /// Larger files are not meant to be a picture. No screen has space for this many letters
 const MAX_USER_ART_SIZE: u64 = 256 * 1024;
 
+/// Stands for those of the arts below that belongs to the speed of the result
+pub const BY_SPEED: &str = "Speed";
+/// `Speed 60` is for results with 60 words per minute, up to the next one that there is
+const SPEED_PREFIX: &str = "Speed ";
+
 /// All names, sorted. An art of the user with the name of a bundled one replaces that
 pub fn list_ascii() -> Vec<String> {
     let mut names = assets::list_ascii();
     names.extend(user_arts().iter().map(|(name, _)| name.clone()));
+    names.push(BY_SPEED.to_string());
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     names.dedup();
     names
+}
+
+/// The art to show next to a result
+pub fn art_for(name: &str, wpm: f64) -> Option<Picture<'static>> {
+    if name != BY_SPEED {
+        return get_ascii(name);
+    }
+    get_ascii(&name_for_speed(list_ascii().into_iter(), wpm)?)
+}
+
+/// The one with the highest number that was reached. People see whole numbers, so it is about those
+fn name_for_speed(names: impl Iterator<Item = String>, wpm: f64) -> Option<String> {
+    let speeds = names.filter_map(|name| {
+        let speed: u32 = name.strip_prefix(SPEED_PREFIX)?.parse().ok()?;
+        (f64::from(speed) <= wpm.round()).then_some((speed, name))
+    });
+    speeds.max().map(|(_, name)| name)
+}
+
+/// An art as it is in the menu, where there is no result. So for `BY_SPEED` this is the one to aim for
+pub fn get_preview(name: &str) -> Option<Picture<'static>> {
+    art_for(name, f64::INFINITY)
+}
+
+/// Whether there is something to show for this name
+pub fn has_ascii(name: &str) -> bool {
+    get_preview(name).is_some()
 }
 
 pub fn get_ascii(name: &str) -> Option<Picture<'static>> {
@@ -234,7 +267,7 @@ impl FromStr for Ascii {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if get_ascii(s).is_some() {
+        if has_ascii(s) {
             Ok(Ascii {
                 name: s.to_string(),
             })
@@ -289,6 +322,29 @@ mod tests {
         }
         assert!(get_ascii(get_art_by_distro_id("something else")).is_some());
         assert!(get_ascii(get_default_art_by_os()).is_some());
+    }
+
+    #[test]
+    fn test_arts_by_speed() {
+        for (wpm, expected) in [
+            (0.0, "Speed 0"),
+            (29.4, "Speed 0"),
+            (29.6, "Speed 30"),
+            (99.0, "Speed 60"),
+            (100.0, "Speed 100"),
+            (299.4, "Speed 150"),
+            (412.0, "Speed 300"),
+        ] {
+            let name = name_for_speed(assets::list_ascii().into_iter(), wpm);
+            assert_eq!(name.as_deref(), Some(expected), "{wpm}");
+        }
+        // those of the user are more of them
+        let names = ["Speed", "Speed 0", "Speed 200", "Speed up", "Rust"];
+        let name_at = |wpm| name_for_speed(names.map(String::from).into_iter(), wpm);
+        assert_eq!(name_at(199.0).as_deref(), Some("Speed 0"));
+        assert_eq!(name_at(200.0).as_deref(), Some("Speed 200"));
+        assert!(has_ascii(BY_SPEED) && list_ascii().contains(&BY_SPEED.to_string()));
+        assert!(art_for("Rust", 0.0).is_some());
     }
 
     fn lines(art: &Art) -> Vec<String> {

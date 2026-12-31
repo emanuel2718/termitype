@@ -60,7 +60,7 @@ pub struct Cli {
     #[arg(long = "theme")]
     pub theme: Option<String>,
 
-    /// The ASCII art used in the `Neofetch` results
+    /// The ASCII art used in the `Neofetch` results. `Speed` depends on how fast you are
     #[arg(long = "ascii")]
     pub ascii: Option<String>,
 

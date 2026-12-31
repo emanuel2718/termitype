@@ -1168,7 +1168,10 @@ fn pictures_have_the_colors_of_the_theme() {
 fn every_picture_is_another_one() {
     let _theme = use_theme();
     for size in [(80, 24), (110, 32)] {
-        let screens = termitype::ascii::list_ascii().into_iter().map(|art| {
+        // this one is always one of the others
+        let arts = termitype::ascii::list_ascii().into_iter();
+        let arts = arts.filter(|art| art != termitype::ascii::BY_SPEED);
+        let screens = arts.map(|art| {
             let terminal = show_art(&art, size);
             // the uptime and the memory may change at any time
             let picture = |line: String| line.chars().take(usize::from(size.0) / 2).collect();

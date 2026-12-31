@@ -16,6 +16,14 @@ Save it as a `.txt` file in the `ascii` folder:
 The file name is the name shown in the menu, so `My Art.txt` becomes `My Art`. If a bundled one has the same
 name, yours is used instead. Restart termitype to see new files.
 
+## Art that depends on your speed
+
+`Speed` in the menu, or `--ascii Speed`, shows another picture for each result: a sad face below 30 words per
+minute, and others from 30, 60, 100, 150 and 300 on.
+
+These pictures are `Speed 0`, `Speed 30` and so on. To replace one, add your own with the same name. A file with
+another number adds a step, so `Speed 200.txt` is for results from 200 to 299.
+
 ## Colors
 
 List the colors in the first line, then switch between them with `$1` to `$9`:

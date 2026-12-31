@@ -52,6 +52,12 @@ Rust: rust M orange
 Slackware: slackware M blue
 Solus: solus M cyan>blue
 Space Invader: space-invader # green
+Speed 0: speed-0 M blue cyan
+Speed 30: speed-30 M dim>text
+Speed 60: speed-60 M yellow
+Speed 100: speed-100 M yellow>orange
+Speed 150: speed-150 M orange>red cyan
+Speed 300: speed-300 M text cyan red yellow>orange>red
 Star Trek: startrek M yellow>orange
 SteamOS: steam M cyan>blue
 Triforce: triforce M yellow

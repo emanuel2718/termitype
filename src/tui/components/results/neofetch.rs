@@ -51,7 +51,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width: screen.width.saturating_sub(2 * margin),
         ..area
     };
-    let picture = ascii::get_ascii(&app.config.current_ascii_art());
+    let picture = ascii::art_for(&app.config.current_ascii_art(), app.tracker.summary().wpm);
     let accent = picture.map_or(Shade::new(ArtColor::Main), |it| it.accent());
     let lines = fitting_lines(describe(app, theme), area.height);
 

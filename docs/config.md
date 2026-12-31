@@ -39,7 +39,7 @@ settings are taken over. The file is read once, at the start.
 | `cursor`        | `"beam"`, `"block"`, `"underline"`, `"blinking-beam"`, `"blinking-block"`, `"blinking-underline"` | `"beam"`                      |
 | `lines`         | Visible lines of text, 1 to 10                                                                  | `3`                           |
 | `results`       | `"graph"`, `"neofetch"` or `"minimal"`                                                          | `"graph"`                     |
-| `ascii`         | One of the ASCII arts in the menu, or [your own](ascii-art.md)                                  | The logo of your system       |
+| `ascii`         | One of the ASCII arts in the menu, `"Speed"`, or [your own](ascii-art.md)                        | The logo of your system       |
 | `live_wpm`      | `true` or `false`                                                                               | `true`                        |
 | `notifications` | `true` or `false`                                                                               | `true`                        |
 | `animations`    | `true` or `false`                                                                               | `true`                        |

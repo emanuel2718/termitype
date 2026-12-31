@@ -1,0 +1,135 @@
+colors: text cyan red yellow>orange>red
+              .ui,
+            .uMMMMc.
+           _dMMMMMM8,
+          ;MMMMMMMMMM;
+         ;MMMMMMMMMMMM;
+        .MMMMMMMMMMMMMM,
+        iMMMM$2MMMMMM$1MMMMl
+        MMMMM$2MMMMMM$1MMMMM
+       .MMMMM$2MMMMMM$1MMMMM.
+      $3,$1.MMMMMMMMMMMMMMMM.$3.
+    .d|$1.MMMMMMMMMMMMMMMM`$3:b,
+   _MM|$1.MMMMMMMMMMMMMMMM`$3:MM;
+ .uMMM|$1.MMMMMMMMMMMMMMMM`$3:MMMq,
+_OMMMM|$1.MMMMMMMMMMMMMMMM`$3:MMMMO;
+MMMMMM|$1.""""""""""""""""`$3:MMMMMM
+MMMMMM|   $4OMMMMMMMMMMO   $3:MMMMMM
+MMMOP"`   $4XMMMMMMMMMMK   $3'"YOMMM
+^"`       $4'MMMMMMMMMM`       $3`""
+           $4"MMMMMMMM"
+            'OMMMMO`
+             `YMMP`
+               "^
+---
+             _uu_
+           .uMMMMq,
+          _MMMMMMMM;
+         ;MMMMMMMMMM(
+        ;MMMMMMMMMMMM;
+       .OMMMM$2MMMM$1MMMMO.
+       :MMMM$2MMMMMM$1MMMM;
+       iMMMM$2MMMMMM$1MMMMl
+     $3. $1iMMMMMMMMMMMMMMl $3.
+    _O $1iMMMMMMMMMMMMMMl $3O,
+  .uMM $1iMMMMMMMMMMMMMMl $3MMi.
+ _dMMM $1iMMMMMMMMMMMMMMl $3MMMb,
+)MMMMM $1iMMMMMMMMMMMMMMl $3MMMMMi
+MMMMMM $1``$4____________$1`` $3MMMMMM
+MMMMMO   $4iMMMMMMMMMMl   $3OMMMMM
+MP^"`    $4'MMMMMMMMMM`    $3`""YM
+          $4"MMMMMMMM^
+           "MMMMMM"
+            'XMMP`
+              "^
+---
+           _u_
+         .qMMMq,
+        _MMMMMMM;
+       ;MMMMMMMMM;
+      .MMMMMMMMMMM.
+      )MMM$2MMMMM$1MMM|
+      OMMM$2MMMMM$1MMMl
+      OMMMMMMMMMMMK
+   $3.d $1OMMMMMMMMMMMK $3q,
+  _MM $1OMMMMMMMMMMMK $3MM;
+.uMMM $1OMMMMMMMMMMMK $3MMMi.
+dMMMM $1YPPPPPPPPPPPY $3MMMMb
+MMMMM  $4.qqqqqqqqq.  $3MMMMM
+MMPP"  $4.MMMMMMMMM`  $3"YMMM
+``      $4"MMMMMMM^      $3``
+         $4"MMMMM^
+          'OMO`
+           `^`
+---
+          _uu_
+        .uMMMMc.
+       .dMMMMMM8,
+      .OMMMMMMMM8.
+      )MMM$2MMMM$1MMMl
+      MMM$2MMMMMM$1MMM
+     .MMMMM$2MM$1MMMMM.
+   $3_($1.MMMMMMMMMMMM.$3i,
+  ;Ml$1.MMMMMMMMMMMM.$3XM(
+.dMMl$1.MMMMMMMMMMMM.$3XMMb,
+MMMMl$1.""""""""""""`$3XMMMM
+MMMMl  $4~MMMMMMMMl  $3XMMMM
+P^"`   $4'MMMMMMMM`   $3`""Y
+        $4'MMMMMM`
+         'XMMP`
+           "^
+---
+        .;i.
+       _MMMM;
+      )MMMMMMi
+     ;MMMMMMMM;
+     OMM$2MMMM$1MMK
+    .MMMM$2MM$1MMMM.
+   $3)$1.MMMMMMMMMM.$3i
+ _dM$1.MMMMMMMMMM.$3Mb,
+;MMM$1.MMMMMMMMMM.$3MMM;
+MMMM $1`$4;;;;;;;;$1` $3MMMM
+MPP"  $4~MMMMMMl  $3"YMM
+`     $4`XMMMMP`     $3`
+       $4.YMMP`
+         "^
+---
+        _u_
+      _dMMMb,
+     _MMMMMMM;
+    .OMM$2MMM$1MMO.
+    :MMM$2MMM$1MMM;
+  $3.;$1:MMMMMMMMM|$3;.
+ _dl$1:MMMMMMMMM|$3X8;
+uMMl$1'PPPPPPPPP~$3XMMq
+MMMl  $4qqqqqqq  $3XMMM
+"``   $4"MMMMMl   $3``"
+       $4"MMM^
+        `Y`
+---
+      _qq_
+     uMMMMi
+    )MMMMMMl
+    MM$2MMMM$1MM
+  $3_.$1MMMMMMMM$3.,
+.)M:$1MMMMMMMM$3:Mc.
+dMM`$1^^^^^^^^$3'MMb
+MP^` $4OMMMMO $3'^MM
+     $4'OMMO`
+      `YP`
+---
+    _u,
+   ;MMM(
+  .MM$2M$1MM.
+ $3.$1:MMMMM|$3,
+_O$1~MMMMM|$3O,
+MM`$4\iii|$3`MM
+`  $4'OMO`  $3`
+    $4`^`
+---
+   _qq,
+  .MMMM;
+ $3.$1iMMMMl$3,
+;M$1/MMMMl$3M;
+P^ $4XOO( $3^Y
+   $4`YP`
