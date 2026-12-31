@@ -1,21 +1,24 @@
 use crate::{
     actions::Action,
     app::App,
-    common::{color::mix, strings::truncate_to_width},
+    common::color::mix,
     config::ModeKind,
     db::{LeaderboardColumn, LeaderboardResult, SortOrder},
     input::InputContext,
     leaderboard::LeaderboardMotion,
     theme::Theme,
     tui::{
-        helpers::{Hint, draw_box, fill, put, put_centered, put_right, render_hints, width},
+        helpers::{
+            Hint, draw_box, fill, put, put_centered, put_right, put_shortened, render_hints, width,
+        },
         layout::overlay_area,
         screen::Frame,
     },
 };
 use ratatui::{layout::Rect, style::Style};
 
-const MAX_WIDTH: u16 = 110;
+/// All columns, the speed bars, and the padding on each side.
+const MAX_WIDTH: u16 = 125;
 const MAX_HEIGHT: u16 = 30;
 const PADDING: u16 = 3;
 const GAP: u16 = 3;
@@ -68,7 +71,7 @@ const COLUMNS: [Column; 8] = [
     Column {
         label: "accuracy",
         sort_by: LeaderboardColumn::Accuracy,
-        width: 10,
+        width: 8,
         is_number: true,
         show: |result| format!("{}%", result.accuracy),
     },
@@ -82,14 +85,14 @@ const COLUMNS: [Column; 8] = [
     Column {
         label: "consistency",
         sort_by: LeaderboardColumn::Consistency,
-        width: 13,
+        width: 11,
         is_number: true,
         show: |result| format!("{}%", result.consistency),
     },
     Column {
         label: "mode",
         sort_by: LeaderboardColumn::ModeKind,
-        width: 10,
+        width: 12, // quote medium
         is_number: false,
         show: |result| {
             let value = usize::try_from(result.mode_value).unwrap_or_default();
@@ -99,14 +102,14 @@ const COLUMNS: [Column; 8] = [
     Column {
         label: "language",
         sort_by: LeaderboardColumn::Language,
-        width: 14,
+        width: 19, // chinese traditional
         is_number: false,
         show: |result| result.language.to_lowercase(),
     },
     Column {
         label: "errors",
         sort_by: LeaderboardColumn::ErrorCount,
-        width: 8,
+        width: 6,
         is_number: true,
         show: |result| result.error_count.to_string(),
     },
@@ -152,24 +155,21 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ..inner
     };
     if leaderboard.data().is_empty() {
-        let row = Rect {
-            y: table.y + table.height / 2,
-            height: 1,
-            ..table
+        let row = Rect::new(table.x, table.y + (table.height - 1) / 2, table.width, 1);
+        let message = "finish a test and it shows up here";
+        let message = if width(message) <= row.width {
+            message
+        } else {
+            "finish a test to see it here"
         };
-        put_centered(
-            frame,
-            row,
-            "finish a test and it shows up here",
-            theme.sub(),
-        );
+        put_centered(frame, row, message, theme.sub());
         return;
     }
 
     let sort = leaderboard.current_sort();
     let sort = (sort.0.to_value(), sort.1.clone());
     let (columns, with_bar) = visible_columns(table.width, sort.0);
-    render_header(frame, theme, table, &columns, with_bar, &sort);
+    render_header(frame, theme, table, &columns, &sort);
 
     let rows = Rect {
         y: table.y + 1,
@@ -179,7 +179,11 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let height = usize::from(rows.height);
     leaderboard.visible_rows = height;
     let lowest = (selected + 1).saturating_sub(height);
-    let offset = leaderboard.table.offset().clamp(lowest, selected);
+    let offset = leaderboard
+        .table
+        .offset()
+        .clamp(lowest, selected)
+        .min(leaderboard.data().len().saturating_sub(height));
     *leaderboard.table.offset_mut() = offset;
 
     let fastest = leaderboard.data().iter().map(|result| result.wpm).max();
@@ -194,8 +198,8 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             let marker = Style::new().fg(theme.main()).bg(bg);
             put(frame, bar.x, y, rows.right(), "▌", marker);
         }
-        let mut x = rows.x;
-        for column in &columns {
+        for &(left, column) in &columns {
+            let x = rows.x + left;
             let color = match column.sort_by {
                 LeaderboardColumn::Wpm => theme.main(),
                 LeaderboardColumn::CreatedAt => theme.sub(),
@@ -203,18 +207,16 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
             };
             let style = Style::new().fg(color).bg(bg);
             let end = x + column.width;
-            let value = truncate_to_width(&(column.show)(result), usize::from(column.width));
+            let value = (column.show)(result);
             if column.is_number {
                 put_right(frame, x, y, end, &value, style);
             } else {
-                put(frame, x, y, end, &value, style);
+                put_shortened(frame, x, y, end, &value, style);
             }
-            x = end + GAP;
             if with_bar && matches!(column.sort_by, LeaderboardColumn::Wpm) {
                 let share = f64::from(result.wpm) / fastest;
                 let color = mix(bg, theme.main(), 0.25 + 0.45 * share);
-                render_bar(frame, x, y, share, Style::new().fg(color).bg(bg));
-                x += BAR_WIDTH + GAP;
+                render_bar(frame, end + GAP, y, share, Style::new().fg(color).bg(bg));
             }
         }
     }
@@ -222,7 +224,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
 
 /// Which columns there is space for, and whether there is some left for a bar. The one that they are
 /// sorted by is always there, or the order would look random.
-fn visible_columns(width: u16, sort_by: &str) -> (Vec<&'static Column>, bool) {
+fn visible_columns(width: u16, sort_by: &str) -> (Vec<(u16, &'static Column)>, bool) {
     let is_sorted_by = |column: &Column| column.sort_by.to_value() == sort_by;
     let mut left = width + GAP;
     let mut by_importance: Vec<usize> = (0..COLUMNS.len()).collect();
@@ -233,22 +235,45 @@ fn visible_columns(width: u16, sort_by: &str) -> (Vec<&'static Column>, bool) {
         .take_while(|idx| {
             let needed = COLUMNS[*idx].width + GAP;
             let fits = left >= needed;
-            left = left.saturating_sub(needed);
+            if fits {
+                left -= needed;
+            }
             fits
         })
         .collect();
     let with_bar = visible.len() == COLUMNS.len() && left >= BAR_WIDTH + GAP;
     let is_date = |idx: &usize| matches!(COLUMNS[*idx].sort_by, LeaderboardColumn::CreatedAt);
     visible.sort_by_key(|idx| (is_date(idx), *idx));
-    (visible.iter().map(|idx| &COLUMNS[*idx]).collect(), with_bar)
+    if with_bar {
+        left -= BAR_WIDTH + GAP;
+    }
+    // Spread spare space evenly. A right-aligned final heading also needs its sort arrow.
+    if visible.last().is_some_and(|idx| COLUMNS[*idx].is_number) {
+        left = left.saturating_sub(2);
+    }
+    let gaps = (visible.len() as u16).saturating_sub(1).max(1);
+    let mut x = 0;
+    let columns = visible
+        .into_iter()
+        .enumerate()
+        .map(|(pos, idx)| {
+            let column = &COLUMNS[idx];
+            let start = x + left * pos as u16 / gaps;
+            x += column.width + GAP;
+            if with_bar && pos == 0 {
+                x += BAR_WIDTH + GAP;
+            }
+            (start, column)
+        })
+        .collect();
+    (columns, with_bar)
 }
 
 fn render_header(
     frame: &mut Frame,
     theme: &Theme,
     area: Rect,
-    columns: &[&Column],
-    with_bar: bool,
+    columns: &[(u16, &Column)],
     (sort_by, order): &(&str, SortOrder),
 ) {
     let arrow = match order {
@@ -256,8 +281,8 @@ fn render_header(
         SortOrder::Ascending => "↑",
     };
     let bg = theme.surface();
-    let mut x = area.x;
-    for column in columns {
+    for &(left, column) in columns {
+        let x = area.x + left;
         let end = x + column.width;
         let is_active = column.sort_by.to_value() == *sort_by;
         let color = if is_active { theme.main() } else { theme.sub() };
@@ -272,11 +297,7 @@ fn render_header(
         let after = put(frame, after_key, area.y, end, rest, style);
         if is_active {
             // there is always space for it, either in the column or between two of them
-            put(frame, after + 1, area.y, area.right() + 2, arrow, style);
-        }
-        x = end + GAP;
-        if with_bar && matches!(column.sort_by, LeaderboardColumn::Wpm) {
-            x += BAR_WIDTH + GAP;
+            put(frame, after + 1, area.y, area.right(), arrow, style);
         }
     }
 }
@@ -294,17 +315,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_widest_board_fits_bars_and_full_values() {
+        let (columns, bars) = visible_columns(MAX_WIDTH - 2 * PADDING, "wpm");
+        assert!(bars);
+        let size = |name| {
+            columns
+                .iter()
+                .find(|(_, col)| col.label == name)
+                .unwrap()
+                .1
+                .width
+        };
+        assert!(size("mode") >= width("quote medium"));
+        for language in crate::assets::list_languages() {
+            assert!(size("language") >= width(&language), "{language}");
+        }
+    }
+
+    #[test]
     fn test_the_sorted_column_is_visible() {
         let labels = |width, sort_by: &LeaderboardColumn| -> Vec<&str> {
             let (columns, _) = visible_columns(width, sort_by.to_value());
-            columns.iter().map(|column| column.label).collect()
+            columns.iter().map(|(_, column)| column.label).collect()
         };
         // from the narrowest terminal there can be
-        for width in 29..=MAX_WIDTH {
+        for width in 29..=MAX_WIDTH - 2 * PADDING {
             for column in &COLUMNS {
                 let shown = labels(width, &column.sort_by);
                 assert!(shown.contains(&column.label), "{} in {width}", column.label);
                 assert_eq!(shown[0], "wpm");
+                let (columns, _) = visible_columns(width, column.sort_by.to_value());
+                let (last, col) = columns.last().unwrap();
+                assert!(last + col.width <= width);
+                for pair in columns.windows(2) {
+                    assert!(pair[0].0 + pair[0].1.width + GAP <= pair[1].0);
+                }
             }
         }
         let by_wpm = labels(50, &LeaderboardColumn::Wpm);

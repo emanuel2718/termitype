@@ -8,11 +8,12 @@ use crate::{
     app::App,
     common::color::mix,
     config::Mode,
+    constants::DEFAULT_LINE_COUNT,
     race::ordinal,
     theme::Theme,
     tracker::{Token, Tracker},
     tui::{
-        layout::{HEADER_HEIGHT, top_padding},
+        layout::{AppLayout, HEADER_HEIGHT},
         screen::{Canvas, Frame, Ink},
     },
 };
@@ -55,11 +56,12 @@ struct Progress {
     count: usize,
     wpm: f64,
     standing: Option<(i64, usize)>,
+    clipped: bool,
 }
 
 impl Progress {
     /// None if the line is about something else
-    fn of(app: &App) -> Option<Self> {
+    fn of(app: &App, lanes: u16) -> Option<Self> {
         let tracker = &app.tracker;
         tracker.in_progress().then(|| Self {
             count: match tracker.mode {
@@ -68,6 +70,10 @@ impl Progress {
             },
             wpm: tracker.wpm(),
             standing: app.race.as_ref().map(|race| race.summary),
+            clipped: app
+                .race
+                .as_ref()
+                .is_some_and(|race| usize::from(lanes) <= race.racers.len()),
         })
     }
 }
@@ -115,7 +121,12 @@ impl TypingView {
         while !self.is_complete && self.line_starts.len() <= first_line + max_lines {
             self.find_next_line(&tracker.tokens);
         }
-        // near the end there are fewer lines left, but that is no reason for the text to move
+        // If the entire test fits, entering its last line should not scroll it.
+        let first_line = if self.is_complete && self.line_starts.len() <= max_lines {
+            0
+        } else {
+            first_line
+        };
         let line_count = self.line_starts.len().min(max_lines);
         Viewport {
             first_line,
@@ -173,21 +184,44 @@ impl TypingView {
     }
 }
 
-/// A word is kept together with the space after it. If it does not fit on a line on its own, it is
-/// split wherever the line ends.
+/// A large line setting is a maximum. Keep the usual three-line composition
+/// for short tests, unless the user explicitly asked for fewer. Measure the
+/// original text so extra letters and scrolling can never move the block.
+pub fn visible_lines(tracker: &Tracker, requested: u8, width: u16) -> u8 {
+    if requested <= DEFAULT_LINE_COUNT || tracker.mode.is_time_mode() {
+        return requested;
+    }
+    let mut chars = tracker.text.chars();
+    let mut lines = 0;
+    while lines < requested && !chars.as_str().is_empty() {
+        let len = line_length(chars.clone(), width);
+        chars.nth(len - 1);
+        lines += 1;
+    }
+    lines.max(DEFAULT_LINE_COUNT)
+}
+
 fn find_line_end(tokens: &[Token], start: usize, max_width: u16) -> usize {
+    start + line_length(tokens[start..].iter().map(|t| t.target), max_width)
+}
+
+/// Keep a word with its following space. Split a word only when it
+/// does not fit on a line by itself.
+fn line_length(chars: impl Iterator<Item = char>, max_width: u16) -> usize {
     let mut width = 0;
     let mut after_last_space = None;
-    for (idx, token) in tokens.iter().enumerate().skip(start) {
-        width += char_width(token.target);
+    let mut len = 0;
+    for chr in chars {
+        width += char_width(chr);
         if width > usize::from(max_width) {
-            return after_last_space.unwrap_or(idx).max(start + 1);
+            return after_last_space.unwrap_or(len).max(1);
         }
-        if token.target == ' ' {
-            after_last_space = Some(idx + 1);
+        len += 1;
+        if chr == ' ' {
+            after_last_space = Some(len);
         }
     }
-    tokens.len()
+    len
 }
 
 fn char_width(chr: char) -> usize {
@@ -199,10 +233,15 @@ fn char_width(chr: char) -> usize {
 }
 
 /// Renders all of the typing area and returns the position of the cursor
-pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) -> Option<Position> {
+pub fn render(
+    frame: &mut Frame,
+    app: &mut App,
+    theme: &Theme,
+    layout: AppLayout,
+) -> Option<Position> {
     app.typing_view.shown = None;
     app.typing_view.ghosts = Default::default();
-    render_changes(frame, app, theme, area)
+    render_changes(frame, app, theme, layout)
 }
 
 /// Renders what is different from the last time and returns the position of the cursor.
@@ -213,17 +252,18 @@ pub fn render_changes(
     canvas: &mut impl Canvas,
     app: &mut App,
     theme: &Theme,
-    area: Rect,
+    layout: AppLayout,
 ) -> Option<Position> {
-    let max_lines = usize::from(app.config.current_line_count());
+    let area = layout.text;
+    // A short terminal may fit fewer lines than the configured count. Scroll as soon
+    // as the caret reaches the last visible line.
+    let max_lines = usize::from(area.height.saturating_sub(HEADER_HEIGHT));
     let changes = app.tracker.take_changes();
     let viewport = app
         .typing_view
         .update(&app.tracker, changes.layout_from, area.width, max_lines);
-    // a short text starts where a long one does, so that nothing moves from one test to the next
-    let height = max_lines as u16 + HEADER_HEIGHT;
-    let top = area.y + top_padding(height, area.height);
-    let bottom = area.bottom().min(top + height);
+    let top = area.y;
+    let bottom = area.bottom();
 
     let mut shown = app.typing_view.shown.take();
     let is_in_place = changes.layout_from.is_none()
@@ -247,7 +287,7 @@ pub fn render_changes(
         shown = None;
     }
     let header_area = Rect::new(area.x, top, area.width, 1).intersection(area);
-    let progress = Progress::of(app);
+    let progress = Progress::of(app, layout.track.height);
     let header_end = match shown {
         Some(shown) if progress.is_some() && shown.progress == progress => shown.header_end,
         _ => {
@@ -351,11 +391,13 @@ fn render_ghosts(
         return;
     }
     let colors = race_track::colors(theme);
-    let race = app.race.as_ref();
-    let racers = race.into_iter().flat_map(|race| &race.racers);
-    for ((ghost, racer), color) in ghosts.into_iter().zip(racers).zip(colors) {
+    for ((ghost, racer), color) in ghosts.into_iter().zip(&race.racers).zip(colors) {
         if let Some(position) = ghost {
-            let color = if racer.is_ghost { theme.fg() } else { color };
+            let color = if racer.is_ghost && !race.has_track {
+                theme.fg()
+            } else {
+                color
+            };
             canvas.tint(position.x, position.y, mix(theme.bg(), color, 0.3));
         }
     }
@@ -453,19 +495,37 @@ fn render_header(
 /// What this test is going to be about
 fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rect) -> u16 {
     let ink = Ink::new(theme.sub());
-    let language = if app.is_practice() {
-        "missed words".to_string()
-    } else {
-        app.config.test_language().to_lowercase()
-    };
     let end = match app.quote_source() {
         Some(source) => {
             // it is a sentence like the text below, so it must not look like the start of it
             let ink = Ink::new(mix(theme.sub(), theme.bg(), 0.35));
             let x = put_str(canvas, area.x, area, "from ", ink);
-            put_str(canvas, x, area, source, ink)
+            // Prefer the title to a cut-off author. Mark a title that still doesn't fit.
+            let room = usize::from(area.right() - x);
+            let caption = if source.width() <= room {
+                source
+            } else {
+                source.rsplit_once(", ").map_or(source, |(title, _)| title)
+            };
+            if caption.width() <= room {
+                put_str(canvas, x, area, caption, ink)
+            } else {
+                let shorter = Rect {
+                    width: area.width - 1,
+                    ..area
+                };
+                let x = put_str(canvas, x, shorter, caption, ink);
+                put_str(canvas, x, area, "…", ink)
+            }
         }
-        None => put_str(canvas, area.x, area, &language, ink),
+        None if app.is_practice() => put_str(canvas, area.x, area, "missed words", ink),
+        None => put_str(
+            canvas,
+            area.x,
+            area,
+            &app.config.test_language().to_lowercase(),
+            ink,
+        ),
     };
     let opponent = app.config.current_opponent().full_name();
     let name = match &app.race {
@@ -496,6 +556,7 @@ fn render_progress(
         count,
         wpm,
         standing,
+        clipped,
     } = progress;
     let mut text = [0; 64];
     let mut rest = &mut text[..];
@@ -505,8 +566,7 @@ fn render_progress(
         Mode::Time(secs) => write!(rest, "{count:<0$}", digits(secs)),
         Mode::Words(_) | Mode::Quote(_) => {
             let total = app.tracker.words.len();
-            let missing = digits(total).saturating_sub(digits(count));
-            write!(rest, "{count}/{total}{:missing$}", "")
+            write!(rest, "{count:>0$}/{total}", digits(total))
         }
     };
     let length = 64 - rest.len();
@@ -536,7 +596,9 @@ fn render_progress(
     } else {
         theme.sub()
     };
-    let standing = if race.has_track {
+    let standing = if race.has_track && clipped {
+        format!("{} of {}", ordinal(place), race.racers.len() + 1)
+    } else if race.has_track {
         ordinal(place)
     } else {
         format!("{lead:+}")
@@ -581,6 +643,18 @@ mod tests {
     }
 
     #[test]
+    fn only_short_finite_tests_use_fewer_than_the_requested_lines() {
+        let text = "日本 日本 日本 日本 日本";
+        let mut tracker = Tracker::new(text.into(), Mode::Words(5));
+        for (width, count) in [(8, 5), (10, 3), (30, 3)] {
+            assert_eq!(visible_lines(&tracker, 10, width), count);
+            assert_eq!(visible_lines(&tracker, 2, width), 2);
+        }
+        tracker.mode = Mode::Time(30);
+        assert_eq!(visible_lines(&tracker, 10, 30), 10);
+    }
+
+    #[test]
     fn test_words_wrap_together_with_their_space() {
         assert_eq!(lines("aaa bbb ccc", 8), ["aaa bbb ", "ccc"]);
         // the last word does not need any space after it
@@ -600,6 +674,22 @@ mod tests {
         // two bytes, but only one column each
         assert_eq!(lines("ñññ ñññ", 7), ["ñññ ñññ"]);
         assert_eq!(lines("日本 日本", 8), ["日本 ", "日本"]);
+    }
+
+    #[test]
+    fn a_test_that_fits_stays_still_through_its_last_letter() {
+        for lines in 2..=10 {
+            let text = "aaa ".repeat(lines);
+            let mut tracker = Tracker::new(text.trim_end().into(), Mode::Words(lines));
+            let mut view = TypingView::default();
+            for chr in text.trim_end().chars() {
+                let viewport = view.update(&tracker, None, 4, lines);
+                assert_eq!(viewport.first_line, 0);
+                assert_eq!(viewport.line_count, lines);
+                tracker.type_char(chr).unwrap();
+            }
+            assert!(tracker.check_completion());
+        }
     }
 
     #[test]

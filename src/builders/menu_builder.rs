@@ -388,15 +388,17 @@ fn build_race_menu(config: &Config) -> MenuContent {
 
 fn build_keys_menu(_config: &Config) -> MenuContent {
     let mut builder = MenuBuilder::new("Keys", MenuContext::Keys).informational();
-    for (idx, (title, keys)) in keymap().sections().enumerate() {
+    let describe = |about: &str, compact: Option<&str>, keys: String| {
+        let keys = if keys.is_empty() { "none" } else { &keys };
+        let mut item = MenuItem::info(about, keys);
+        item.description = compact.map(str::to_owned);
+        item
+    };
+    for (idx, (title, keys)) in keymap().sections_with(describe).enumerate() {
         if idx > 0 {
             builder = builder.info("", "");
         }
-        builder = builder.info("", title);
-        for (about, keys) in keys {
-            let keys = if keys.is_empty() { "none" } else { &keys };
-            builder = builder.info(about, keys);
-        }
+        builder = builder.info("", title).items(keys);
     }
     builder.build()
 }

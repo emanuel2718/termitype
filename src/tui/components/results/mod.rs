@@ -17,9 +17,7 @@ pub use graph::describe_test;
 
 /// Renders the results as they are `reveal` of the way through their animation
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, layout: ResultsLayout, reveal: f64) {
-    if let Some(area) = layout.title {
-        title::render(frame, app, theme, area);
-    }
+    title::render(frame, app, theme, layout.title);
     let area = layout.results;
     match app.config.current_results_variant() {
         ResultsVariant::Minimal => minimal::render(frame, app, theme, area, reveal),
@@ -27,4 +25,106 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, layout: ResultsLayout
         ResultsVariant::Neofetch => neofetch::render(frame, app, theme, area),
     }
     footer::render(frame, app, theme, layout.hints);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        app::Record,
+        config::{Config, Mode, Setting},
+        constants::APP_NAME,
+        system,
+        tui::{helpers::width, layout::create_results_layout, motion::ease_out, screen::Screen},
+    };
+    use std::time::{Duration, Instant};
+
+    fn result() -> App {
+        let mut config = Config::default();
+        config.change_ascii_art("Apple".into());
+        if config.is_enabled(Setting::ShowHostname) {
+            config.toggle(&Setting::ShowHostname).unwrap();
+        }
+        let mut app = App::new(&config);
+        // 300 keystrokes in 30 seconds, with the exact end time of a timed test.
+        let text = "type ".repeat(59) + "words";
+        app.tracker.reset(text.clone(), Mode::Time(30));
+        for c in text.chars() {
+            app.tracker.type_char(c).unwrap();
+        }
+        app.tracker.start_time = Some(Instant::now() - Duration::from_secs(30));
+        app.tracker.complete();
+        assert_eq!(app.tracker.wpm(), 120.0);
+        app
+    }
+
+    #[test]
+    fn minimal_fades_the_final_number_in_place() {
+        let app = result();
+        let theme = crate::theme::theme_manager()
+            .get_theme("Serika Dark")
+            .unwrap();
+        for (cols, rows) in [(35, 8), (80, 24), (81, 25)] {
+            let mut screen = Screen::new(cols, rows);
+            let area = create_results_layout(screen.area()).results;
+            screen.draw(|frame| minimal::render(frame, &app, &theme, area, 1.0));
+            let finished = screen.buffer().clone();
+            for reveal in [0.0, 0.08, 0.47, 0.58, 0.86] {
+                screen.draw(|frame| minimal::render(frame, &app, &theme, area, reveal));
+                let expected = theme.faded(1.0 - ease_out(reveal)).main();
+                for pos in area.positions() {
+                    let cell = &screen.buffer()[pos];
+                    assert_eq!(cell.symbol(), finished[pos].symbol(), "{reveal} at {pos}");
+                    if finished[pos].fg == theme.main() && cell.symbol() != " " {
+                        assert_eq!(cell.fg, expected);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn neofetch_adds_the_record_without_moving_the_text_or_art() {
+        let mut app = result();
+        let theme = Theme::fallback();
+        for (cols, rows) in [(35, 8), (46, 9), (47, 9), (46, 28), (80, 24), (97, 33)] {
+            let mut screen = Screen::new(cols, rows);
+            let area = create_results_layout(screen.area()).results;
+            app.record = None;
+            screen.draw(|frame| neofetch::render(frame, &app, &theme, area));
+            let before = screen.buffer().clone();
+            let wpm = |screen: &Screen| {
+                (area.y..area.bottom())
+                    .find_map(|y| {
+                        let line: String = (0..cols)
+                            .map(|x| screen.buffer()[(x, y)].symbol())
+                            .collect();
+                        let (art, rest) = line.split_once("WPM: 120")?;
+                        Some((width(art), y, rest.trim().to_string()))
+                    })
+                    .unwrap()
+            };
+            let (left, row, _) = wpm(&screen);
+            // A longer username can displace the picture even without the annotation.
+            if cols == 46 && rows == 9 && width(&system::facts().user) + 1 + width(APP_NAME) <= 22 {
+                assert!(left >= cols / 2);
+            }
+            for (previous, label) in [(Some(72), "▲ 48"), (Some(140), "best 140"), (None, "first")]
+            {
+                app.record = Some(Record { wpm: 120, previous });
+                screen.draw(|frame| neofetch::render(frame, &app, &theme, area));
+                let (x, y, note) = wpm(&screen);
+                assert_eq!((x, y), (left, row), "{cols}×{rows}");
+                assert!(note.starts_with(label), "{cols}×{rows} {note}");
+                if cols == 80 && previous == Some(72) {
+                    assert_eq!(note, "▲ 48 new best");
+                }
+                for y in area.y..area.bottom() {
+                    for x in 0..left {
+                        assert_eq!(screen.buffer()[(x, y)], before[(x, y)], "{cols}×{rows}");
+                    }
+                }
+            }
+        }
+    }
 }

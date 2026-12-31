@@ -15,7 +15,8 @@ use crate::{
     },
     theme::Theme,
     tui::{
-        helpers::{fill, put, put_right, width},
+        helpers::{fill, put, put_centered, put_right, put_shortened, width},
+        layout::centered_rect,
         screen::{Canvas, Frame, Ink},
     },
 };
@@ -56,10 +57,14 @@ pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
         area = below(area, if area.height >= 30 { 3 } else { 2 });
     }
 
-    let side_width = match area.width {
-        100.. => 30,
-        MIN_WIDTH_FOR_TWO.. => 23,
-        _ => 0,
+    // Let the side panel grow only after the keyboard fits at a pitch of seven. Widening
+    // the panel all at once would make the keys shrink as the window grows.
+    let side_width = if area.width >= MIN_WIDTH_FOR_TWO {
+        area.width
+            .saturating_sub(Board::width(7) + GAP)
+            .clamp(23, 30)
+    } else {
+        0
     };
     let main = Rect {
         width: if side_width > 0 {
@@ -116,8 +121,9 @@ struct Board {
 impl Board {
     /// As large as possible, but the list below it is more important
     fn for_space(area: Rect) -> Option<Self> {
-        let width = |pitch| 9 * pitch + Self::width_of_key(pitch);
-        let pitch = (3..=8).rev().find(|pitch| width(*pitch) <= area.width)?;
+        let pitch = (3..=8)
+            .rev()
+            .find(|pitch| Self::width(*pitch) <= area.width)?;
         let list = match area.height {
             26.. => 8,
             16.. => 7,
@@ -151,6 +157,10 @@ impl Board {
         pitch - if pitch >= 7 { 2 } else { 1 }
     }
 
+    const fn width(pitch: u16) -> u16 {
+        9 * pitch + Self::width_of_key(pitch)
+    }
+
     const fn height(self) -> u16 {
         let fingers = if self.fingers > 0 {
             self.fingers + 1
@@ -162,12 +172,13 @@ impl Board {
 
     /// The more a key costs, the more color it has
     fn render(self, frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect, picked: &KeyCost) {
+        let area = centered_rect(Self::width(self.pitch), area.height, area);
         let key_width = Self::width_of_key(self.pitch);
         let keys = &stats.report.keys;
         let highest = keys.iter().map(|key| key.gain).fold(0.0, f64::max);
         for (row, (letters, start)) in (0..).zip(KEYBOARD) {
             let y = area.y + row * (self.rows + self.gap);
-            let start = area.x + (start * f64::from(self.pitch)) as u16;
+            let start = area.x + (start * f64::from(self.pitch)).round() as u16;
             for (idx, letter) in (0..).zip(letters.chars()) {
                 let x = start + idx * self.pitch;
                 let cost = keys.iter().find(|key| key.letter == letter);
@@ -191,7 +202,7 @@ impl Board {
                 };
                 let ink = Ink::new(ink);
                 let ink = if gain.is_some() { ink.bold() } else { ink };
-                let pad = u16::from(key_width >= 3);
+                let pad = (key_width - 1) / 2;
                 frame.put(x + pad, y, letter, ink);
                 if let Some(gain) = gain.filter(|_| self.rows >= 2 && key_width >= 3) {
                     let text = match key_width {
@@ -199,9 +210,8 @@ impl Board {
                         _ if gain < 9.95 => format!("{gain:.1}"),
                         _ => format!("{gain:.0}"),
                     };
-                    let x = x + u16::from(key_width >= 4);
-                    let style = Style::new().fg(ink.fg);
-                    put_on(frame, x, y + self.rows - 1, &text, style);
+                    let row = Rect::new(x, y + self.rows - 1, key_width, 1);
+                    put_centered(frame, row, &text, ink.fg);
                 }
             }
         }
@@ -226,10 +236,10 @@ impl Board {
             for x in x..end {
                 frame.put(x, y, '─', Ink::new(theme.faint()));
             }
-            let mut y = y + 1;
+            let mut row = Rect::new(x, y + 1, end - x, 1);
             if self.fingers == 3 {
-                put(frame, x, y, end, name, theme.sub());
-                y += 1;
+                put_centered(frame, row, name, theme.sub());
+                row.y += 1;
             }
             let style = if speed.is_some() && speed == slowest {
                 Style::new().fg(theme.fg()).bold()
@@ -238,14 +248,7 @@ impl Board {
             } else {
                 Style::new().fg(theme.sub())
             };
-            put(
-                frame,
-                x,
-                y,
-                end,
-                &describe(speed, super::describe_wpm),
-                style,
-            );
+            put_centered(frame, row, &describe(speed, super::describe_wpm), style);
             x += columns * self.pitch;
         }
     }
@@ -271,11 +274,6 @@ fn readable_on(theme: &Theme, color: Color) -> Color {
         }
         _ => background,
     }
-}
-
-/// Leaves the background as it is
-fn put_on(frame: &mut Frame, x: u16, y: u16, text: &str, style: Style) {
-    put(frame, x, y, x + width(text), text, style);
 }
 
 /// All there is to know about a key
@@ -337,7 +335,11 @@ fn render_key(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect, key: 
     }
     for (y, (label, value)) in (area.y + 1..area.bottom()).zip(rows) {
         let x = put(frame, area.x, y, area.right(), label, theme.sub());
-        put_right(frame, x + 1, y, area.right(), &value, theme.fg());
+        if x + 1 + width(&value) <= area.right() {
+            put_right(frame, x + 1, y, area.right(), &value, theme.fg());
+        } else {
+            put_shortened(frame, x + 1, y, area.right(), &value, theme.fg());
+        }
     }
 }
 
@@ -428,6 +430,37 @@ fn render_pairs(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_keyboard_and_its_key_labels_are_centered() {
+        use crate::tui::screen::Screen;
+        let theme = Theme::fallback();
+        let mut stats = Stats::default();
+        let key = KeyCost {
+            letter: 'p',
+            gain: 1.2,
+            miss_rate: 0.1,
+            miss_rate_before: None,
+            wait: None,
+        };
+        stats.report.keys.push(key);
+        for width in 29..=78 {
+            let mut screen = Screen::new(width, 30);
+            let area = screen.area();
+            let board = Board::for_space(area).unwrap();
+            screen.draw(|frame| board.render(frame, &stats, &theme, area, &key));
+            let edge = |letter| {
+                (0..width)
+                    .find(|x| screen.buffer()[(*x, 0)].symbol() == letter)
+                    .unwrap()
+            };
+            let cap = Board::width_of_key(board.pitch);
+            let pad = (cap - 1) / 2;
+            let left = edge("q") - pad;
+            let right = width - edge("p") - (cap - pad);
+            assert!(left.abs_diff(right) <= 1, "{width}");
+        }
+    }
 
     #[test]
     fn test_the_keyboard_leaves_space_for_the_list() {

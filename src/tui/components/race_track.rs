@@ -5,7 +5,6 @@
 
 use crate::{
     app::App,
-    common::color::difference,
     race::ordinal,
     theme::Theme,
     tui::{
@@ -15,7 +14,7 @@ use crate::{
 };
 use ratatui::{layout::Rect, style::Color};
 
-pub const MAX_RACERS: usize = 4;
+pub use crate::race::MAX_RACERS;
 
 const NAME_WIDTH: u16 = 9;
 const VALUE_WIDTH: u16 = 9;
@@ -34,64 +33,9 @@ struct Shown {
     heads: [u16; MAX_RACERS + 1],
 }
 
-/// How different two colors have to be to tell lanes apart
-const MIN_DIFFERENCE: u32 = 80 * 80;
-
-/// A color for each of the racers. Yours is the main one of the theme, so the others are those
-/// that look the least like it and like each other. Some themes only have two or three colors, and
-/// then the others are made up from the main one.
+/// The same colors mark each opponent's position in the text.
 pub fn colors(theme: &Theme) -> [Color; MAX_RACERS] {
-    let own = [
-        theme.info(),
-        theme.success(),
-        theme.warning(),
-        theme.palette(5),
-        theme.palette(6),
-        theme.palette(10),
-        theme.palette(12),
-        theme.palette(13),
-    ];
-    let rotated = rotate(theme.main());
-    let mut taken = [theme.main(); MAX_RACERS + 1];
-    for count in 1..=MAX_RACERS {
-        let distance = |color: &Color| {
-            let distances = taken[..count]
-                .iter()
-                .map(|other| difference(*other, *color));
-            distances.min().unwrap_or(0)
-        };
-        let furthest = |colors: &[Color]| colors.iter().copied().max_by_key(distance);
-        taken[count] = furthest(&own)
-            .filter(|color| distance(color) >= MIN_DIFFERENCE)
-            .or_else(|| furthest(&rotated))
-            .unwrap_or(theme.sub());
-    }
-    std::array::from_fn(|idx| taken[idx + 1])
-}
-
-/// Other hues that are about as bright and as colorful
-fn rotate(color: Color) -> [Color; 5] {
-    let Color::Rgb(r, g, b) = color else {
-        return [
-            Color::Cyan,
-            Color::Magenta,
-            Color::Green,
-            Color::Blue,
-            Color::Yellow,
-        ];
-    };
-    let (low, high) = (r.min(g).min(b), r.max(g).max(b));
-    // there is nothing to rotate in a gray, and little to see if it is dark
-    let high = high.max(200);
-    let low = low.min(high / 4);
-    let middle = low + (high - low) / 2;
-    [
-        Color::Rgb(low, high, middle),
-        Color::Rgb(high, low, middle),
-        Color::Rgb(middle, low, high),
-        Color::Rgb(low, middle, high),
-        Color::Rgb(high, middle, low),
-    ]
+    theme.racers()
 }
 
 /// Renders all of the lanes
@@ -133,7 +77,6 @@ pub fn render_changes(canvas: &mut impl Canvas, app: &mut App, theme: &Theme, ar
         let racer = idx.checked_sub(1).map(|idx| &race.racers[idx]);
         let color = match racer {
             None => theme.main(),
-            Some(racer) if racer.is_ghost => theme.fg(),
             Some(_) => colors[idx - 1],
         };
         let lane = Rect::new(area.x + NAME_WIDTH, y, lane_width, 1);
@@ -199,7 +142,10 @@ fn put(canvas: &mut impl Canvas, x: u16, y: u16, text: &str, ink: Ink) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::theme::{available_themes, theme_manager};
+    use crate::{
+        common::color::{contrast, difference},
+        theme::{available_themes, theme_manager},
+    };
 
     #[test]
     fn test_lanes_can_be_told_apart_in_every_theme() {
@@ -208,6 +154,8 @@ mod tests {
             let colors = colors(&theme);
             let main = theme.main();
             for (idx, color) in colors.iter().enumerate() {
+                let ratio = contrast(*color, theme.background());
+                assert!(ratio >= 3.0, "{name}: {color} has contrast {ratio}");
                 let others = colors[..idx].iter().chain([&main]).copied();
                 let closest = others.map(|other| difference(other, *color)).min().unwrap();
                 assert!(

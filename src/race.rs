@@ -14,6 +14,9 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering::Equal, time::Duration};
 
+/// A colony can include your best run, a rival and two bots.
+pub const MAX_RACERS: usize = 4;
+
 /// The screen does not have to follow every single letter of every racer
 const MIN_INTERVAL: Duration = Duration::from_millis(40);
 

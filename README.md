@@ -152,7 +152,7 @@ These only count for one session. To keep a setting, change it in the menu or in
 | `--ascii <ASCII>`                              | The ASCII art of the `Neofetch` results. [`Speed`](#ascii-art) depends on how fast you are |
 | `--cursor <STYLE>`                             | beam, block, underline, blinking-beam, blinking-block or blinking-underline                |
 | `--results <STYLE>`                            | graph, neofetch or minimal                                                                 |
-| `--lines <COUNT>`                              | Number of visible text lines, 1 to 10                                                      |
+| `--lines <COUNT>`                              | Maximum visible lines of text, 1 to 10                                                     |
 | `--hide-live-wpm`, `--show-live-wpm`           | Whether to show your speed during the test                                                 |
 | `--hide-notifications`, `--show-notifications` | Whether to show notifications                                                              |
 | `--hide-hostname`, `--show-hostname`           | Whether the `Neofetch` results show the name of your computer                              |

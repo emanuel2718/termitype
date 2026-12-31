@@ -9,7 +9,8 @@ use crate::{
             chart::{self, Mark},
             digits::{self, Size},
         },
-        helpers::{put, put_right, width},
+        helpers::{put, put_right, put_shortened, width},
+        layout::centered_rect,
         motion::ease_out,
         screen::Frame,
     },
@@ -18,25 +19,40 @@ use ratatui::{layout::Rect, style::Style};
 
 /// Space for three large digits
 const NUMBERS_WIDTH: u16 = 25;
+/// Labels above two numbers, when they fit better side by side
+const ROW_HEIGHT: u16 = 1 + Size::Small.height();
 
 /// ResultsVariant::Graph
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f64) {
     let summary = app.tracker.summary();
     let reveal = ease_out(reveal);
-    let mark = app
-        .record
-        .and_then(|record| record.previous)
-        .map(|previous| Mark {
-            wpm: f64::from(previous),
-            label: "best",
-        });
-
-    let stats_height = if area.height >= 9 { 3 } else { 0 };
-    let mut main = Rect {
-        height: (area.height - stats_height).min(18),
-        ..area
+    // Use the best we already know while saving, so a high mark doesn't
+    // rescale the chart on the second frame. The saved record takes precedence.
+    let previous = match app.record {
+        Some(record) => record.previous,
+        None if app.is_saving_result() => app.best_wpm(),
+        None => None,
     };
-    let is_wide = area.width >= 64 && main.height >= 9;
+    let mark = previous.map(|previous| Mark {
+        wpm: f64::from(previous),
+        label: "best",
+    });
+
+    let stats_height = if area.height >= ROW_HEIGHT + 4 { 3 } else { 0 };
+    let mut height = (area.height - stats_height).min(18);
+    let is_wide = area.width >= 64 && height >= 9;
+    if !is_wide && height < ROW_HEIGHT + 1 + chart::MIN_HEIGHT {
+        height = ROW_HEIGHT + 1;
+    }
+    // The shortest windows only show the numbers. Center those without counting
+    // the empty row where a record might appear.
+    let content = if stats_height == 0 {
+        ROW_HEIGHT
+    } else {
+        height + stats_height
+    };
+    let area = centered_rect(area.width, content, frame.area()).clamp(area);
+    let main = Rect { height, ..area };
     let mut has_standings = false;
     let chart_area = if is_wide {
         has_standings = render_numbers(frame, app, theme, main, &summary, reveal);
@@ -46,10 +62,8 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
             ..main
         }
     } else {
-        let height = render_number_row(frame, app, theme, main, &summary, reveal) + 1;
-        if main.height < height + chart::MIN_HEIGHT {
-            main.height = height.min(main.height);
-        }
+        render_number_row(frame, app, theme, main, &summary, reveal);
+        let height = ROW_HEIGHT + 1;
         Rect {
             y: main.y + height,
             height: main.height.saturating_sub(height),
@@ -81,7 +95,7 @@ fn render_numbers(
     reveal: f64,
 ) -> bool {
     let end = area.x + NUMBERS_WIDTH;
-    let size = if area.height >= 12 {
+    let size = if area.height >= 12 && count(summary.wpm, 1.0) < 1000 {
         Size::Large
     } else {
         Size::Small
@@ -152,7 +166,7 @@ pub fn describe_race(app: &App, wpm: f64) -> Option<String> {
     }
 }
 
-/// The same side by side. Returns the height
+/// The same side by side, with room for the record when it fits
 fn render_number_row(
     frame: &mut Frame,
     app: &App,
@@ -160,27 +174,41 @@ fn render_number_row(
     area: Rect,
     summary: &Summary,
     reveal: f64,
-) -> u16 {
-    let wpm_width = digits::width(count(summary.wpm, 1.0), Size::Small);
-    let x = area.x + wpm_width.max(3) + 4;
-    put(frame, area.x, area.y, area.right(), "wpm", theme.sub());
-    render_wpm(
-        frame,
-        area.x,
-        area.y + 1,
-        theme,
-        summary,
-        Size::Small,
-        reveal,
-    );
+) {
+    let wpm = count(summary.wpm, 1.0);
+    let acc_width = digits::width((summary.accuracy * 100.0).floor() as u32, Size::Small) + 2;
+    let mut wpm_width = digits::width(wpm, Size::Small);
+    let plain = wpm_width + acc_width >= area.width;
+    if plain {
+        wpm_width = width(&wpm.to_string()).max(3);
+    }
+    let gap = (area.width - wpm_width - acc_width).min(4);
+    let numbers = wpm_width + gap + acc_width;
+    let left = centered_rect(numbers, area.height, frame.area())
+        .clamp(area)
+        .x;
+    let bottom = area.y + ROW_HEIGHT - 1;
+    put(frame, left, area.y, area.right(), "wpm", theme.sub());
+    if plain {
+        let text = count(summary.wpm, reveal).to_string();
+        put(frame, left, bottom, area.right(), &text, theme.main());
+    } else {
+        render_wpm(frame, left, area.y + 1, theme, summary, Size::Small, reveal);
+    }
+    let x = left + wpm_width + gap;
     put(frame, x, area.y, area.right(), "acc", theme.sub());
     render_accuracy(frame, x, area.y + 1, theme, summary, reveal);
-    let after_accuracy = x + digits::width(100, Size::Small) + 6;
-    if after_accuracy + 16 <= area.right() {
-        let y = area.y + Size::Small.height();
-        render_record(frame, theme, after_accuracy, y, area.right(), app.record);
+    // The record arrives after the first frame. Give it the row below the numbers
+    // when it would otherwise push them out of the center.
+    if let Some((text, style)) = describe_record(theme, app.record) {
+        let after = left + numbers + 4;
+        if after + width(&text) <= area.right() {
+            put(frame, after, bottom, area.right(), &text, style);
+        } else {
+            let row = centered_rect(width(&text), 1, frame.area()).clamp(area);
+            put(frame, row.x, bottom + 1, row.right(), &text, style);
+        }
     }
-    1 + Size::Small.height()
 }
 
 fn count(value: f64, reveal: f64) -> u32 {
@@ -215,7 +243,7 @@ fn render_accuracy(
     put(frame, x + 1, y + 2, x + 2, "%", theme.main());
 }
 
-fn render_record(
+pub(super) fn render_record(
     frame: &mut Frame,
     theme: &Theme,
     x: u16,
@@ -223,23 +251,43 @@ fn render_record(
     end: u16,
     record: Option<Record>,
 ) {
-    if let Some((text, style)) = describe_record(theme, record) {
-        put(frame, x, y, end, &text, style);
+    if let Some(record) = record {
+        let room = end.saturating_sub(x);
+        let (text, style) = record_label(theme, record, room);
+        if width(&text) <= room {
+            put(frame, x, y, end, &text, style);
+        }
     }
 }
 
 /// How the result compares to the best one so far
 pub fn describe_record(theme: &Theme, record: Option<Record>) -> Option<(String, Style)> {
-    let record = record?;
+    record.map(|record| record_label(theme, record, u16::MAX))
+}
+
+fn record_label(theme: &Theme, record: Record, room: u16) -> (String, Style) {
     let calm = Style::new().fg(theme.sub());
-    Some(match record.previous {
+    match record.previous {
         Some(previous) if record.is_beaten() => {
             let style = Style::new().fg(theme.success()).bold();
-            (format!("▲ {} new best", record.wpm - previous), style)
+            let mut gain = format!("▲ {}", record.wpm - previous);
+            if width(&gain) + width(" new best") <= room {
+                gain.push_str(" new best");
+            }
+            (gain, style)
         }
-        Some(previous) => (format!("best {previous}"), calm),
+        Some(previous) => {
+            let best = format!("best {previous}");
+            let text = if width(&best) <= room {
+                best
+            } else {
+                format!("pb {previous}")
+            };
+            (text, calm)
+        }
+        None if room < width("first result") => ("first".to_string(), calm),
         None => ("first result".to_string(), calm),
-    })
+    }
 }
 
 /// The settings of the test and what else there is to know, as far as there is space for it
@@ -284,14 +332,15 @@ fn render_stats(
     while visible > 1 && total(visible) + 3 * (visible as u16 - 1) > area.width {
         visible -= 1;
     }
-    let gaps = area.width.saturating_sub(total(visible));
-    let gap = gaps / (visible as u16 - 1).max(1);
-
-    let mut x = area.x;
-    for ((label, value), width) in stats.iter().zip(&widths).take(visible) {
+    // Share the remainder across the gaps so the last column reaches the right edge.
+    let slack = area.width.saturating_sub(total(visible));
+    let gaps = (visible as u16 - 1).max(1);
+    let mut used = 0;
+    for (idx, ((label, value), width)) in stats.iter().zip(&widths).take(visible).enumerate() {
+        let x = area.x + used + slack * idx as u16 / gaps;
         put(frame, x, area.y, area.right(), label, theme.sub());
-        put(frame, x, area.y + 1, area.right(), value, theme.fg());
-        x += width + gap;
+        put_shortened(frame, x, area.y + 1, area.right(), value, theme.fg());
+        used += width;
     }
 }
 
@@ -316,4 +365,66 @@ pub fn describe_test(app: &App) -> String {
         }
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{config::Config, tui::screen::Screen};
+
+    #[test]
+    fn stats_use_both_edges_even_when_the_gaps_are_uneven() {
+        let app = App::new(&Config::default());
+        let theme = Theme::fallback();
+        let summary = Summary::default();
+        for width in 70..=80 {
+            let mut screen = Screen::new(width + 6, 4);
+            let area = Rect::new(3, 1, width, 2);
+            screen.draw(|frame| render_stats(frame, &app, &theme, area, &summary, None));
+            let labels: String = (area.x..area.right())
+                .map(|x| screen.buffer()[(x, area.y)].symbol())
+                .collect();
+            assert!(
+                labels.starts_with("test") && labels.ends_with("time"),
+                "{labels}"
+            );
+        }
+    }
+
+    #[test]
+    fn compact_numbers_fit_and_are_centered() {
+        let mut app = App::new(&Config::default());
+        let theme = Theme::fallback();
+        let mut screen = Screen::new(35, 8);
+        for wpm in [9.0, 72.0, 116.0, 1200.0, 12345.0] {
+            let summary = Summary {
+                wpm,
+                accuracy: 1.0,
+                ..Summary::default()
+            };
+            let area = Rect::new(2, 2, 31, ROW_HEIGHT);
+            app.record = None;
+            screen.draw(|frame| render_number_row(frame, &app, &theme, area, &summary, 1.0));
+            let at = |text: &str, y| {
+                (0..35)
+                    .find(|&x| screen.buffer()[(x, y)].symbol() == text)
+                    .unwrap()
+            };
+            let left = at("w", area.y);
+            let right = 34 - at("%", area.bottom() - 1);
+            assert!(
+                left >= 2 && right >= 2 && left.abs_diff(right) <= 1,
+                "{wpm}"
+            );
+            let before = screen.buffer().clone();
+            app.record = Some(Record {
+                wpm: wpm as u16,
+                previous: Some(72),
+            });
+            screen.draw(|frame| render_number_row(frame, &app, &theme, area, &summary, 1.0));
+            for pos in area.positions() {
+                assert_eq!(screen.buffer()[pos], before[pos], "{wpm}");
+            }
+        }
+    }
 }

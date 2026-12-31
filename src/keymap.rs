@@ -202,6 +202,8 @@ struct Binding {
     keys: &'static str,
     /// What it does, for the list of keys
     about: &'static str,
+    /// Only used if the full description would be cut off.
+    compact: Option<&'static str>,
     /// Where it does what
     actions: &'static [(&'static [InputContext], Action)],
 }
@@ -216,6 +218,7 @@ const fn binding(
         name,
         keys,
         about,
+        compact: None,
         actions,
     }
 }
@@ -237,35 +240,35 @@ const LISTS: &[InputContext] = &[MENU, SEARCH];
 static SECTIONS: [Section; 7] = [
     Section { name: "", title: "Anywhere", is_for_typing: true, bindings: &[
         binding("quit", "ctrl+c ctrl+z", "Quit", &[(&CONTEXTS, Action::Quit)]),
-        binding("toggle_menu", "ctrl+space", "Open or close menu", &[(&CONTEXTS, Action::MenuToggle)]),
-        binding("stats", "ctrl+s", "Open or close stats", &[(&CONTEXTS, Action::StatsToggle)]),
-        binding("leaderboard", "ctrl+l", "Open or close leaderboard", &[(&CONTEXTS, Action::LeaderboardToggle)]),
+        binding("toggle_menu", "ctrl+space", "Open or close menu", &[(&CONTEXTS, Action::MenuToggle)]).compact("Toggle menu"),
+        binding("stats", "ctrl+s", "Open or close stats", &[(&CONTEXTS, Action::StatsToggle)]).compact("Toggle stats"),
+        binding("leaderboard", "ctrl+l", "Open or close leaderboard", &[(&CONTEXTS, Action::LeaderboardToggle)]).compact("Leaderboard"),
         binding("random_theme", "ctrl+t", "Random theme", &[(&CONTEXTS, Action::RandomizeTheme)]),
     ]},
     Section { name: "test", title: "Test", is_for_typing: true, bindings: &[
         binding("next_test", "tab", "Next test", &[(TEST_AND_RESULTS, Action::Restart)]),
         binding("menu", "esc", "Open the menu", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Root))]),
-        binding("commands", "ctrl+p", "Search for a command", &[(TEST_AND_RESULTS, Action::CommandPaletteOpen)]),
-        binding("race", "ctrl+r", "Choose who to race", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Race))]),
-        binding("previous_mode", "left", "Previous kind of test", &[(&[Idle], Action::SwitchMode(false))]),
-        binding("next_mode", "right", "Next kind of test", &[(&[Idle], Action::SwitchMode(true))]),
+        binding("commands", "ctrl+p", "Search for a command", &[(TEST_AND_RESULTS, Action::CommandPaletteOpen)]).compact("Commands"),
+        binding("race", "ctrl+r", "Choose who to race", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Race))]).compact("Pick opponent"),
+        binding("previous_mode", "left", "Previous kind of test", &[(&[Idle], Action::SwitchMode(false))]).compact("Previous mode"),
+        binding("next_mode", "right", "Next kind of test", &[(&[Idle], Action::SwitchMode(true))]).compact("Next mode"),
         binding("longer", "up", "Longer test", &[(&[Idle], Action::CycleNextLength)]),
         binding("shorter", "down", "Shorter test", &[(&[Idle], Action::CyclePreviousLength)]),
         // most terminals send ctrl+h for ctrl+backspace
-        binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Typing], Action::BackspaceWord)]),
+        binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Typing], Action::BackspaceWord)]).compact("Delete word"),
     ]},
     Section { name: "results", title: "Results", is_for_typing: false, bindings: &[
-        binding("repeat", "r R", "Repeat the test", &[(&[Completed], Action::Redo)]),
-        binding("practice", "p", "Practice missed words", &[(&[Completed], Action::PracticeMissedWords)]),
-        binding("copy", "c", "Copy the result", &[(&[Completed], Action::CopyResult)]),
+        binding("repeat", "r R", "Repeat the test", &[(&[Completed], Action::Redo)]).compact("Repeat test"),
+        binding("practice", "p", "Practice missed words", &[(&[Completed], Action::PracticeMissedWords)]).compact("Missed words"),
+        binding("copy", "c", "Copy the result", &[(&[Completed], Action::CopyResult)]).compact("Copy result"),
         binding("next_test", "N", "Next test", &[(&[Completed], Action::Restart)]),
         binding("previous_view", "left", "Previous view", &[(&[Completed], Action::CyclePreviousResult)]),
         binding("next_view", "right", "Next view", &[(&[Completed], Action::CycleNextResult)]),
         binding("graph", "g", "Graph", &[(&[Completed], Action::SetResultVariant(ResultsVariant::Graph))]),
         binding("neofetch", "n", "Neofetch", &[(&[Completed], Action::SetResultVariant(ResultsVariant::Neofetch))]),
         binding("minimal", "m", "Minimal", &[(&[Completed], Action::SetResultVariant(ResultsVariant::Minimal))]),
-        binding("next_art", "up", "Next ASCII art", &[(&[Completed], Action::CycleNextArt)]),
-        binding("previous_art", "down", "Previous ASCII art", &[(&[Completed], Action::CyclePreviousArt)]),
+        binding("next_art", "up", "Next ASCII art", &[(&[Completed], Action::CycleNextArt)]).compact("Next art"),
+        binding("previous_art", "down", "Previous ASCII art", &[(&[Completed], Action::CyclePreviousArt)]).compact("Previous art"),
         binding("quit", "q", "Quit", &[(&[Completed], Action::Quit)]),
     ]},
     Section { name: "stats", title: "Stats", is_for_typing: false, bindings: &[
@@ -274,17 +277,17 @@ static SECTIONS: [Section; 7] = [
         binding("next_page", "right tab", "Next page", &[(&[Stats], Action::StatsPage(true))]),
         binding("previous_key", "up", "Previous key", &[(&[Stats], Action::StatsKey(false))]),
         binding("next_key", "down", "Next key", &[(&[Stats], Action::StatsKey(true))]),
-        binding("date", "r", "Filter by date", &[(&[Stats], Action::StatsFilter(FilterPart::Range, true))]),
-        binding("date_back", "R", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Range, false))]),
-        binding("length", "m", "Filter by test length", &[(&[Stats], Action::StatsFilter(FilterPart::Length, true))]),
-        binding("length_back", "M", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Length, false))]),
-        binding("language", "l", "Filter by language", &[(&[Stats], Action::StatsFilter(FilterPart::Language, true))]),
-        binding("language_back", "L", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Language, false))]),
-        binding("sort", "s", "Sort keys and words", &[(&[Stats], Action::StatsOrder)]),
+        binding("date", "r", "Filter by date", &[(&[Stats], Action::StatsFilter(FilterPart::Range, true))]).compact("Next period"),
+        binding("date_back", "R", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Range, false))]).compact("Prev period"),
+        binding("length", "m", "Filter by test length", &[(&[Stats], Action::StatsFilter(FilterPart::Length, true))]).compact("Next length"),
+        binding("length_back", "M", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Length, false))]).compact("Prev length"),
+        binding("language", "l", "Filter by language", &[(&[Stats], Action::StatsFilter(FilterPart::Language, true))]).compact("Next language"),
+        binding("language_back", "L", "The same backwards", &[(&[Stats], Action::StatsFilter(FilterPart::Language, false))]).compact("Prev language"),
+        binding("sort", "s", "Sort keys and words", &[(&[Stats], Action::StatsOrder)]).compact("Sort"),
     ]},
     Section { name: "leaderboard", title: "Leaderboard", is_for_typing: false, bindings: &[
         binding("close", "esc q", "Close", &[(&[Leaderboard], Action::LeaderboardClose)]),
-        binding("up", "up k", "Previous result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Up))]),
+        binding("up", "up k", "Previous result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Up))]).compact("Prev result"),
         binding("down", "down j", "Next result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Down))]),
         binding("page_up", "pageup", "Page up", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::PageUp))]),
         binding("page_down", "pagedown", "Page down", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::PageDown))]),
@@ -312,8 +315,8 @@ static SECTIONS: [Section; 7] = [
         binding("last", "end", "Last item", &[(&[Palette], Action::PaletteNav(MenuMotion::End))]),
         binding("select", "enter ctrl+y", "Select", &[(&[Palette], Action::PaletteSelect)]),
         binding("back", "esc", "Go back", &[(&[Palette], Action::PaletteBack)]),
-        binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Palette], Action::PaletteDeleteWord)]),
-        binding("clear", "ctrl+u", "Delete the search", &[(&[Palette], Action::PaletteClear)]),
+        binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Palette], Action::PaletteDeleteWord)]).compact("Delete word"),
+        binding("clear", "ctrl+u", "Delete the search", &[(&[Palette], Action::PaletteClear)]).compact("Clear search"),
     ]},
 ];
 
@@ -399,6 +402,11 @@ impl UserKeys {
 }
 
 impl Binding {
+    const fn compact(mut self, label: &'static str) -> Self {
+        self.compact = Some(label);
+        self
+    }
+
     /// Whether there is a place where both of them do something
     fn is_next_to(&self, other: &Self) -> bool {
         let places = |binding: &'static [(&'static [InputContext], Action)]| {
@@ -517,12 +525,20 @@ impl KeyMap {
 
     /// The title of each section, and what there is in it with its keys
     pub fn sections(&self) -> impl Iterator<Item = (&'static str, Vec<(&'static str, String)>)> {
+        self.sections_with(|about, _, keys| (about, keys))
+    }
+
+    /// Keep compact descriptions alongside the actions when building the menu.
+    pub(crate) fn sections_with<T>(
+        &self,
+        describe: impl Fn(&'static str, Option<&'static str>, String) -> T,
+    ) -> impl Iterator<Item = (&'static str, Vec<T>)> {
         let mut keys = self.keys.iter();
         SECTIONS.iter().map(move |section| {
             let bindings = keys.by_ref().take(section.bindings.len());
             let lines = bindings.map(|(binding, keys)| {
                 let keys: Vec<String> = keys.iter().map(Key::to_string).collect();
-                (binding.about, keys.join(" "))
+                describe(binding.about, binding.compact, keys.join(" "))
             });
             (section.title, lines.collect())
         })

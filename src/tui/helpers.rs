@@ -98,6 +98,21 @@ pub fn width(text: &str) -> u16 {
     u16::try_from(text.width()).unwrap_or(u16::MAX)
 }
 
+/// Fit the end of a text field without repeatedly measuring a long paste.
+pub(super) fn visible_tail(text: &str, columns: u16) -> &str {
+    let room = usize::from(columns);
+    let mut used = 0;
+    let mut start = text.len();
+    for (idx, chr) in text.char_indices().rev() {
+        used += UnicodeWidthChar::width(chr).unwrap_or(0);
+        if used > room {
+            break;
+        }
+        start = idx;
+    }
+    &text[start..]
+}
+
 /// Clears an area and gives it a color
 pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
     let area = area.intersection(frame.area());
@@ -153,7 +168,7 @@ impl Hint {
         width(&self.key) + 1 + width(self.label)
     }
 
-    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: Color, label: Color) {
+    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: impl Into<Style>, label: Color) {
         let end = x + self.width();
         let x = put(frame, x, y, end, &self.key, key) + 1;
         put(frame, x, y, end, self.label, label);
@@ -215,6 +230,14 @@ pub fn wrap_text(text: &str, max_width: u16) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_paste_keeps_the_last_complete_characters_in_view() {
+        let text = format!("{}中文7", "8".repeat(70_000));
+        assert_eq!(visible_tail(&text, 5), "中文7");
+        assert_eq!(visible_tail(&text, 4), "文7");
+        assert_eq!(visible_tail(&text, 0), "");
+    }
 
     #[test]
     fn test_wrap_text() {

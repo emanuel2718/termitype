@@ -13,8 +13,6 @@ use ratatui::layout::Rect;
 
 /// Legend, plot, mistakes, seconds
 pub const MIN_HEIGHT: u16 = 6;
-/// Columns on the left, for the numbers and a space
-const LABEL_WIDTH: u16 = 4;
 /// Dots in a cell
 const DOTS: (usize, usize) = (2, 4);
 
@@ -40,24 +38,26 @@ pub fn render(
     if area.height < MIN_HEIGHT || area.width < 20 {
         return;
     }
-    let plot = Rect {
-        x: area.x + LABEL_WIDTH,
-        y: area.y + 1,
-        width: area.width - LABEL_WIDTH,
-        height: area.height - 3,
-    };
-    render_legend(frame, theme, Rect { height: 1, ..plot });
-
+    render_legend(frame, theme, Rect { height: 1, ..area });
     let wpm: Vec<f64> = summary.snapshots.iter().copied().collect();
     let raw: Vec<f64> = summary.raw_snapshots.iter().copied().collect();
     let highest = [summary.snapshots.max(), summary.raw_snapshots.max()]
         .into_iter()
         .chain(mark.map(|mark| mark.wpm))
         .fold(10.0, f64::max);
-    let grid = Grid::new(highest, plot.height - 1);
+    let height = area.height - 3;
+    let grid = Grid::new(highest, height - 1);
     let top = grid.top;
+    // Leave a space after the scale, even for a burst of more than 999 wpm.
+    let labels = width(&format!("{top:.0}")).max(3) + 1;
+    let plot = Rect {
+        x: area.x + labels,
+        y: area.y + 1,
+        width: area.width - labels,
+        height,
+    };
 
-    render_grid(frame, theme, plot, grid);
+    render_grid(frame, theme, area.x, plot, grid);
     if let Some(mark) = mark {
         render_mark(frame, theme, plot, top, mark);
     }
@@ -104,10 +104,11 @@ fn render_legend(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("━", theme.sub(), "raw"),
         ("×", theme.error(), "errors"),
     ];
+    let gap = if area.width >= 24 { 3 } else { 1 };
     let mut end = area.right();
     for (symbol, color, label) in entries.into_iter().rev() {
         let start = put_right(frame, area.x, area.y, end, label, theme.sub());
-        end = put_right(frame, area.x, area.y, start - 1, symbol, color).saturating_sub(3);
+        end = put_right(frame, area.x, area.y, start - 1, symbol, color).saturating_sub(gap);
     }
 }
 
@@ -151,12 +152,11 @@ fn row_of(value: f64, top: f64, plot: Rect) -> u16 {
     plot.y + ((1.0 - value / top).clamp(0.0, 1.0) * rows).round() as u16
 }
 
-fn render_grid(frame: &mut Frame, theme: &Theme, plot: Rect, grid: Grid) {
+fn render_grid(frame: &mut Frame, theme: &Theme, start: u16, plot: Rect, grid: Grid) {
     let rows = (0..plot.height).step_by(usize::from(grid.rows_per_step));
     for (line, row) in rows.enumerate() {
         let y = plot.bottom() - 1 - row;
         let label = format!("{:.0}", line as f64 * grid.step);
-        let start = plot.x - LABEL_WIDTH;
         put_right(frame, start, y, plot.x - 1, &label, theme.sub());
         for x in plot.left()..plot.right() {
             frame.put(x, y, '┈', Ink::new(theme.faint()));
@@ -201,25 +201,38 @@ fn render_seconds(frame: &mut Frame, theme: &Theme, plot: Rect, summary: &Summar
     if count < 2 {
         return;
     }
-    let steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
-    let step = steps
-        .into_iter()
-        .find(|step| count / step <= 8)
-        .unwrap_or(1800);
-    for second in (1..=count).filter(|second| second % step == 0 || *second == 1 && step > 2) {
-        let label = second.to_string();
-        let x = column_of(second - 1, count, plot);
-        let x = x
-            .saturating_sub(width(&label) / 2)
-            .min(plot.right() - width(&label));
-        put(
-            frame,
-            x,
-            plot.bottom() + 1,
-            plot.right(),
-            &label,
-            theme.sub(),
-        );
+    // A label at the right edge is shifted left. Check the actual gaps before drawing any.
+    let steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800, count];
+    let mut labels = Vec::new();
+    'steps: for step in steps {
+        if count / step > 8 {
+            continue;
+        }
+        labels.clear();
+        let mut start = plot.left();
+        let first = (step > 2).then_some(1);
+        for second in first.into_iter().chain((step..=count).step_by(step)) {
+            let label = second.to_string();
+            let x = column_of(second - 1, count, plot)
+                .saturating_sub(width(&label) / 2)
+                .min(plot.right() - width(&label));
+            if x < start {
+                continue 'steps;
+            }
+            start = x + width(&label) + 1;
+            labels.push((x, label));
+        }
+        for (x, label) in labels {
+            put(
+                frame,
+                x,
+                plot.bottom() + 1,
+                plot.right(),
+                &label,
+                theme.sub(),
+            );
+        }
+        break;
     }
 }
 
@@ -273,10 +286,14 @@ impl<'a> Curve<'a> {
             return cells;
         }
         let (columns, rows) = (width * DOTS.0, height * DOTS.1);
+        // The grid goes through the middle of the first and last cells. Keep both dots
+        // of the thick curve on screen even at zero or at the very top of the scale.
+        let inset = (DOTS.1 - thickness) as f64 / 2.0;
         let mut last_row = None;
         for column in 0..columns {
             let value = self.at(column as f64 / (columns - 1) as f64);
-            let row = ((1.0 - value / top).clamp(0.0, 1.0) * (rows - 1) as f64).round() as usize;
+            let share = (1.0 - value / top).clamp(0.0, 1.0);
+            let row = (inset + share * (rows - DOTS.1) as f64).round() as usize;
             // no gaps where it is steep
             let from = last_row.map_or(row, |last: usize| match last.cmp(&row) {
                 std::cmp::Ordering::Less => last + 1,
@@ -307,6 +324,40 @@ fn braille(dots: u8) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::screen::Screen;
+
+    #[test]
+    fn the_chart_keeps_its_legend_and_separates_the_labels() {
+        let mut summary = Summary::default();
+        for _ in 0..240 {
+            summary.snapshots.push(1000.0);
+        }
+        let mut screen = Screen::new(35, 12);
+        let area = Rect::new(2, 1, 31, 10);
+        screen.draw(|frame| render(frame, &Theme::fallback(), area, &summary, None, 1.0));
+        let row = |y| -> String {
+            (area.x..area.right())
+                .map(|x| screen.buffer()[(x, y)].symbol())
+                .collect()
+        };
+        assert_eq!(row(area.y).trim(), "━ wpm   ━ raw   × errors");
+        assert!(row(area.y + 1).starts_with("1000 "));
+        let seconds = row(area.bottom() - 1);
+        assert_eq!(
+            seconds.split_whitespace().collect::<Vec<_>>(),
+            ["1", "60", "120", "180", "240"]
+        );
+    }
+
+    #[test]
+    fn the_curve_keeps_its_thickness_at_both_ends_of_the_scale() {
+        let plot = Rect::new(0, 0, 10, 4);
+        for (speed, row) in [(100.0, 0), (0.0, 3)] {
+            let cells = Curve::new(&[speed]).draw(plot, 100.0, 2);
+            let line = &cells[row * 10..(row + 1) * 10];
+            assert!(line.iter().all(|dots| dots.count_ones() == 4));
+        }
+    }
 
     #[test]
     fn test_curve_goes_through_the_values_and_not_beyond() {

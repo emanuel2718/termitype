@@ -1,70 +1,117 @@
-//! The keys there are, and the version of the app. The same quiet line on every screen, which is
-//! gone while somebody types.
+//! Test actions on the left, menu and command palette on the right. The whole row fades
+//! away while typing.
 
 use crate::{
     actions::Action,
     app::App,
-    common::color::mix,
-    constants::APP_VERSION,
-    input::InputContext,
+    input::InputContext::{Completed, Idle},
     menu::MenuContext,
     theme::Theme,
-    tui::{
-        helpers::{Hint, put_right},
-        screen::Frame,
-    },
+    tui::{helpers::Hint, screen::Frame},
     variants::ResultsVariant,
 };
-use ratatui::layout::Rect;
+use ratatui::{layout::Rect, style::Style};
 
-pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
-    // nothing here may be brighter than the text that is waiting to be typed
-    let key = theme.sub();
-    let label = mix(theme.background(), key, 0.75);
+const GAP: u16 = 2;
 
-    let (y, end) = (area.y, area.right());
-    let version = format!("v{APP_VERSION}");
-    let end = put_right(frame, area.x, y, end, &version, label).saturating_sub(2);
-
-    let gap = if area.width >= 80 { 3 } else { 2 };
-    let mut x = area.x;
-    for hint in hints(app).iter().filter(|hint| !hint.key.is_empty()) {
-        if x + hint.width() > end {
-            break;
-        }
-        hint.render(frame, x, y, key, label);
-        x += hint.width() + gap;
-    }
+/// Leave out actions with no key, including the space beside them.
+fn group_width(hints: &[&Hint]) -> u16 {
+    hints
+        .iter()
+        .filter(|hint| !hint.key.is_empty())
+        .map(|hint| hint.width() + GAP)
+        .sum::<u16>()
+        .saturating_sub(GAP)
 }
 
-/// The most important ones are first. Those that are not always there are last, so that they do not
-/// move the others.
-fn hints(app: &App) -> Vec<Hint> {
-    if !app.tracker.is_complete() {
-        let hint = |actions: &[Action], label| Hint::new(InputContext::Idle, actions, label);
-        let lengths = [Action::CycleNextLength, Action::CyclePreviousLength];
-        return vec![
-            hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
-            hint(&[Action::Restart], "restart"),
-            hint(&[false, true].map(Action::SwitchMode), "mode"),
-            hint(&lengths, "length"),
-        ];
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    let done = app.tracker.is_complete();
+    let context = if done { Completed } else { Idle };
+    let own = !done && app.config.has_own_words();
+    let next = Hint::new(
+        context,
+        &[Action::Restart],
+        if own { "redo" } else { "next" },
+    );
+    let menu = Hint::new(context, &[Action::MenuOpen(MenuContext::Root)], "menu");
+    let mut commands = Hint::new(context, &[Action::CommandPaletteOpen], "commands");
+    let repeat = Hint::new(Completed, &[Action::Redo], "repeat");
+    let practice = Hint::new(Completed, &[Action::PracticeMissedWords], "practice");
+
+    // Use the same label before and after a test so both navigation keys stay put.
+    if group_width(&[&next, &repeat, &practice, &menu, &commands]) > area.width {
+        commands.label = "more";
     }
-    let hint = |actions: &[Action], label| Hint::new(InputContext::Completed, actions, label);
+
+    let mut draw = |x, hint: &Hint, enabled| {
+        let (key, label) = if enabled {
+            (Style::new().fg(theme.shortcut()).bold(), theme.sub())
+        } else {
+            (Style::new().fg(theme.faint()), theme.faint())
+        };
+        hint.render(frame, x, area.y, key, label);
+    };
+
+    let mut x = area.x;
+    let mut end = area.right();
+    if !next.key.is_empty() && next.width() <= area.width {
+        draw(x, &next, true);
+        x += next.width() + GAP;
+    }
+    for hint in [&commands, &menu] {
+        if !hint.key.is_empty() && x + hint.width() <= end {
+            let at = end - hint.width();
+            draw(at, hint, true);
+            end = at.saturating_sub(GAP);
+        }
+    }
+
+    let room = end.saturating_sub(x);
+    let mut add = |hint: &Hint, enabled| {
+        if hint.key.is_empty() {
+            return true;
+        }
+        if x + hint.width() <= end {
+            draw(x, hint, enabled);
+            x += hint.width() + GAP;
+            return true;
+        }
+        false
+    };
+    if !done {
+        let mode = Hint::new(Idle, &[false, true].map(Action::SwitchMode), "mode");
+        let lengths = [Action::CycleNextLength, Action::CyclePreviousLength];
+        let mut length = Hint::new(Idle, &lengths, "length");
+        if group_width(&[&mode, &length]) > room {
+            length.label = "size";
+        }
+        add(&mode, !own);
+        add(&length, !own);
+        return;
+    }
+
+    // With room for just one of the two, prefer practice if there were mistakes.
+    let missed = app.missed_words().next().is_some();
+    if group_width(&[&repeat, &practice]) > room {
+        if missed && !practice.key.is_empty() && practice.width() <= room {
+            add(&practice, true);
+        } else {
+            add(&repeat, true);
+        }
+        return;
+    }
+    add(&repeat, true);
+    add(&practice, missed);
+
+    // A shorter hint must not appear for a single column and then vanish as the window grows.
     let views = [Action::CyclePreviousResult, Action::CycleNextResult];
-    let mut hints = vec![
-        hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
-        hint(&[Action::Restart], "next"),
-        hint(&[Action::Redo], "repeat"),
-        hint(&[Action::CopyResult], "copy"),
-        hint(&views, "view"),
-    ];
+    if !add(&Hint::new(Completed, &views, "view"), true) {
+        return;
+    }
     if app.config.current_results_variant() == ResultsVariant::Neofetch {
         let arts = [Action::CycleNextArt, Action::CyclePreviousArt];
-        hints.push(hint(&arts, "art"));
+        add(&Hint::new(Completed, &arts, "art"), true);
+    } else {
+        add(&Hint::new(Completed, &[Action::CopyResult], "copy"), true);
     }
-    if app.missed_words().next().is_some() {
-        hints.push(hint(&[Action::PracticeMissedWords], "practice"));
-    }
-    hints
 }

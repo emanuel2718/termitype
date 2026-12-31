@@ -291,6 +291,32 @@ fn visible_custom_text_is_the_entire_test() {
     assert_eq!(terminal.app.tracker.accuracy(), 1.0);
 }
 
+#[test]
+fn the_standing_includes_racers_who_do_not_fit() {
+    use termitype::race::{Goal, History, Opponent, Race};
+    let _theme = use_theme();
+    let contenders = Opponent::Colony.contenders(&History::default());
+    let mut race = Race::new(
+        &contenders,
+        true,
+        Goal::Letters(11),
+        1.0,
+        &mut StdRng::seed_from_u64(1),
+    );
+    race.summary = (0, 4);
+    let mut terminal = Terminal::new(Some("hello world"), Mode::Words(2), (80, 15));
+    terminal.app.race = Some(race);
+    terminal.type_str("h");
+    for h in [15, 24, 8] {
+        terminal.screen.resize(80, h);
+        terminal.emulator.screen_mut().set_size(h, 80);
+        terminal.render();
+        assert!(find(&terminal, "4th").is_some());
+        assert_eq!(find(&terminal, "4th of 4").is_some(), h != 24, "{h}");
+        terminal.assert_is_up_to_date("race after resize");
+    }
+}
+
 /// The others in a race move at times of their own, over the text and on their lanes
 #[test]
 fn races_add_up_to_a_full_redraw() {
@@ -973,8 +999,10 @@ fn settings_of_the_test_stay_where_they_are() {
         let mut places = Vec::new();
         for mode in [
             Mode::with_time(30),
+            Mode::with_time(120),
             Mode::with_time(300),
             Mode::with_words(50),
+            Mode::with_words(100),
             Mode::with_words(5000),
             Mode::Quote(QuoteLength::Medium),
         ] {
@@ -996,7 +1024,37 @@ fn settings_of_the_test_stay_where_they_are() {
                 .filter(|(_, cell)| cell.symbol() == "│")
                 .map(|(x, _)| x)
                 .collect();
+            let area = termitype::tui::layout::create_main_layout(terminal.screen.area(), 3)
+                .mode_bar
+                .unwrap();
+            let mut start = usize::from(area.x);
+            for end in lines.iter().copied().chain([usize::from(area.right())]) {
+                let group: String = text.chars().skip(start).take(end - start).collect();
+                let left = group.len() - group.trim_start().len();
+                let right = group.len() - group.trim_end().len();
+                assert!(
+                    left > 0 && right > 0 && left.abs_diff(right) <= 1,
+                    "{width} columns: |{group}|"
+                );
+                start = end + 1;
+            }
+            let selected: String = row_of(row)
+                .skip(lines.last().unwrap() + 1)
+                .filter(|cell| cell.fg == accent)
+                .map(|cell| cell.symbol())
+                .collect();
+            assert_eq!(selected, mode.value_name(), "{width} columns: {text}");
             places.push((find("punctuation"), find("symbols"), find("time"), lines));
+            if width >= 80 {
+                for label in ["punct", "numbers", "symbols"] {
+                    let x = find(label).unwrap_or_else(|| panic!("{width} columns: {text}"));
+                    assert_eq!(
+                        buffer[(x as u16, row)].fg == accent,
+                        !matches!(mode, Mode::Quote(_)),
+                        "{width} columns: {text}"
+                    );
+                }
+            }
             // they are off for a quote, whatever they are set to
             if let Some(x) = find("punctuation") {
                 let is_used = buffer[(x as u16, row)].fg == accent;
@@ -1034,31 +1092,51 @@ fn source_of_a_quote_looks_different_from_the_text() {
     assert!((x..x + 5).all(|x| buffer[(x, row)].fg != to_type));
 }
 
+#[test]
+fn narrow_quote_sources_leave_the_author_whole_or_out() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(None, Mode::Quote(QuoteLength::Medium), (40, 24));
+    for (source, expected) in [
+        ("Emma, Jane Austen", "from Emma, Jane Austen"),
+        (
+            "Pride and Prejudice, Jane Austen",
+            "from Pride and Prejudice",
+        ),
+        (
+            "Alice's Adventures in Wonderland, Lewis Carroll",
+            "from Alice's Adventures in Wonderla…",
+        ),
+    ] {
+        terminal.app.lexicon.source = Some(source);
+        terminal.render();
+        let (_, y) = find(&terminal, "from ").unwrap();
+        assert_eq!(rows(&terminal)[y].trim(), expected);
+    }
+}
+
 /// The test is the best place to see what a theme looks like, so it must not fade behind the palette
 #[test]
 fn themes_show_themselves_behind_the_palette() {
     use termitype::actions::{Action, handle_action};
     let _theme = use_theme();
     let mut terminal = Terminal::new(Some("hello"), Mode::with_words(1), (100, 40));
-    let letter = |terminal: &mut Terminal| {
+    let shortcut = |terminal: &mut Terminal| {
         terminal.render();
-        let buffer = terminal.screen.buffer();
-        let last = buffer.content.iter().rfind(|cell| cell.symbol() == "v");
-        last.unwrap().fg
+        color_of(terminal, "ctrl+p commands")
     };
-    let normal = letter(&mut terminal);
+    let normal = shortcut(&mut terminal);
     handle_action(&mut terminal.app, Action::CommandPaletteOpen).unwrap();
-    assert_ne!(letter(&mut terminal), normal);
+    assert_ne!(shortcut(&mut terminal), normal);
 
     for chr in "theme tokyonight".chars() {
         handle_action(&mut terminal.app, Action::PaletteInput(chr)).unwrap();
     }
     assert!(theme::is_using_preview_theme());
-    assert_eq!(letter(&mut terminal), normal);
+    assert_eq!(shortcut(&mut terminal), normal);
     // something that is no theme
     handle_action(&mut terminal.app, Action::PaletteClear).unwrap();
     assert!(!theme::is_using_preview_theme());
-    assert_ne!(letter(&mut terminal), normal);
+    assert_ne!(shortcut(&mut terminal), normal);
 }
 
 /// Every screen has to cope with every size
@@ -1203,7 +1281,101 @@ fn the_text_starts_at_the_same_place_in_every_test() {
 }
 
 #[test]
-fn the_speed_stays_where_it_is() {
+fn compact_screens_keep_the_header_on_idle_and_results() {
+    use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
+    let _theme = use_theme();
+    for size in [(35, 8), (36, 13), (36, 15), (36, 16), (50, 17), (80, 19)] {
+        let mut test = Terminal::new(None, Mode::with_time(15), size);
+        test.render();
+        let header = |terminal: &Terminal| {
+            let name = find(terminal, "termitype").unwrap();
+            assert_eq!(name.1, find(terminal, "best ").unwrap().1);
+            name
+        };
+        let before = header(&test);
+        let cursor = test.screen.cursor().unwrap();
+        assert_eq!(usize::from(cursor.x), before.0);
+        assert!(find(&test, "tab next").is_some());
+        if size.1 >= 13 {
+            let controls = find(&test, "time  words  quote").unwrap().1;
+            let language = find(&test, "english").unwrap().1;
+            assert!(before.1 < controls && controls + 1 < language);
+            assert_eq!(cursor.y + 1, (size.1 - 1) / 2);
+        }
+        test.type_str("a");
+        test.render();
+        assert!(find(&test, "termitype").is_none());
+        for variant in [Graph, Minimal, Neofetch] {
+            let results = show_results("hello", size, |app| {
+                app.config.change_results_variant(variant);
+            });
+            assert_eq!(header(&results), before, "{variant:?} {size:?}");
+        }
+    }
+}
+
+#[test]
+fn the_middle_typing_line_stays_at_the_center_when_resizing() {
+    let _theme = use_theme();
+    let words = "first ".repeat(100);
+    let mut terminal = Terminal::new(Some(words.trim()), Mode::Words(100), (80, 24));
+    for (width, height) in [(80, 24), (81, 25), (96, 30), (97, 31), (97, 33), (120, 60)] {
+        terminal.screen.resize(width, height);
+        terminal.emulator.screen_mut().set_size(height, width);
+        terminal.render();
+        let (x, y) = find(&terminal, "first").unwrap();
+        assert_eq!(y + 1, usize::from((height - 1) / 2));
+        for label in ["termitype", "tab redo"] {
+            assert_eq!(find(&terminal, label).unwrap().0, x);
+        }
+        terminal.type_str("f");
+        terminal.render();
+        assert_eq!(find(&terminal, "first"), Some((x, y)));
+        terminal
+            .app
+            .tracker
+            .reset(words.trim().into(), Mode::Words(100));
+    }
+}
+
+#[test]
+fn short_tests_reserve_only_the_lines_they_need_and_stay_put() {
+    let _theme = use_theme();
+    for (w, h, y) in [(80, 24, 10), (121, 41, 19)] {
+        let mut terminal = Terminal::new(Some("first second"), Mode::Words(2), (w, h));
+        terminal.app.config.change_visible_lines_count(10);
+        terminal.render();
+        let first = find(&terminal, "first").unwrap();
+        assert_eq!(first.1, y);
+        for input in ["f", "irst", "x", " s"] {
+            terminal.type_str(input);
+            terminal.render();
+            assert_eq!(find(&terminal, "first"), Some(first));
+            terminal.assert_is_up_to_date("short test");
+        }
+    }
+}
+
+#[test]
+fn the_cursor_stays_visible_when_fewer_lines_fit_than_requested() {
+    let _theme = use_theme();
+    let words = "日本語 english ".repeat(50);
+    let mut terminal = Terminal::new(Some(words.trim()), Mode::Words(100), (35, 8));
+    terminal.app.config.change_visible_lines_count(10);
+    for _ in 0..25 {
+        terminal.type_str("日本語 english ");
+        terminal.render();
+        let cursor = terminal
+            .screen
+            .cursor()
+            .expect("cursor scrolled off the screen");
+        assert!(terminal.screen.area().contains(cursor));
+        assert_eq!(terminal.screen.buffer()[cursor].symbol(), "日");
+    }
+}
+
+#[test]
+fn the_slash_and_speed_stay_where_they_are() {
     let _theme = use_theme();
     let words = "a ".repeat(120);
     let mut terminal = Terminal::new(Some(words.trim()), Mode::with_words(120), (80, 24));
@@ -1217,7 +1389,7 @@ fn the_speed_stays_where_it_is() {
             .unwrap();
         let after = row.find("/120").unwrap() + 4;
         let speed = row[after..].find(|chr: char| chr.is_ascii_digit()).unwrap();
-        columns.push(after + speed);
+        columns.push((after, after + speed));
     }
     columns.dedup();
     assert_eq!(columns.len(), 1, "{columns:?}");
@@ -1248,6 +1420,24 @@ fn nothing_jumps_on_the_results() {
                 assert_eq!(find(&terminal, label), Some(place), "{variant:?} {size:?}");
             }
         }
+    }
+}
+
+#[test]
+fn the_results_leave_two_clear_rows_above_the_shortcuts() {
+    use termitype::variants::ResultsVariant::{Graph, Neofetch};
+    let _theme = use_theme();
+    for variant in [Graph, Neofetch] {
+        let terminal = show_results("hello world", (80, 24), |app| {
+            app.config.change_results_variant(variant);
+        });
+        let rows = rows(&terminal);
+        assert!(!rows[18].trim().is_empty(), "{variant:?}");
+        assert!(
+            rows[19..21].iter().all(|s| s.trim().is_empty()),
+            "{variant:?}"
+        );
+        assert!(rows[21].contains("tab next"), "{variant:?}");
     }
 }
 
@@ -1384,16 +1574,22 @@ fn neofetch_is_in_the_middle_without_a_picture() {
 #[test]
 fn the_footer_is_gone_while_typing() {
     let _theme = use_theme();
-    let version = format!("v{}", env!("CARGO_PKG_VERSION"));
     for size in [(80, 24), (118, 30), (60, 20)] {
         let mut terminal = Terminal::new(Some("hello"), Mode::with_words(1), size);
-        let labels = ["esc menu", "tab ", version.as_str()];
+        let labels = ["tab ", "esc menu", "ctrl+p "];
         terminal.render();
         let before = labels.map(|label| find(&terminal, label));
         assert!(before.iter().all(Option::is_some), "{size:?}");
+        assert!(find(&terminal, "tab redo").is_some());
         let (mode, row) = find(&terminal, "←→ mode").unwrap();
         let (length, other_row) = find(&terminal, "↑↓ length").unwrap();
         assert!(mode < length && row == other_row, "{size:?}");
+        for hint in ["←→ mode", "↑↓ length"] {
+            assert_eq!(
+                color_of(&terminal, hint),
+                to_vt100(theme::current_theme().faint())
+            );
+        }
         terminal.type_str("hell");
         terminal.render();
         assert_eq!(labels.map(|label| find(&terminal, label)), [None; 3]);
@@ -1401,5 +1597,97 @@ fn the_footer_is_gone_while_typing() {
         assert!(terminal.app.tracker.check_completion());
         terminal.render();
         assert_eq!(labels.map(|label| find(&terminal, label)), before);
+        assert!(find(&terminal, "tab next").is_some());
+    }
+}
+
+/// On a narrow screen, give the space for repeat to practice if there were mistakes.
+#[test]
+fn the_footer_keeps_navigation_and_prioritizes_practice() {
+    use termitype::variants::ResultsVariant;
+    let _theme = use_theme();
+    for width in 35..=86 {
+        let mut terminal = Terminal::new(None, Mode::Words(2), (width, 24));
+        terminal.render();
+        let palette = if width < 61 {
+            "ctrl+p more"
+        } else {
+            "ctrl+p commands"
+        };
+        let anchors = ["tab next", "esc menu", palette];
+        let idle = anchors.map(|label| find(&terminal, label).unwrap());
+        let (x, y) = idle[0];
+        let area = termitype::tui::layout::create_main_layout(terminal.screen.area(), 3)
+            .hints
+            .unwrap();
+        assert_eq!(x, usize::from(area.x));
+        assert_eq!(idle[2].0 + palette.len(), usize::from(area.right()));
+        let hints = &rows(&terminal)[y];
+        assert_eq!(hints.contains("←→ mode"), width >= 44, "{hints}");
+        assert_eq!(
+            hints.contains("↑↓ size"),
+            (53..55).contains(&width),
+            "{hints}"
+        );
+        assert_eq!(hints.contains("↑↓ length"), width >= 55, "{hints}");
+
+        terminal.app.tracker.reset("one two".into(), Mode::Words(2));
+        terminal.type_str("one twx ");
+        assert!(terminal.app.tracker.check_completion());
+        for &variant in ResultsVariant::ALL {
+            terminal.app.config.change_results_variant(variant);
+            terminal.render();
+            let hints = &rows(&terminal)[y];
+            assert_eq!(
+                anchors.map(|label| find(&terminal, label).unwrap()),
+                idle,
+                "{hints}"
+            );
+            assert_eq!(hints.contains("p practice"), width >= 47, "{hints}");
+            assert_eq!(
+                hints.contains("r repeat"),
+                (45..47).contains(&width) || width >= 57,
+                "{hints}"
+            );
+            assert_eq!(hints.contains("←→ view"), width >= 71, "{hints}");
+            let art = variant == ResultsVariant::Neofetch;
+            assert_eq!(hints.contains("↑↓ art"), width >= 80 && art, "{hints}");
+            assert_eq!(hints.contains("c copy"), width >= 80 && !art, "{hints}");
+        }
+    }
+}
+
+#[test]
+fn footer_keys_stand_out_and_unavailable_practice_stays_dimmed() {
+    let _theme = use_theme();
+    let theme = theme::current_theme();
+    let mut terminal = Terminal::new(Some("one two"), Mode::Words(2), (80, 24));
+    for (typed, missed) in [("one two", false), ("one tyo ", true)] {
+        terminal.app.tracker.reset("one two".into(), Mode::Words(2));
+        terminal.type_str(typed);
+        assert!(terminal.app.tracker.check_completion());
+        terminal.render();
+        let (x, y) = find(&terminal, "p practice").unwrap();
+        assert_eq!(
+            rows(&terminal)[y].trim(),
+            "tab next  r repeat  p practice  ←→ view  c copy  esc menu  ctrl+p commands"
+        );
+        let cell = |x| terminal.emulator.screen().cell(y as u16, x).unwrap();
+        let key = cell(x as u16);
+        let label = cell(x as u16 + 2);
+        assert_eq!(key.bold(), missed);
+        assert!(!label.bold());
+        assert_eq!(
+            key.fgcolor(),
+            to_vt100(if missed {
+                theme.shortcut()
+            } else {
+                theme.faint()
+            })
+        );
+        assert_eq!(
+            label.fgcolor(),
+            to_vt100(if missed { theme.sub() } else { theme.faint() })
+        );
     }
 }

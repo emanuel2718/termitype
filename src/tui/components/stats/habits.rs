@@ -13,7 +13,7 @@ use crate::{
     },
     theme::Theme,
     tui::{
-        helpers::{put, put_right},
+        helpers::{put, put_right, width},
         screen::{Canvas, Frame, Ink},
     },
 };
@@ -36,7 +36,8 @@ const EIGHTHS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '�
 pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     let report = &stats.report;
     let (answer, advice) = answer(report);
-    let sentence = sentence_part(area, &answer);
+    // A headline should never displace the last remaining table on a short screen.
+    let sentence = sentence_part(area, if area.height >= 8 { &answer } else { "" });
     let gap = if area.height >= 30 { 2 } else { 1 };
     let sentence = if area.width >= MIN_WIDTH_FOR_TWO {
         let parts = [sentence, Part::new(6, 14, 2), Part::new(6, 9, 1)];
@@ -170,7 +171,9 @@ fn render_weeks(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     }
     let space = area.width - LABEL_WIDTH;
     let pitch = (space / (space / 2).min(MAX_WEEKS)).min(4);
-    let count = (space / pitch).min(MAX_WEEKS);
+    // As on the overview, this week ends at the right edge. Only adjacent bars need a gap.
+    let count = ((space + 1) / pitch).min(MAX_WEEKS);
+    let first = area.right() + 1 - count * pitch;
     let this_week = week_of(stats.today);
     let minutes = |week: Day| {
         let week = stats.report.weeks.get(&week);
@@ -178,7 +181,7 @@ fn render_weeks(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     };
     let weeks = (0..count).map(|idx| {
         let week = this_week - Day::from(count - 1 - idx);
-        (week, area.x + LABEL_WIDTH + idx * pitch, minutes(week))
+        (week, first + idx * pitch, minutes(week))
     });
 
     let time = |week| describe_time(minutes(week) * 60.0);
@@ -198,8 +201,8 @@ fn render_weeks(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
         .fold(1.0, f64::max);
     let highest = round_up(highest);
     let bottom = bars.bottom() - 1;
-    let end = area.x + LABEL_WIDTH - 2;
     let label = format!("{highest:.0}");
+    let end = area.x + width(&label).max(LABEL_WIDTH - 2);
     put_right(frame, area.x, bars.y, end, &label, theme.sub());
     put_right(frame, area.x, bottom, end, "0", theme.sub());
 
@@ -248,6 +251,23 @@ fn round_up(minutes: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekly_minutes_fit_their_label_and_end_in_the_last_column() {
+        let theme = Theme::fallback();
+        let mut stats = Stats::default();
+        let week = stats.report.weeks.entry(week_of(stats.today)).or_default();
+        week.seconds = 1200.0 * 60.0;
+        for width in [75, 76] {
+            let mut screen = crate::tui::screen::Screen::new(width, 6);
+            let area = screen.area();
+            screen.draw(|frame| render_weeks(frame, &stats, &theme, area));
+            let row: String = (0..width)
+                .map(|x| screen.buffer()[(x, 1)].symbol())
+                .collect();
+            assert!(row.starts_with("1200 ") && row.ends_with('█'), "{row}");
+        }
+    }
 
     #[test]
     fn test_answer() {

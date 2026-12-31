@@ -5,15 +5,16 @@ use crate::{
     app::App,
     ascii,
     builders::menu_builder::{current_value, is_current},
-    common::color::mix,
     config::Config,
     input::InputContext,
     menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuMotion, MenuVisualizer},
-    theme::{self, Theme},
+    modal::ModalContext,
+    theme::{self, MenuColors, Theme},
     tui::{
         components::theme_preview,
         helpers::{
-            Hint, draw_box, fill, put, put_art, put_right, put_shortened, render_hints, width,
+            Hint, draw_box, fill, put, put_art, put_right, put_shortened, render_hints,
+            visible_tail, width,
         },
         layout::{centered_rect, overlay_area},
         screen::Frame,
@@ -94,12 +95,13 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         render_preview(frame, app, theme, preview);
     }
 
-    render_header(frame, &app.menu, theme, Rect { height: 1, ..inner });
+    let colors = theme.menu_colors(false);
+    render_header(frame, &app.menu, colors, Rect { height: 1, ..inner });
     let has_hints = inner.height >= 9;
     if has_hints {
         let hints = hints(&app.menu);
         let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-        render_hints(frame, row, theme.fg(), theme.sub(), &hints);
+        render_hints(frame, row, colors.fg, colors.sub, &hints);
     }
     let list = Rect {
         y: inner.y + 2,
@@ -107,11 +109,11 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ..inner
     };
     app.menu.ui_height = usize::from(list.height);
-    render_list(frame, app, theme, list);
+    render_list(frame, app, colors, theme.menu_colors(true), list);
 }
 
 /// The title of the menu, or what is searched for in it
-fn render_header(frame: &mut Frame, menu: &Menu, theme: &Theme, area: Rect) {
+fn render_header(frame: &mut Frame, menu: &Menu, colors: MenuColors, area: Rect) {
     let Some(content) = menu.current_menu() else {
         return;
     };
@@ -122,31 +124,32 @@ fn render_header(frame: &mut Frame, menu: &Menu, theme: &Theme, area: Rect) {
     let end = if content.is_informational {
         area.right()
     } else {
-        put_right(frame, x, y, area.right(), &counter, theme.sub()) - 1
+        put_right(frame, x, y, area.right(), &counter, colors.sub) - 1
     };
 
     if !menu.is_searching() {
-        let style = Style::new().fg(theme.main()).bold();
+        let style = Style::new().fg(colors.main).bold();
         put(frame, x, y, end, &content.title.to_lowercase(), style);
         return;
     }
-    let x = put(frame, x, y, end, "› ", theme.main());
+    let x = put(frame, x, y, end, "› ", colors.main);
     let query = menu.search_query();
     if query.is_empty() {
-        put(frame, x, y, end, "search", theme.sub());
+        put(frame, x, y, end, "search", colors.sub);
     }
     // the end is where the typing happens, so that has to be visible
-    let mut visible = query;
-    while width(visible) + 1 > end - x {
-        let mut chars = visible.chars();
-        chars.next();
-        visible = chars.as_str();
-    }
-    let x = put(frame, x, y, end, visible, theme.fg());
+    let visible = visible_tail(query, end.saturating_sub(x + 1));
+    let x = put(frame, x, y, end, visible, colors.fg);
     frame.set_cursor_position((x, y));
 }
 
-fn render_list(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+fn render_list(
+    frame: &mut Frame,
+    app: &App,
+    colors: MenuColors,
+    highlight: MenuColors,
+    area: Rect,
+) {
     let Some(content) = app.menu.current_menu() else {
         return;
     };
@@ -158,7 +161,7 @@ fn render_list(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             area.y,
             area.right(),
             "nothing found",
-            theme.sub(),
+            colors.sub,
         );
         return;
     }
@@ -166,27 +169,33 @@ fn render_list(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let selected = app.menu.current_index().unwrap_or(0);
     // the terminal may have got smaller since the last key press
     let lowest = (selected + 1).saturating_sub(height);
-    let offset = content.scroll_offset.clamp(lowest, selected.max(lowest));
+    let offset = content
+        .scroll_offset
+        .clamp(lowest, selected)
+        .min(items.len().saturating_sub(height));
     for (idx, (item, y)) in items
         .iter()
         .skip(offset)
         .zip(area.y..area.bottom())
         .enumerate()
     {
-        let is_selected = idx + offset == selected;
+        // For long informational lists the bar is a scroll marker.
+        let is_selected = idx + offset == selected
+            && (!content.is_informational || content.len() > usize::from(MAX_LIST_HEIGHT));
         let row = Rect {
             y,
             height: 1,
             ..area
         };
-        render_item(frame, app, theme, content, item, is_selected, row);
+        let ink = if is_selected { highlight } else { colors };
+        render_item(frame, app, ink, content, item, is_selected, row);
     }
 }
 
 fn render_item(
     frame: &mut Frame,
     app: &App,
-    theme: &Theme,
+    colors: MenuColors,
     content: &MenuContent,
     item: &MenuItem,
     is_selected: bool,
@@ -197,11 +206,9 @@ fn render_item(
         MenuAction::Info(key, value) => Some((key, value)),
         _ => None,
     };
-    let mut bg = theme.surface();
-    // there is nothing to select in a text, but if it is long then it matters where one is
-    if is_selected && (info.is_none() || content.len() > usize::from(MAX_LIST_HEIGHT)) {
+    let bg = colors.bg;
+    if is_selected {
         // the highlight goes on into the padding, so that the text stays where it is
-        bg = mix(bg, theme.main(), 0.16);
         let bar = Rect::new(area.x - 2, y, area.width + 4, 1);
         fill(frame, bar, bg);
         put(
@@ -210,28 +217,43 @@ fn render_item(
             y,
             end,
             "▌",
-            Style::new().fg(theme.main()).bg(bg),
+            Style::new().fg(colors.main).bg(bg),
         );
     }
     let style = |color| Style::new().fg(color).bg(bg);
 
     if let Some((key, value)) = info {
         if key.is_empty() {
-            let title = style(theme.main()).bold();
+            let title = style(colors.main).bold();
             put(frame, area.x, y, end, &value.to_lowercase(), title);
             return;
         }
-        put(
+        // Reserve enough room to read even a chord such as ctrl+backspace.
+        let keys = content.ctx == MenuContext::Keys;
+        let column = if keys { 27.min(area.width - 15) } else { 13 };
+        let label = if keys && width(key) >= column {
+            item.description.as_deref().unwrap_or(key)
+        } else {
+            key
+        };
+        put_shortened(
             frame,
             area.x,
             y,
-            end,
-            &key.to_lowercase(),
-            style(theme.sub()),
+            area.x + column - 1,
+            &label.to_lowercase(),
+            style(colors.sub),
         );
-        let is_keys = content.ctx == MenuContext::Keys;
-        let column = if is_keys { 27 } else { 13 };
-        put(frame, area.x + column, y, end, value, style(theme.fg()));
+        let x = area.x + column;
+        if keys && width(value) > end - x {
+            let (keys, more) = compact_keys(value, end - x);
+            let x = put(frame, x, y, end, &keys, style(colors.fg));
+            if more {
+                put(frame, x, y, end, "…", style(colors.sub));
+            }
+            return;
+        }
+        put_shortened(frame, x, y, end, value, style(colors.fg));
         return;
     }
 
@@ -244,11 +266,11 @@ fn render_item(
             y,
             end,
             shortcut.encode_utf8(&mut [0; 4]),
-            style(theme.sub()),
+            style(colors.sub),
         );
         end -= 4;
     }
-    let (value, color) = describe_value(&app.config, item, theme);
+    let (value, color) = describe_value(&app.config, item, colors);
     if let MenuAction::Action(Action::SetTheme(name)) = &item.action
         && let Ok(theme) = theme::theme_manager().get_theme(name)
     {
@@ -257,7 +279,11 @@ fn render_item(
             end = put_right(frame, area.x, y, end, "●", style(color)) - 1;
         }
     } else if !value.is_empty() {
-        end = put_right(frame, area.x, y, end, &value, style(color));
+        // A long theme, picture or language name must leave the setting readable.
+        let label = width(item.name()).min(area.width / 2);
+        let start = end.saturating_sub(width(&value)).max(area.x + label + 1);
+        put_shortened(frame, start, y, end, &value, style(color));
+        end = start;
     }
     let label = item.name().to_string();
     // everything is in lower case, apart from the names that others chose
@@ -266,9 +292,9 @@ fn render_item(
         _ => label.to_lowercase(),
     };
     let color = if item.is_disabled {
-        theme.sub()
+        colors.sub
     } else {
-        theme.fg()
+        colors.fg
     };
     put_shortened(
         frame,
@@ -280,31 +306,59 @@ fn render_item(
     );
 }
 
+/// Keep as many complete shortcuts as possible, reserving the last cell
+/// for an ellipsis when there are alternatives we couldn't show.
+fn compact_keys(keys: &str, room: u16) -> (std::borrow::Cow<'_, str>, bool) {
+    if let Some((at, _)) = keys
+        .match_indices(' ')
+        .take_while(|(at, _)| width(&keys[..*at]) < room)
+        .last()
+    {
+        return ((&keys[..at]).into(), true);
+    }
+    // Even a single custom chord can fill the column with just modifiers.
+    let (first, more) = keys.split_once(' ').unwrap_or((keys, ""));
+    let chord = first
+        .replace("ctrl+", "C-")
+        .replace("alt+", "A-")
+        .replace("shift+", "S-")
+        .replace("backspace", "bksp");
+    (chord.into(), !more.is_empty())
+}
+
 /// What a setting is set to, or whether an entry is the one that is in use
 fn describe_value(
     config: &Config,
     item: &MenuItem,
-    theme: &Theme,
+    colors: MenuColors,
 ) -> (String, ratatui::style::Color) {
     match &item.action {
         MenuAction::Action(Action::Toggle(setting)) => {
             if config.is_enabled(setting.clone()) {
-                ("on".to_string(), theme.main())
+                ("on".to_string(), colors.main)
             } else {
-                ("off".to_string(), theme.sub())
+                ("off".to_string(), colors.sub)
             }
         }
-        MenuAction::SubMenu(ctx) => (current_value(config, ctx), theme.sub()),
+        MenuAction::SubMenu(ctx) => (current_value(config, ctx), colors.sub),
         MenuAction::Action(action @ Action::SetOpponent(opponent))
             if is_current(config, action) =>
         {
-            (opponent.description(), theme.main())
+            (opponent.description(), colors.main)
+        }
+        MenuAction::Action(action @ Action::ModalOpen(ModalContext::CustomLineCount))
+            if is_current(config, action) =>
+        {
+            (
+                format!("current {}", config.current_line_count()),
+                colors.main,
+            )
         }
         MenuAction::Action(action) if is_current(config, action) => {
-            ("current".to_string(), theme.main())
+            ("current".to_string(), colors.main)
         }
-        MenuAction::Action(Action::SetOpponent(opponent)) => (opponent.description(), theme.sub()),
-        _ => (String::new(), theme.sub()),
+        MenuAction::Action(Action::SetOpponent(opponent)) => (opponent.description(), colors.sub),
+        _ => (String::new(), colors.sub),
     }
 }
 
@@ -331,11 +385,7 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
             }
         }
         Some(MenuVisualizer::CursorVisualizer) => {
-            let row = Rect {
-                y: inner.y + inner.height / 2,
-                height: 1,
-                ..inner
-            };
+            let row = centered_rect(inner.width, 1, inner);
             if let Some(cursor) = render_sample(frame, theme, row) {
                 frame.set_cursor_position(cursor);
             }
@@ -355,12 +405,17 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 
 /// Text in all states, centered. Returns where the cursor belongs
 fn render_sample(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u16)> {
+    let (before, after) = if width("terminal typong at its finest") <= area.width {
+        ("terminal ", " at its finest")
+    } else {
+        ("", " here")
+    };
     let parts = [
-        ("terminal ", theme.fg()),
+        (before, theme.fg()),
         ("typ", theme.fg()),
         ("o", theme.error()),
         ("ng", theme.fg()),
-        (" at its finest", theme.sub()),
+        (after, theme.sub()),
     ];
     let total: u16 = parts.iter().map(|(text, _)| width(text)).sum();
     let mut x = area.x + area.width.checked_sub(total)? / 2;
@@ -372,4 +427,104 @@ fn render_sample(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u
         x = put(frame, x, area.y, area.right(), text, color);
     }
     Some((cursor, area.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::screen::Screen;
+
+    #[test]
+    fn key_help_keeps_action_names_and_key_chords_whole() {
+        let mut app = App::new(&Config::default());
+        app.menu.open(MenuContext::Keys, &app.config).unwrap();
+        let content = app.menu.current_menu().unwrap();
+        let colors = Theme::fallback().menu_colors(false);
+        for (columns, column) in [(29, 14), (72, 27)] {
+            let mut screen = Screen::new(columns, 1);
+            for item in app.menu.current_items() {
+                let MenuAction::Info(about, keys) = &item.action else {
+                    unreachable!()
+                };
+                if about.is_empty() {
+                    continue;
+                }
+                screen.draw(|frame| {
+                    render_item(frame, &app, colors, content, item, false, frame.area());
+                });
+                let text = |range: std::ops::Range<u16>| {
+                    range
+                        .map(|x| screen.buffer()[(x, 0)].symbol())
+                        .collect::<String>()
+                };
+                let label = text(0..column);
+                assert!(!label.contains('…'), "{label}");
+                if width(about) < column {
+                    assert_eq!(label.trim(), about.to_lowercase());
+                } else {
+                    assert_eq!(
+                        label.trim(),
+                        item.description.as_ref().unwrap().to_lowercase()
+                    );
+                }
+                let shown = text(column..columns);
+                let shown = shown.trim_end().trim_end_matches('…');
+                assert!(!shown.is_empty());
+                assert!(
+                    keys == shown || keys.strip_prefix(shown).is_some_and(|s| s.starts_with(' ')),
+                    "{keys} cut at {shown}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compact_help_shows_the_key_after_long_modifier_prefixes() {
+        let mut app = App::new(&Config::default());
+        app.menu.open(MenuContext::Keys, &app.config).unwrap();
+        let content = app.menu.current_menu().unwrap();
+        let colors = Theme::fallback().menu_colors(false);
+        let mut screen = Screen::new(29, 1);
+        for (keys, expected) in [
+            ("ctrl+alt+shift+backspace", "C-A-S-bksp"),
+            ("ctrl+alt+shift+pagedown f5", "C-A-S-pagedown…"),
+            ("ctrl+backspace ctrl+w", "ctrl+backspace…"),
+        ] {
+            let item = MenuItem::info("Shortcut", keys);
+            screen.draw(|frame| {
+                render_item(frame, &app, colors, content, &item, false, frame.area())
+            });
+            let row: String = (14..29).map(|x| screen.buffer()[(x, 0)].symbol()).collect();
+            assert_eq!(row.trim_end(), expected);
+        }
+    }
+
+    #[test]
+    fn narrow_previews_keep_the_title_swatches_and_cursor() {
+        let theme = Theme::fallback();
+        let mut app = App::new(&Config::default());
+        for ctx in [MenuContext::Cursor, MenuContext::Themes] {
+            let cursor = ctx == MenuContext::Cursor;
+            app.menu.open(ctx, &app.config).unwrap();
+            for width in 57..=84 {
+                let mut screen = Screen::new(width, 26);
+                screen.draw(|frame| render(frame, &mut app, &theme, frame.area()));
+                let outer = overlay_area(80, 24, screen.area());
+                let x = outer.x + LIST_WIDTH_WITH_PREVIEW + PADDING;
+                let row = |y| -> String {
+                    (x..outer.right())
+                        .map(|x| screen.buffer()[(x, y)].symbol())
+                        .collect()
+                };
+                let pos = screen.cursor().unwrap();
+                assert!(pos.x > x);
+                if cursor {
+                    assert!(row(pos.y).contains("typong"), "{width}");
+                } else {
+                    assert!(row(outer.y + 2).starts_with("termitype"), "{width}");
+                    assert_eq!(row(outer.bottom() - 4).split_whitespace().count(), 5);
+                }
+            }
+        }
+    }
 }

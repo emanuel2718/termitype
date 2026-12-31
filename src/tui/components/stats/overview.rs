@@ -309,17 +309,22 @@ fn render_year_title(
     let days = days.filter(|(day, _)| **day > stats.today - 365);
     let (tests, days) = days.fold((0, 0), |sum, (_, tests)| (sum.0 + tests, sum.1 + 1));
     let plural = |count| if count == 1 { "" } else { "s" };
-    let count = format!(
-        "{tests} test{} on {days} day{}",
+    // Unlike the figures above, this count ignores the date filter.
+    let mut count = format!(
+        "past year  {tests} test{} on {days} day{}",
         plural(tests),
         plural(days)
     );
+    if width(&count) > area.width {
+        count = format!("past year  {tests} test{}", plural(tests));
+    }
 
     let bold = Style::new().fg(theme.fg()).bold();
     let mut end = match stats.report.progress.map(describe_progress) {
         Some(progress) if width(&progress) <= area.width => {
             let x = put(frame, area.x, area.y, area.right(), &progress, bold) + 1;
-            let space = area.right().saturating_sub(x + LEGEND_WIDTH + 3);
+            let reserve = if has_calendar { LEGEND_WIDTH + 3 } else { 0 };
+            let space = area.right().saturating_sub(x + reserve);
             if width(&count) <= space {
                 put(frame, x, area.y, area.right(), &count, theme.sub())
             } else {
@@ -559,6 +564,26 @@ fn render_costs(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn activity_labels_its_own_date_range() {
+        use crate::tui::screen::Screen;
+        let mut stats = Stats::default();
+        stats.filter.range = Range::Today;
+        stats.report.tests_per_day.extend([
+            (stats.today, 1),
+            (stats.today - 364, 2),
+            (stats.today - 365, 3),
+        ]);
+        for w in [33, 76, 112] {
+            let mut screen = Screen::new(w, 1);
+            let area = screen.area();
+            screen.draw(|frame| render_year_title(frame, &stats, &Theme::fallback(), area, true));
+            let text: String = (0..w).map(|x| screen.buffer()[(x, 0)].symbol()).collect();
+            assert!(text.starts_with("past year  3 tests on 2 days"), "{text}");
+            assert_eq!(text.ends_with("more"), w >= 76);
+        }
+    }
 
     #[test]
     fn test_describe_progress() {

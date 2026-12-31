@@ -37,7 +37,7 @@ settings are taken over. The file is read once, at the start.
 | `race`          | `"nobody"`, `"best"`, `"last"`, `"rival"`, `"colony"`, or a bot from the menu                   | `"nobody"`                    |
 | `theme`         | One of the themes in the menu                                                                   | `"tokyonight"`                |
 | `cursor`        | `"beam"`, `"block"`, `"underline"`, `"blinking-beam"`, `"blinking-block"`, `"blinking-underline"` | `"beam"`                      |
-| `lines`         | Visible lines of text, 1 to 10                                                                  | `3`                           |
+| `lines`         | Maximum visible lines of text, 1 to 10                                                          | `3`                           |
 | `results`       | `"graph"`, `"neofetch"` or `"minimal"`                                                          | `"graph"`                     |
 | `ascii`         | One of the ASCII arts in the menu, `"Speed"`, or [your own](ascii-art.md)                        | The logo of your system       |
 | `live_wpm`      | `true` or `false`                                                                               | `true`                        |
@@ -81,8 +81,9 @@ quit = []
 - `backspace` in a text, the letters behind the entries of the menu, and the letters that sort the leaderboard can not
   be changed.
 
-termitype says at the start if there is something wrong with a key, and uses the other ones. `Keys` in the menu shows
-all of them.
+termitype says at the start if there is something wrong with a key, and uses the other ones. Open `Keys` in the
+menu to see your shortcuts. In narrow windows, long shortcuts can use `C-`, `A-` and `S-` for Ctrl, Alt and Shift,
+and `bksp` for Backspace. An ellipsis means there are more bindings. Run `termitype --list keys` for the full list.
 
 | Section              | Name            | Usual keys                                         | What it does                  |
 | -------------------- | --------------- | -------------------------------------------------- | ----------------------------- |

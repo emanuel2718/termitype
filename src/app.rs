@@ -530,6 +530,12 @@ impl App {
         self.is_practice
     }
 
+    pub(crate) fn is_saving_result(&self) -> bool {
+        self.pending_results
+            .iter()
+            .any(|pending| pending.test_id == self.test_id)
+    }
+
     /// The words of the test that had mistakes
     pub fn missed_words(&self) -> impl Iterator<Item = String> {
         let words = self.tracker.words.iter().filter(|word| word.was_missed);
@@ -1309,6 +1315,7 @@ mod tests {
         finish(&mut app, words);
         assert!(app.save_pending_results());
         assert_eq!(app.pending_results.len(), 1);
+        assert!(app.is_saving_result());
         assert!(
             app.time_to_next_change()
                 .is_some_and(|time| time <= SAVE_RETRY)
@@ -1317,6 +1324,7 @@ mod tests {
 
         // the next test goes on without any of that
         app.restart().unwrap();
+        assert!(!app.is_saving_result());
         app.type_char('o');
         app.retry_at = Some(Instant::now());
         assert!(!app.save_pending_results());
