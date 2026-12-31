@@ -7,9 +7,6 @@ use crate::{
     },
 };
 
-/// Even with the shortest words these are not too many for a test
-const MAX_OWN_WORDS_CHARS: usize = 2 * MAX_CUSTOM_WORD_COUNT;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Modal {
     pub ctx: ModalContext,
@@ -44,9 +41,11 @@ pub struct InputBuffer {
     pub placeholder: String,
     pub is_numeric: bool,
     pub error: Option<String>,
-    /// Limits of the number, or of how many characters there are
+    /// Limits of the number or of the word count for a passage
     pub min_val: u16,
     pub max_val: u16,
+    /// Update at word boundaries so pasting a long passage takes linear time.
+    word_count: usize,
 }
 
 impl InputBuffer {
@@ -58,7 +57,12 @@ impl InputBuffer {
             error: None,
             min_val: min as u16,
             max_val: max as u16,
+            word_count: 0,
         }
+    }
+
+    fn at_word_boundary(&self) -> bool {
+        self.input.is_empty() || self.input.ends_with(char::is_whitespace)
     }
 }
 
@@ -91,7 +95,7 @@ impl Modal {
                 "Type or paste the text of the test",
                 Some(InputBuffer {
                     is_numeric: false,
-                    ..InputBuffer::number(1, MAX_OWN_WORDS_CHARS)
+                    ..InputBuffer::number(MIN_CUSTOM_WORD_COUNT, MAX_CUSTOM_WORD_COUNT)
                 }),
             ),
             ModalContext::DeleteReplays => (
@@ -138,6 +142,7 @@ impl Modal {
             // nobody wants to type all of it again because of one word
             (ModalContext::OwnWords, _) => {
                 buffer.input = config.own_words().unwrap_or_default().to_string();
+                buffer.word_count = buffer.input.split_whitespace().count();
             }
             _ => {}
         }
@@ -153,8 +158,11 @@ impl Modal {
         if c.is_control() || (buf.is_numeric && !c.is_ascii_digit()) {
             return;
         }
+        let starts_word = !buf.is_numeric && buf.at_word_boundary();
         if c.is_ascii() {
-            buf.input.push(c);
+            if c != ' ' || !buf.input.is_empty() {
+                buf.input.push(c);
+            }
         } else {
             // Only the last character can combine with what was just typed.
             // Normalize the editable text too, so the preview and test agree.
@@ -164,18 +172,20 @@ impl Modal {
                 buf.input.replace_range(start.., &tail);
             }
         }
-        buf.error = Self::find_problem(buf);
-        // Cap pasted text, but keep an invalid number intact for correction.
-        // Discarding its last digit could turn 600 seconds into a valid 60.
-        if !buf.is_numeric && buf.error.is_some() {
-            buf.input.pop();
+        if starts_word && !buf.at_word_boundary() {
+            buf.word_count += 1;
         }
+        // Keep even an invalid paste intact so it can be corrected.
+        buf.error = Self::find_problem(buf);
     }
 
     pub fn handle_backspace(&mut self) {
         if let Some(buf) = self.buffer.as_mut()
-            && buf.input.pop().is_some()
+            && let Some(c) = buf.input.pop()
         {
+            if !buf.is_numeric && !c.is_whitespace() && buf.at_word_boundary() {
+                buf.word_count -= 1;
+            }
             buf.error = Self::find_problem(buf);
         }
     }
@@ -201,12 +211,12 @@ impl Modal {
     }
 
     fn find_problem(buf: &InputBuffer) -> Option<String> {
-        if buf.input.trim().is_empty() {
+        if buf.input.is_empty() || (!buf.is_numeric && buf.word_count == 0) {
             return Some("Input field cannot be empty".to_string());
         }
         if !buf.is_numeric {
-            let is_too_long = buf.input.chars().count() > usize::from(buf.max_val);
-            return is_too_long.then(|| format!("Input must not exceed {} chars", buf.max_val));
+            return (buf.word_count > usize::from(buf.max_val))
+                .then(|| format!("At most {} words", buf.max_val));
         }
         match buf.input.parse::<u64>() {
             Ok(val) if val < u64::from(buf.min_val) => {
@@ -356,12 +366,32 @@ mod tests {
             modal.handle_backspace();
         }
         assert_eq!(modal.get_value(), Ok("¡olé! 漢".to_string()));
+    }
 
-        for _ in 0..2 * MAX_OWN_WORDS_CHARS {
-            modal.handle_input('a');
+    #[test]
+    fn own_words_limit_counts_words_even_in_a_long_paste_or_prefilled_test() {
+        let words = "café ".repeat(MAX_CUSTOM_WORD_COUNT);
+        let mut config = Config::default();
+        config.use_own_words(words.clone());
+        let mut pasted = Modal::new(ModalContext::OwnWords);
+        for c in words.chars() {
+            pasted.handle_input(c);
         }
-        let words = modal.get_value().unwrap();
-        assert_eq!(words.chars().count(), MAX_OWN_WORDS_CHARS);
+        let prefilled = Modal::with_current(ModalContext::OwnWords, &config);
+        for mut modal in [pasted, prefilled] {
+            assert_eq!(modal.get_value().unwrap(), words);
+            for c in "\u{200b} \t".chars() {
+                modal.handle_input(c);
+            }
+            assert!(!modal.is_unfinished());
+            modal.handle_input('猫');
+            assert!(modal.is_unfinished());
+            assert!(modal.get_value().is_err());
+            assert!(modal.buffer.as_ref().unwrap().input.ends_with('猫'));
+            modal.handle_backspace();
+            assert!(!modal.is_unfinished());
+            assert_eq!(modal.get_value().unwrap().trim_end(), words.trim_end());
+        }
     }
 
     #[test]

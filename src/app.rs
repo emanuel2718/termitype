@@ -216,11 +216,9 @@ fn handle_key_event(
 /// Pasting is fine where something is entered or searched for. Anywhere else it does nothing, and in a
 /// test least of all
 fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<bool, AppError> {
+    // Pasted line breaks and tabs separate words, even in a search.
+    let chr = if chr.is_whitespace() { ' ' } else { chr };
     match app.resolve_input_context() {
-        // a new line separates words there
-        InputContext::Modal if chr.is_whitespace() => {
-            handle_key_event(input, app, KeyCode::Char(' ').into())
-        }
         InputContext::Modal | InputContext::Palette | InputContext::Menu { searching: true }
             if !chr.is_control() =>
         {
@@ -1081,8 +1079,41 @@ mod tests {
     }
 
     #[test]
+    fn custom_lines_keep_the_current_test_and_results() {
+        for palette in [false, true] {
+            for completed in [false, true] {
+                let mut app = app_with_db("one two");
+                if completed {
+                    finish(&mut app, "one two");
+                    app.tracker.end_time = Instant::now().checked_sub(DEBOUNCE);
+                } else {
+                    app.type_char('o');
+                }
+                let id = app.test_id();
+                if palette {
+                    run_command(&mut app, "lines custom");
+                } else {
+                    for key in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('c')] {
+                        press(&mut app, key);
+                    }
+                }
+                press(&mut app, KeyCode::Char('8'));
+                press(&mut app, KeyCode::Enter);
+                assert!(!app.is_anything_open());
+                assert_eq!(app.config.current_line_count(), 8);
+                assert_eq!(app.test_id(), id);
+                assert_eq!(app.tracker.is_complete(), completed);
+                assert_eq!(
+                    app.tracker.typed_text,
+                    if completed { "one two" } else { "o" }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn custom_text_has_the_same_visible_words_from_cli_and_paste() {
-        let source = "cafe\u{301} \u{200b} が 한";
+        let source = "cafe\u{301}\t\u{200b} が\r\n한";
         let mut config = Config::default();
         config.apply_cli_args(crate::cli::Cli {
             words: Some(source.into()),
@@ -1296,10 +1327,10 @@ mod tests {
 
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         handle_key_event(&mut input, &mut app, ctrl_p).unwrap();
-        for chr in "dracula".chars() {
+        for chr in "theme\ndracu\tla".chars() {
             assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
         }
-        assert_eq!(app.palette.unwrap().query(), "dracula");
+        assert_eq!(app.palette.unwrap().query(), "theme dracu la");
     }
 
     #[test]

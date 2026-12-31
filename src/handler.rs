@@ -280,8 +280,7 @@ impl AppHandler {
             (ModalContext::CustomTime, Some(secs)) => self.handle_set_time(app, secs),
             (ModalContext::CustomWordCount, Some(count)) => self.handle_set_words(app, count),
             (ModalContext::CustomLineCount, Some(count)) => {
-                app.config.change_visible_lines_count(count as u8);
-                app.restart()
+                self.handle_set_line_count(app, count as u8)
             }
             (ModalContext::OwnWords, _) if !text.is_empty() => app.use_own_words(text),
             (ModalContext::DeleteReplays, _) => {
