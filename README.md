@@ -53,7 +53,8 @@ Binaries for macOS, Linux and Windows are on the
 termitype
 ```
 
-The test starts when you start typing. The main keys are:
+The test starts when you start typing. If the terminal shrinks below 35 columns or 8 rows, the test
+pauses. Enlarge the window and keep typing to resume.
 
 | Key                 | What it does                                 |
 | ------------------- | -------------------------------------------- |

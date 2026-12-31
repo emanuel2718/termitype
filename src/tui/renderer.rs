@@ -252,9 +252,8 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
     let area = frame.area();
     fill(frame, area, theme.bg());
 
-    // that's what she said
     if layout::is_too_smol(area) {
-        render_size_warning(frame, theme);
+        size_warning::render(frame, theme);
         return None;
     }
 
@@ -357,14 +356,4 @@ fn render_test_screen(
         frame.set_cursor_position(cursor);
     }
     layout
-}
-
-fn render_size_warning(frame: &mut Frame, theme: &Theme) {
-    let area = frame.area();
-    if area.height < 2 || area.width < 1 {
-        return;
-    }
-    let (warning, width) =
-        size_warning::create_size_warning_element(theme, area.height, area.width);
-    frame.render_widget(warning, layout::centered_rect(width, 2, area));
 }

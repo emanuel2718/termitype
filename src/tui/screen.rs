@@ -290,6 +290,7 @@ impl Screen {
     fn clear(&mut self) {
         self.front.reset();
         self.encoder.clear(self.front.area.width);
+        self.echo.letter = None;
         self.cursor = None;
         self.is_cursor_shown = false;
         if let Some(caret) = &mut self.caret {

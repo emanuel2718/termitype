@@ -547,6 +547,19 @@ fn correct_letters_are_sent_before_anything_else() {
 }
 
 #[test]
+fn a_resize_discards_the_echo_prepared_for_the_old_cursor() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("hello world"), Mode::with_time(30), (80, 24));
+    terminal.render();
+    let (renderer, screen) = (&terminal.renderer, &mut terminal.screen);
+    renderer.prepare_echo(screen, &terminal.app);
+    screen.resize(22, 5);
+    let mut output = Vec::new();
+    assert!(!screen.echo(b"h", &mut output).unwrap());
+    assert!(output.is_empty());
+}
+
+#[test]
 fn nothing_is_echoed_behind_the_menu() {
     let _theme = use_theme();
     let mut terminal = Terminal::new(Some("hello world"), Mode::with_time(30), (80, 24));
@@ -1157,6 +1170,27 @@ fn themes_show_themselves_behind_the_palette() {
     handle_action(&mut terminal.app, Action::PaletteClear).unwrap();
     assert!(!theme::is_using_preview_theme());
     assert_ne!(shortcut(&mut terminal), normal);
+}
+
+#[test]
+fn tiny_splits_show_the_size_needed_in_columns_then_rows() {
+    let _theme = use_theme();
+    for (w, h, expected) in [
+        (1, 1, "!"),
+        (4, 1, "35×8"),
+        (10, 1, "35×8 min"),
+        (80, 1, "resize to 35×8"),
+        (34, 9, "resize to 35×8"),
+        (62, 7, "resize to 35×8"),
+    ] {
+        let mut terminal = Terminal::new(None, Mode::Time(30), (w, h));
+        terminal.render();
+        assert!(find(&terminal, expected).is_some(), "{w}×{h}");
+        assert_eq!(terminal.screen.cursor(), None);
+        if h > 1 {
+            assert!(find(&terminal, &format!("now {w}×{h}")).is_some());
+        }
+    }
 }
 
 /// Every screen has to cope with every size

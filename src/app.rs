@@ -9,6 +9,7 @@ use crate::{
     error::{AppError, AppResult},
     handler::AppHandler,
     input::{Input, InputContext},
+    keymap::{Key, keymap},
     leaderboard::Leaderboard,
     log_debug, log_error,
     menu::{Menu, MenuAction},
@@ -25,6 +26,7 @@ use crate::{
     tui::{
         caret, colors,
         components::{race_track::TrackView, typing_area::TypingView},
+        layout,
         renderer::Renderer,
         screen::Screen,
     },
@@ -95,13 +97,32 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
         if stopped_by().is_some() {
             app.quit()?;
         }
-        // A key is answered before anything else. Nearly always it is the one that we expect
-        screen.echo(events.pending(), output)?;
-
         let mut needs_redraw = false;
+        // A resize and keystrokes can arrive together. Check what is visible before
+        // echoing a letter or letting a key act on the test or an open dialog.
+        if events.did_resize() {
+            let (width, height) = terminal::size()?;
+            if (width, height) != (screen.area().width, screen.area().height) {
+                screen.resize(width, height);
+                app.on_size_warning(layout::is_too_smol(screen.area()));
+            }
+            // the size of the font may have changed too
+            if screen.has_caret() {
+                screen.use_caret(cell_size().unwrap_or_default());
+            }
+            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
+            desktop.acknowledge();
+            theme::reload_desktop_theme();
+            needs_redraw = true;
+        }
+        screen.echo(events.pending(), output)?;
+        let too_small = layout::is_too_smol(screen.area());
         while !app.should_quit
             && let Some(event) = events.take()
         {
+            if too_small && !allowed_during_size_warning(&app, event) {
+                continue;
+            }
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
                 Event::Pasted(chr) => handle_pasted_char(&mut input, &mut app, chr)?,
@@ -120,20 +141,6 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
         needs_redraw |= app.tracker.try_metrics_update();
         if app.tracker.check_completion() {
             app.collect_result();
-            needs_redraw = true;
-        }
-        if events.did_resize() {
-            let (width, height) = terminal::size()?;
-            if (width, height) != (screen.area().width, screen.area().height) {
-                screen.resize(width, height);
-            }
-            // the size of the font may have changed too
-            if screen.has_caret() {
-                screen.use_caret(cell_size().unwrap_or_default());
-            }
-            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
-            desktop.acknowledge();
-            theme::reload_desktop_theme();
             needs_redraw = true;
         }
         needs_redraw |= app.advance_race();
@@ -186,6 +193,17 @@ fn cell_size() -> Option<(u16, u16)> {
     let width = size.width.checked_div(size.columns)?;
     let height = size.height.checked_div(size.rows)?;
     (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Keep quit shortcuts and terminal replies working while the UI is hidden.
+fn allowed_during_size_warning(app: &App, event: Event) -> bool {
+    match event {
+        Event::Key(key) => {
+            keymap().get(Key::from(&key), app.resolve_input_context()) == Some(&Action::Quit)
+        }
+        Event::Pasted(_) => false,
+        Event::Color(..) | Event::CanShowImages(_) => true,
+    }
 }
 
 /// Returns true if the key may have changed something that is visible
@@ -578,6 +596,16 @@ impl App {
         match self.previewed() {
             Some(Action::SetCursorVariant(variant)) => *variant,
             _ => self.config.current_cursor_variant(),
+        }
+    }
+
+    /// A hidden test waits for the next keystroke, just like closing a menu.
+    /// Restoring the window must not unpause a test still behind a dialog.
+    fn on_size_warning(&mut self, visible: bool) {
+        if visible {
+            self.tracker.pause();
+        } else if !self.is_anything_open() {
+            self.tracker.unpause();
         }
     }
 
@@ -1320,6 +1348,51 @@ mod tests {
         app.restart().unwrap();
         finish(&mut app, words);
         assert!(!app.save_pending_results());
+    }
+
+    #[test]
+    fn a_size_warning_waits_for_the_next_key_and_respects_the_menu() {
+        let mut app = app_with_db("one two");
+        app.on_size_warning(true);
+        app.on_size_warning(false);
+        assert!(app.tracker.is_idle());
+        app.type_char('o');
+        app.on_size_warning(true);
+        assert!(app.tracker.is_paused());
+        app.on_size_warning(false);
+        assert!(app.tracker.is_resuming());
+        app.type_char('n');
+        assert!(app.tracker.is_typing());
+        app.handler.handle_command_palette_open(&mut app).unwrap();
+        app.on_size_warning(true);
+        app.on_size_warning(false);
+        assert!(app.tracker.is_paused());
+    }
+
+    #[test]
+    fn size_warning_blocks_typing_and_hidden_controls() {
+        let mut app = app_with_db("one two");
+        let key = |code| Event::Key(KeyEvent::from(code));
+        let ctrl = |chr| Event::Key(KeyEvent::new(KeyCode::Char(chr), KeyModifiers::CONTROL));
+        for event in [key(KeyCode::Char('o')), key(KeyCode::Esc), ctrl('p')] {
+            assert!(!allowed_during_size_warning(&app, event));
+        }
+        assert!(allowed_during_size_warning(&app, ctrl('c')));
+        assert!(allowed_during_size_warning(
+            &app,
+            Event::CanShowImages(true)
+        ));
+        assert!(allowed_during_size_warning(
+            &app,
+            Event::Color(10, (1, 2, 3))
+        ));
+
+        app.type_char('o');
+        assert!(!allowed_during_size_warning(&app, key(KeyCode::Tab)));
+        app.handler.handle_command_palette_open(&mut app).unwrap();
+        assert!(!allowed_during_size_warning(&app, Event::Pasted('字')));
+        assert!(!allowed_during_size_warning(&app, key(KeyCode::Enter)));
+        assert!(allowed_during_size_warning(&app, ctrl('z')));
     }
 
     #[test]

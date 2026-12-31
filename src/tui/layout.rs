@@ -35,8 +35,11 @@ pub struct ResultsLayout {
     pub hints: Rect,
 }
 
+pub(super) const MIN_WIDTH: u16 = 35;
+pub(super) const MIN_HEIGHT: u16 = 8;
+
 pub fn is_too_smol(area: Rect) -> bool {
-    area.height < 8 || area.width < 35
+    area.height < MIN_HEIGHT || area.width < MIN_WIDTH
 }
 
 /// The column that everything is in, with the same width on every screen
