@@ -1,4 +1,5 @@
 use crate::builders::lexicon_builder::LexiconBuilder;
+use crate::common::script::typing_text;
 use crate::config::{RANDOM_THEME, find_theme};
 use crate::constants::{
     MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
@@ -271,7 +272,7 @@ impl Cli {
 
         if let Some(words) = &self.words
             && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT)
-                .contains(&words.split_whitespace().count())
+                .contains(&typing_text(words).split_whitespace().count())
         {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
@@ -366,6 +367,17 @@ mod tests {
             ..Default::default()
         };
         assert!(cli.validate().is_err());
+    }
+
+    #[test]
+    fn custom_text_must_include_a_visible_target() {
+        let mut cli = Cli {
+            words: Some("\u{200b} \u{301}\u{feff}".into()),
+            ..Cli::default()
+        };
+        assert!(cli.validate().is_err());
+        cli.words = Some("e\u{301}".into());
+        assert!(cli.validate().is_ok());
     }
 
     #[test]

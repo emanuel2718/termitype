@@ -1,4 +1,5 @@
 use crate::{
+    common::script::typing_text,
     config::{Config, Mode},
     constants::{
         MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
@@ -152,10 +153,21 @@ impl Modal {
         if c.is_control() || (buf.is_numeric && !c.is_ascii_digit()) {
             return;
         }
-        buf.input.push(c);
+        if c.is_ascii() {
+            buf.input.push(c);
+        } else {
+            // Only the last character can combine with what was just typed.
+            // Normalize the editable text too, so the preview and test agree.
+            let start = buf.input.char_indices().next_back().map_or(0, |(i, _)| i);
+            buf.input.push(c);
+            if let std::borrow::Cow::Owned(tail) = typing_text(&buf.input[start..]) {
+                buf.input.replace_range(start.., &tail);
+            }
+        }
         buf.error = Self::find_problem(buf);
-        // what is too much does not get in, and the message says why
-        if buf.error.is_some() {
+        // Cap pasted text, but keep an invalid number intact for correction.
+        // Discarding its last digit could turn 600 seconds into a valid 60.
+        if !buf.is_numeric && buf.error.is_some() {
             buf.input.pop();
         }
     }
@@ -168,7 +180,7 @@ impl Modal {
         }
     }
 
-    /// What is in the field. A key that was refused is not in there, so it does not matter
+    /// Confirm only the exact value displayed in the field.
     pub fn get_value(&self) -> Result<String, &str> {
         // TODO: add custom error
         match &self.buffer {
@@ -181,7 +193,7 @@ impl Modal {
     /// Whether something has to be entered first. An empty field where nobody typed is fine, and changes
     /// nothing
     pub fn is_unfinished(&self) -> bool {
-        self.get_value().is_err() && self.buffer.as_ref().is_some_and(|buf| buf.error.is_some())
+        self.buffer.as_ref().is_some_and(|buf| buf.error.is_some())
     }
 
     pub fn is_confirmation_modal(&self) -> bool {
@@ -272,14 +284,17 @@ mod tests {
     }
 
     #[test]
-    fn test_modal_backsapce_edge() {
+    fn test_modal_backspace_edge() {
         let mut modal = Modal::new(ModalContext::CustomWordCount);
         let numbers = "5000";
         assert_eq!(numbers, MAX_CUSTOM_WORD_COUNT.to_string());
         for c in numbers.chars() {
             modal.handle_input(c);
         }
-        modal.handle_input('1'); // should add nothing, because we are at the limit currently
+        modal.handle_input('1');
+        assert!(modal.is_unfinished());
+        assert_eq!(modal.buffer.as_ref().unwrap().input, "50001");
+        modal.handle_backspace();
         assert_eq!(modal.get_value(), Ok("5000".to_string()));
         modal.handle_backspace();
         assert_eq!(modal.get_value(), Ok("500".to_string()));
@@ -292,6 +307,8 @@ mod tests {
         let mut modal = Modal::new(ModalContext::CustomLineCount);
         modal.handle_input('1');
         modal.handle_input('2');
+        assert!(modal.is_unfinished());
+        modal.handle_backspace();
         modal.handle_input('0');
         assert_eq!(modal.get_value(), Ok("10".to_string()));
     }
@@ -299,15 +316,18 @@ mod tests {
     #[test]
     fn test_modal_above_max_value() {
         let mut modal = Modal::new(ModalContext::CustomTime);
-        modal.handle_input('3');
+        modal.handle_input('6');
         modal.handle_input('0');
-        modal.handle_input('1');
+        modal.handle_input('0');
         assert_eq!(
             modal.buffer.as_ref().unwrap().error,
             Some("Value must not exceed 300".to_string())
         );
-        // what is still in the field counts
-        assert_eq!(modal.get_value(), Ok("30".to_string()));
+        assert_eq!(modal.buffer.as_ref().unwrap().input, "600");
+        assert!(modal.get_value().is_err());
+        assert!(modal.is_unfinished());
+        modal.handle_backspace();
+        assert_eq!(modal.get_value(), Ok("60".to_string()));
         assert!(!modal.is_unfinished());
     }
 
@@ -342,6 +362,20 @@ mod tests {
         }
         let words = modal.get_value().unwrap();
         assert_eq!(words.chars().count(), MAX_OWN_WORDS_CHARS);
+    }
+
+    #[test]
+    fn own_words_are_validated_as_they_will_appear_in_the_test() {
+        let mut modal = Modal::new(ModalContext::OwnWords);
+        for c in "\u{200b} \u{301}".chars() {
+            modal.handle_input(c);
+        }
+        assert!(modal.get_value().is_err());
+        assert!(modal.is_unfinished());
+        for c in "cafe\u{301} \u{200b}猫".chars() {
+            modal.handle_input(c);
+        }
+        assert_eq!(modal.get_value().unwrap(), "café 猫");
     }
 
     #[test]

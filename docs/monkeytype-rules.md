@@ -41,6 +41,9 @@ A result is shown but not saved if
 - A word takes up to 20 extra letters, 21 if a space follows it. An extra letter that would push the word
   to the next line is ignored.
 - A word that you leave with a mistake is underlined, also if the only mistake is extra letters.
+- An accented letter such as `é` counts once whether the keyboard sends it in one piece or as `e`
+  followed by an accent. After composing letters, termitype omits any remaining zero-width marks
+  and formatting characters from the test and the score.
 - Characters that look the same are the same, such as `'` and `’` or `-` and `–`. Any kind of space is a
   space. The wide marks of Chinese and Japanese are the same as the narrow ones, so `，` and `,` are both
   right. So is the character that their input methods and the Korean one type with the key of a symbol, such

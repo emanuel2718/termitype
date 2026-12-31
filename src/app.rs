@@ -1051,6 +1051,51 @@ mod tests {
     }
 
     #[test]
+    fn only_a_valid_duration_can_leave_the_menu_or_palette() {
+        for palette in [false, true] {
+            let mut app = App::new(&Config::default());
+            if palette {
+                run_command(&mut app, "time custom");
+            } else {
+                for key in [KeyCode::Esc, KeyCode::Char('t'), KeyCode::Char('c')] {
+                    press(&mut app, key);
+                }
+            }
+            for c in "600".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Enter);
+            assert!(app.is_anything_open());
+            assert_eq!(app.config.current_mode(), Mode::Time(30));
+            press(&mut app, KeyCode::Backspace);
+            press(&mut app, KeyCode::Enter);
+            assert!(!app.is_anything_open());
+            assert_eq!(app.config.current_mode(), Mode::Time(60));
+        }
+    }
+
+    #[test]
+    fn custom_text_has_the_same_visible_words_from_cli_and_paste() {
+        let source = "cafe\u{301} \u{200b} が 한";
+        let mut config = Config::default();
+        config.apply_cli_args(crate::cli::Cli {
+            words: Some(source.into()),
+            ..Default::default()
+        });
+        let mut runtime = App::new(&Config::default());
+        run_command(&mut runtime, "your own words");
+        for chr in source.chars() {
+            handle_pasted_char(&mut Input::new(), &mut runtime, chr).unwrap();
+        }
+        press(&mut runtime, KeyCode::Enter);
+        for app in [App::new(&config), runtime] {
+            assert_eq!(app.config.current_mode(), Mode::Words(3));
+            assert_eq!(app.tracker.text, "café が 한");
+            assert_eq!(app.lexicon.words, app.tracker.text);
+        }
+    }
+
+    #[test]
     fn test_own_words_at_runtime() {
         let mut app = app_with_db("one two");
         app.config.change_mode(Mode::with_time(30)).unwrap();

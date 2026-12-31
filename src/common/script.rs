@@ -1,5 +1,33 @@
 //! What is different about the writing systems of the world
 
+use std::borrow::Cow;
+use unicode_normalization::{UnicodeNormalization, is_nfc};
+use unicode_width::UnicodeWidthChar;
+
+/// Each target has to occupy a cell on its own. Whitespace becomes a single space
+/// between words. The braille blank and the Hangul fillers also look like blanks.
+pub fn is_typeable(chr: char) -> bool {
+    if chr.is_ascii() {
+        return chr.is_ascii_graphic() || chr.is_whitespace();
+    }
+    chr.is_whitespace()
+        || (chr.width().is_some_and(|width| width > 0)
+            && !matches!(
+                chr,
+                '\u{115f}' | '\u{1160}' | '\u{2800}' | '\u{3164}' | '\u{ffa0}'
+            ))
+}
+
+/// Compose accents before dropping any remaining marks and formatting controls
+/// that the terminal cannot show as separate letters.
+pub fn typing_text(text: &str) -> Cow<'_, str> {
+    if text.chars().all(is_typeable) && (text.is_ascii() || is_nfc(text)) {
+        return Cow::Borrowed(text);
+    }
+    let normalized = text.nfc().filter(|&chr| is_typeable(chr));
+    Cow::Owned(normalized.collect())
+}
+
 /// About how many keys it takes to type a character, which is what the speed is measured in.
 ///
 /// Korean puts up to three letters into one character, and each of them has a key. All others count as

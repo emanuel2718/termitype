@@ -145,6 +145,9 @@ pub fn is_current(config: &Config, action: &Action) -> bool {
         Action::SetQuote(length) => mode == Mode::Quote(*length),
         Action::ModalOpen(ModalContext::CustomTime) => is_custom && mode.is_time_mode(),
         Action::ModalOpen(ModalContext::CustomWordCount) => is_custom && mode.is_words_mode(),
+        Action::ModalOpen(ModalContext::CustomLineCount) => {
+            !LINE_PRESETS.contains(&config.current_line_count())
+        }
         Action::ModalOpen(ModalContext::OwnWords) => has_own_words,
         Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
         Action::SetLanguage(language) => config.current_language() == *language,
@@ -323,17 +326,25 @@ fn build_cursor_menu(config: &Config) -> MenuContent {
     builder.build_at_current(config)
 }
 
-#[rustfmt::skip]
-fn build_visible_lines_menu(config: &Config) -> MenuContent {
-    let builder = MenuBuilder::new("Select Line Count", MenuContext::VisibleLines)
-        .action("1", Action::SetLineCount(1)).shortcut('1').description("1 visible line").tag("line count").close_on_select()
-        .action("2", Action::SetLineCount(2)).shortcut('2').description("2 visible lines").tag("line count").close_on_select()
-        .action("3", Action::SetLineCount(3)).shortcut('3').description("3 visible lines").tag("line count").close_on_select()
-        .action("4", Action::SetLineCount(4)).shortcut('4').description("4 visible lines").tag("line count").close_on_select()
-        .action("5", Action::SetLineCount(5)).shortcut('5').description("5 visible lines").tag("line count").close_on_select()
-        .action("Custom", Action::ModalOpen(ModalContext::CustomLineCount)).shortcut('c').description("Custom line count").tag("line count");
+const LINE_PRESETS: [u8; 5] = [1, 2, 3, 4, 5];
 
-    builder.build_at_current(config)
+fn build_visible_lines_menu(config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Select Line Count", MenuContext::VisibleLines);
+    for count in LINE_PRESETS {
+        let unit = if count == 1 { "line" } else { "lines" };
+        builder = builder
+            .action(count.to_string(), Action::SetLineCount(count))
+            .shortcut(char::from(b'0' + count))
+            .description(format!("{count} visible {unit}"))
+            .tag("line count")
+            .close_on_select();
+    }
+    builder
+        .action("Custom", Action::ModalOpen(ModalContext::CustomLineCount))
+        .shortcut('c')
+        .description("Custom line count")
+        .tag("line count")
+        .build_at_current(config)
 }
 
 fn build_results_menu(config: &Config) -> MenuContent {
@@ -442,6 +453,24 @@ mod tests {
         // ten words of your own are something else than ten random ones
         config.use_own_words("a b c d e f g h i j".to_string());
         assert_eq!(name(MenuContext::Words, &config), "Your own");
+    }
+
+    #[test]
+    fn line_count_opens_at_the_current_preset_or_custom_value() {
+        let mut config = Config::default();
+        for count in 1..=10 {
+            config.change_visible_lines_count(count);
+            let menu = build_visible_lines_menu(&config);
+            let expected = if count > 5 {
+                Action::ModalOpen(ModalContext::CustomLineCount)
+            } else {
+                Action::SetLineCount(count)
+            };
+            assert_eq!(
+                menu.current_item().unwrap().action,
+                MenuAction::Action(expected)
+            );
+        }
     }
 
     /// Keys that move around in the menu come first, so such a shortcut would do nothing

@@ -319,6 +319,9 @@ impl Palette {
                             MenuAction::Action(action) => is_current(config, action),
                             _ => false,
                         };
+                        if entry.is_current && matches!(entry.kind, Kind::Ask(_)) {
+                            entry.about.clone_from(&group_value);
+                        }
                         self.entries.push(entry.within(idx, name));
                     }
                 }
@@ -950,6 +953,29 @@ mod tests {
         assert_eq!(palette.select(&mut config), Selected::Nothing);
         assert!(palette.back());
         assert!(palette.input.is_none() && palette.query() == "time custom");
+    }
+
+    #[test]
+    fn current_custom_line_count_is_visible_and_editable() {
+        let mut config = Config::default();
+        config.change_visible_lines_count(10);
+        let mut palette = Palette::new(&config, false);
+        search(&mut palette, "lines");
+        assert_eq!(palette.select(&mut config), Selected::Nothing);
+        assert_eq!(selected(&palette), "lines custom");
+        let current = palette.entry(palette.selected()).unwrap();
+        assert!(current.is_current);
+        assert_eq!(current.about, "10");
+        assert_eq!(palette.select(&mut config), Selected::Nothing);
+        for chr in "12".chars() {
+            palette.type_char(chr);
+        }
+        assert_eq!(palette.select(&mut config), Selected::Nothing);
+        palette.backspace();
+        assert_eq!(
+            palette.select(&mut config),
+            Selected::Value(ModalContext::CustomLineCount, "1".to_string())
+        );
     }
 
     #[test]

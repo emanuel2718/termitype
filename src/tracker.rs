@@ -5,7 +5,7 @@
 //! touches at most the current word, and all statistics are running counters.
 
 use crate::{
-    common::script::{is_on_key_of, narrow, strokes},
+    common::script::{is_on_key_of, is_typeable, narrow, strokes, typing_text},
     config::Mode,
     constants::MAX_EXTRA_LETTERS,
     error::AppError,
@@ -18,6 +18,7 @@ use std::{
     ops::Range,
     time::{Duration, Instant},
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// A stretch without any key press this long at the end of a test means nobody was there.
 const AFK_SECONDS: usize = 5;
@@ -120,6 +121,8 @@ pub struct Tracker {
     pub text: String,
     /// The current text typed in the current test
     pub typed_text: String,
+    /// An input method can send a letter and its accent in separate events.
+    composing: Option<char>,
     /// The current token position in the text
     pub current_pos: usize,
     /// The current word position
@@ -200,6 +203,7 @@ impl Tracker {
             status: TypingStatus::NotStarted,
             text: String::new(),
             typed_text: String::new(),
+            composing: None,
             current_pos: 0,
             current_word_idx: 0,
             words: Vec::new(),
@@ -245,6 +249,7 @@ impl Tracker {
 
     /// Exactly one space goes between two words, as there is no way to type any other whitespace
     fn append(&mut self, text: &str) {
+        let text = typing_text(text);
         self.text.reserve(text.len() + 1);
         self.tokens.reserve(text.len() + 1);
         for word in text.split_whitespace() {
@@ -316,12 +321,25 @@ impl Tracker {
     /// An error means that the key was not accepted and left no trace. It is never a reason to
     /// stop the test.
     pub fn type_char(&mut self, c: char) -> Result<(), AppError> {
-        let c = if c.is_whitespace() { ' ' } else { c };
-        let is_space = c == ' ';
+        let mut c = if c.is_whitespace() { ' ' } else { c };
+        if let Some(base) = self.composing {
+            // NFC also handles accents received in a different canonical
+            // order, for example a circumflex followed by a dot below.
+            let mut combined = [base, c].into_iter().nfc();
+            if let (Some(letter), None) = (combined.next(), combined.next()) {
+                self.composing = None;
+                c = letter;
+            } else if is_typeable(c) {
+                self.finish_composition();
+            }
+        }
+        if !is_typeable(c) {
+            return Ok(());
+        }
 
         // a word can not start with a space, and neither can the test. So if space is typed at the
         // start of a word do absolutely nothing. This is what monkeytype does anyways.
-        if is_space && self.is_at_word_start() {
+        if c == ' ' && self.is_at_word_start() {
             return Err(AppError::IllegalSpaceCharacter);
         }
 
@@ -341,6 +359,30 @@ impl Tracker {
         // whatever happened up to the last full second must not see this key
         self.roll_seconds();
 
+        // Only wait for another event if this can be the start of the exact
+        // target. A correct keystroke and ordinary ASCII input stay immediate.
+        if let Some(token) = self.tokens.get(self.current_pos)
+            && token.target != c
+            && !token.target.is_ascii()
+            && starts_letter(token.target, c)
+        {
+            self.composing = Some(c);
+            return Ok(());
+        }
+        self.record_key(c)
+    }
+
+    /// A following key, deletion or timeout left the accent off. Count the
+    /// original letter as a single mistake, including in the replay.
+    fn finish_composition(&mut self) {
+        if let Some(base) = self.composing.take() {
+            // A partial letter always has a non-space target at the cursor.
+            self.record_key(base).expect("pending letter has a target");
+        }
+    }
+
+    fn record_key(&mut self, c: char) -> Result<(), AppError> {
+        let is_space = c == ' ';
         let expected = self.tokens.get(self.current_pos).map(|token| token.target);
         let position = self.position();
         let wrong_keys = self.incorrect_keys;
@@ -588,6 +630,7 @@ impl Tracker {
         if !self.is_typing() || self.should_complete() {
             return Err(AppError::TypingTestNotInProgress);
         }
+        self.finish_composition();
         if self.current_pos == 0 {
             return Err(AppError::IllegalBackspace);
         }
@@ -761,6 +804,7 @@ impl Tracker {
     }
 
     pub fn complete(&mut self) {
+        self.finish_composition();
         let now = Instant::now();
         // we may be late to notice, but the test was over when the time was up
         self.end_time = Some(match (self.mode, self.start_time) {
@@ -1030,6 +1074,26 @@ fn to_wpm(strokes: usize, secs: f64) -> f64 {
     (strokes as f64 / 5.0) / (secs / 60.0)
 }
 
+/// The same base and a strict subset of its marks. A later mark may
+/// precede the first one in canonical order.
+fn starts_letter(target: char, typed: char) -> bool {
+    let mut expected = target.nfd();
+    let mut input = typed.nfd();
+    if expected.next() != input.next() {
+        return false;
+    }
+    let mut missing = false;
+    let mut next = input.next();
+    for part in expected {
+        if next == Some(part) {
+            next = input.next();
+        } else {
+            missing = true;
+        }
+    }
+    missing && next.is_none()
+}
+
 /// Some characters look the same but are not, and most keyboards only have one of them.
 fn is_same_char(target: char, typed: char) -> bool {
     const LOOKALIKES: &[&[char]] = &[
@@ -1043,6 +1107,7 @@ fn is_same_char(target: char, typed: char) -> bool {
     ];
     let (target, typed) = (narrow(target), narrow(typed));
     target == typed
+        || (!typed.is_ascii() && typed.nfc().eq([target]))
         || LOOKALIKES
             .iter()
             .any(|set| set.contains(&target) && set.contains(&typed))
@@ -2668,6 +2733,58 @@ mod tests {
         }
         assert!(tracker.check_completion());
         assert_eq!(tracker.summary().chars.correct, 4);
+    }
+
+    #[test]
+    fn each_visible_letter_counts_once_across_input_methods() {
+        let target = "cafe\u{301} \u{200b}test café ệ が 한";
+        let visible = "café test café ệ が 한";
+        for input in [
+            visible.to_owned(),
+            visible.nfd().collect(),
+            "café test café e\u{302}\u{323} が 한".to_owned(),
+            "cafe\u{301} test café ẹ\u{302} か\u{3099} 하\u{11ab}".to_owned(),
+        ] {
+            let mut tracker = typed(target, &input);
+            assert_eq!(tracker.text, visible);
+            assert_eq!(tracker.typed_text, visible);
+            assert!(tracker.check_completion());
+            assert_eq!(tracker.summary().accuracy, 1.0);
+            assert_eq!(tracker.correct_keys, visible.chars().count());
+            assert_eq!(tracker.mistakes.iter().count(), 0);
+            assert_eq!(tracker.replay.furthest_position(), tracker.length());
+        }
+    }
+
+    #[test]
+    fn missing_or_wrong_accents_are_real_mistakes() {
+        for input in ["e a", "e\u{300} a", "e<é a"] {
+            let mut tracker = typed("é a", input);
+            assert!(tracker.check_completion(), "{input}");
+            assert_eq!(tracker.incorrect_keys, 1, "{input}");
+            assert_eq!(tracker.mistakes.iter().count(), 1);
+        }
+        let mut timed = Tracker::new("é".into(), Mode::Time(1));
+        timed.type_char('e').unwrap();
+        age(&mut timed, 2.0);
+        assert!(timed.check_completion());
+        assert_eq!(timed.incorrect_keys, 1);
+    }
+
+    #[test]
+    fn invisible_input_does_not_start_a_test_or_take_a_position() {
+        let mut tracker = Tracker::new(
+            "\u{200b}a\u{fe0f} \u{301} \u{feff}b\u{200d}".into(),
+            Mode::Words(2),
+        );
+        assert_eq!(tracker.text, "a b");
+        type_str(&mut tracker, "\u{200d}\u{301}");
+        assert!(tracker.is_idle());
+        type_str(&mut tracker, "a\u{fe0f} \u{200b}b");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.typed_text, "a b");
+        assert_eq!(tracker.summary().accuracy, 1.0);
+        assert_eq!(tracker.correct_keys, 3);
     }
 
     #[test]

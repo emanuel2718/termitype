@@ -2,6 +2,7 @@ use crate::{
     ascii,
     builders::lexicon_builder::LexiconBuilder,
     cli::Cli,
+    common::script::typing_text,
     constants::{
         DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_LINE_COUNT, DEFAULT_THEME,
         DEFAULT_TIME_MODE_DURATION_IN_SECS, DEFAULT_WORD_MODE_COUNT, MAX_CUSTOM_LINE_COUNT,
@@ -661,6 +662,10 @@ impl Config {
 
     /// They are the text of all tests until another kind of test is chosen, and never saved
     pub fn use_own_words(&mut self, words: String) {
+        let words = match typing_text(&words) {
+            std::borrow::Cow::Borrowed(_) => words,
+            std::borrow::Cow::Owned(normalized) => normalized,
+        };
         self.own_words_mode = Some(Mode::with_words(words.split_whitespace().count()));
         self.cli.words = Some(words);
     }

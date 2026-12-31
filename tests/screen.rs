@@ -276,6 +276,21 @@ fn updates_add_up_to_a_full_redraw() {
     }
 }
 
+#[test]
+fn visible_custom_text_is_the_entire_test() {
+    let _theme = use_theme();
+    let source = "cafe\u{301} \u{200b} test café";
+    let mut terminal = Terminal::new(Some(source), Mode::Words(3), (80, 24));
+    terminal.render();
+    assert!(find(&terminal, "café test café").is_some());
+    for c in "café test cafe\u{301}".chars() {
+        terminal.press(c);
+        terminal.assert_is_up_to_date("accented input");
+    }
+    assert!(terminal.app.tracker.check_completion());
+    assert_eq!(terminal.app.tracker.accuracy(), 1.0);
+}
+
 /// The others in a race move at times of their own, over the text and on their lanes
 #[test]
 fn races_add_up_to_a_full_redraw() {
