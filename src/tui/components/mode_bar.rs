@@ -1,86 +1,140 @@
 use crate::{
-    config::{Config, ModeKind, Setting},
+    common::color::mix,
+    config::{Config, Mode, ModeKind, Setting},
+    quotes::QuoteLength,
     theme::Theme,
     tui::{
         helpers::{draw_box, put, width},
         screen::Frame,
     },
 };
-use ratatui::{layout::Rect, style::Style};
+use ratatui::{
+    layout::Rect,
+    style::{Color, Style},
+};
 
 const GAP: u16 = 2;
 /// Space at both ends
 const PADDING: u16 = 2;
+/// A line between two groups, with a space on both sides
+const LINE_WIDTH: u16 = 3;
 
-/// A word to choose, or None for a line between two groups of them
-type Entry = Option<(String, bool)>;
+/// A word to choose, and whether it is the one in use
+type Entry = (String, bool);
+
+/// Where each group of words starts, and the lines between them. Only the kind of the lengths depends
+/// on the test, so nothing else may move when that changes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Places {
+    /// None if there is not enough space
+    extras: Option<u16>,
+    first_line: u16,
+    modes: u16,
+    second_line: u16,
+    lengths: u16,
+}
+
+impl Places {
+    /// All of them are counted from the start of the bar
+    fn new(bar: u16, extras: u16, modes: u16, lengths: u16, longest_lengths: u16) -> Self {
+        let modes_at = PADDING + extras + LINE_WIDTH;
+        let after_modes = modes_at + modes + LINE_WIDTH;
+        if after_modes + longest_lengths < bar {
+            // the lengths are in the middle of what is left after the line
+            let space = bar - (after_modes - 1);
+            return Self {
+                extras: Some(PADDING),
+                first_line: PADDING + extras + 1,
+                modes: modes_at,
+                second_line: after_modes - 2,
+                lengths: after_modes - 1 + (space - lengths) / 2,
+            };
+        }
+        let end = PADDING + modes;
+        let start = bar.saturating_sub(PADDING + longest_lengths);
+        Self {
+            extras: None,
+            first_line: 0,
+            modes: PADDING,
+            second_line: (end + start.saturating_sub(end) / 2).max(end + 1),
+            lengths: bar.saturating_sub(PADDING + lengths).max(end + LINE_WIDTH),
+        }
+    }
+}
 
 /// The settings of the test. What does not fit is left out, so that this always is a single line
 pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
     let mode = config.current_mode();
     let modes = [
-        Some(("time".to_string(), mode.kind() == ModeKind::Time)),
-        Some(("words".to_string(), mode.kind() == ModeKind::Words)),
-        Some(("quote".to_string(), mode.kind() == ModeKind::Quote)),
-        None,
-    ];
+        ("time", ModeKind::Time),
+        ("words", ModeKind::Words),
+        ("quote", ModeKind::Quote),
+    ]
+    .map(|(label, kind)| (label.to_string(), mode.kind() == kind));
+    // they do nothing for a text that is there already, but they stay where they are
+    let has_extras = config.makes_up_text();
     let extras = [
         ("punctuation", Setting::Punctuation),
         ("numbers", Setting::Numbers),
         ("symbols", Setting::Symbols),
     ]
-    .map(|(label, setting)| Some((label.to_string(), config.is_enabled(setting))));
+    .map(|(label, setting)| (label.to_string(), has_extras && config.is_enabled(setting)));
+    let lengths = names(mode);
 
-    let mut entries: Vec<Entry> = Vec::from(modes);
-    let choices = mode.choices().into_iter();
-    entries.extend(choices.map(|choice| Some((choice.value_name(), choice == mode))));
-    let with_extras: Vec<Entry> = extras
-        .into_iter()
-        .chain([None])
-        .chain(entries.clone())
-        .collect();
-    // they do nothing for a text that is there already
-    if config.makes_up_text() && bar_width(&with_extras) <= area.width {
-        entries = with_extras;
-    }
+    let lengths_width = group_width(&lengths);
+    let longest_lengths = group_width(&names(Mode::Quote(QuoteLength::Any))).max(lengths_width);
+    let places = Places::new(
+        area.width,
+        group_width(&extras),
+        group_width(&modes),
+        lengths_width,
+        longest_lengths,
+    );
 
-    // the lines between the groups are in the middle of the space that is left over
-    let slack = area.width.saturating_sub(bar_width(&entries));
-    let lines = entries.iter().filter(|entry| entry.is_none()).count() as u16;
-    let mut sides =
-        (0..2 * lines).map(|side| slack * (side + 1) / (2 * lines) - slack * side / (2 * lines));
     let has_box = area.height == 3;
     if has_box {
         draw_box(frame, area, theme);
     }
     let y = area.y + area.height / 2;
-    let mut x = area.x + PADDING;
-    for entry in entries {
-        if entry.is_none() {
-            x += sides.next().unwrap_or(0);
+    let end = area.right();
+    let mut put_group = |entries: &[Entry], at: u16, color: Color| {
+        let mut x = area.x + at;
+        for (label, is_used) in entries {
+            let style = if *is_used {
+                Style::new().fg(theme.main()).bold()
+            } else {
+                Style::new().fg(color)
+            };
+            x = put(frame, x, y, end, label, style) + GAP;
         }
-        let is_line = entry.is_none();
-        x = match entry {
-            Some((label, true)) => {
-                let style = Style::new().fg(theme.main()).bold();
-                put(frame, x, y, area.right(), &label, style)
-            }
-            Some((label, false)) => put(frame, x, y, area.right(), &label, theme.sub()),
-            None => {
-                let color = if has_box { theme.sub() } else { theme.faint() };
-                put(frame, x, y, area.right(), "│", color)
-            }
-        } + GAP;
-        if is_line {
-            x += sides.next().unwrap_or(0);
-        }
+    };
+    if let Some(at) = places.extras {
+        let background = if has_box { theme.surface() } else { theme.bg() };
+        let color = if has_extras {
+            theme.sub()
+        } else {
+            mix(theme.sub(), background, 0.65)
+        };
+        put_group(&extras, at, color);
     }
+    put_group(&modes, places.modes, theme.sub());
+    put_group(&lengths, places.lengths, theme.sub());
+    let color = if has_box { theme.sub() } else { theme.faint() };
+    if places.extras.is_some() {
+        put(frame, area.x + places.first_line, y, end, "│", color);
+    }
+    put(frame, area.x + places.second_line, y, end, "│", color);
 }
 
-fn bar_width(entries: &[Entry]) -> u16 {
-    let labels: u16 = entries
-        .iter()
-        .map(|entry| entry.as_ref().map_or(1, |(label, _)| width(label)) + GAP)
-        .sum();
-    labels - GAP + 2 * PADDING
+/// The lengths of a test that there are for this kind of test
+fn names(mode: Mode) -> Vec<Entry> {
+    let choices = mode.choices().into_iter();
+    choices
+        .map(|choice| (choice.value_name(), choice == mode))
+        .collect()
+}
+
+fn group_width(entries: &[Entry]) -> u16 {
+    let labels = entries.iter().map(|(label, _)| width(label) + GAP);
+    labels.sum::<u16>().saturating_sub(GAP)
 }

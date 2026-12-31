@@ -12,6 +12,7 @@ use termitype::{
     cli::Cli,
     config::{Config, Mode, Setting},
     menu::MenuContext,
+    quotes::QuoteLength,
     theme,
     tui::{
         renderer::Renderer,
@@ -945,6 +946,53 @@ fn the_stats_have_pages_and_filters() {
         // the same key opens and closes them
         press(&mut terminal, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert!(terminal.app.stats.is_none());
+    }
+}
+
+/// Switching to another kind of test must not move anything in the bar with the settings
+#[test]
+fn settings_of_the_test_stay_where_they_are() {
+    let _theme = use_theme();
+    let accent = theme::current_theme().main();
+    for width in 35..140 {
+        let mut places = Vec::new();
+        for mode in [
+            Mode::with_time(30),
+            Mode::with_time(300),
+            Mode::with_words(50),
+            Mode::with_words(5000),
+            Mode::Quote(QuoteLength::Medium),
+        ] {
+            let mut terminal = Terminal::new(None, mode, (width, 34));
+            for setting in [Setting::Punctuation, Setting::Numbers, Setting::Symbols] {
+                terminal.app.config.toggle(&setting).unwrap();
+            }
+            terminal.render();
+            let buffer = terminal.screen.buffer();
+            let row_of = |y: u16| (0..width).map(move |x| &buffer[(x, y)]);
+            let text_of = |y: u16| row_of(y).map(|cell| cell.symbol()).collect::<String>();
+            let row = (0..34)
+                .find(|y| text_of(*y).contains("time  words"))
+                .unwrap();
+            let text = text_of(row);
+            let find = |part: &str| text.find(part).map(|at| text[..at].chars().count());
+            let lines: Vec<usize> = row_of(row)
+                .enumerate()
+                .filter(|(_, cell)| cell.symbol() == "│")
+                .map(|(x, _)| x)
+                .collect();
+            places.push((find("punctuation"), find("symbols"), find("time"), lines));
+            // they are off for a quote, whatever they are set to
+            if let Some(x) = find("punctuation") {
+                let is_used = buffer[(x as u16, row)].fg == accent;
+                assert_eq!(is_used, !matches!(mode, Mode::Quote(_)), "{mode:?}");
+            }
+        }
+        assert!(
+            places.iter().all(|it| *it == places[0]),
+            "{width}: {places:?}"
+        );
+        assert_eq!(places[0].0.is_some(), width >= 86, "{width}");
     }
 }
 
