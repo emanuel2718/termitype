@@ -5,7 +5,7 @@
 //! touches at most the current word, and all statistics are running counters.
 
 use crate::{
-    common::script::{narrow, strokes},
+    common::script::{is_on_key_of, narrow, strokes},
     config::Mode,
     constants::MAX_EXTRA_LETTERS,
     error::AppError,
@@ -1046,6 +1046,7 @@ fn is_same_char(target: char, typed: char) -> bool {
         || LOOKALIKES
             .iter()
             .any(|set| set.contains(&target) && set.contains(&typed))
+        || is_on_key_of(typed, target)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -2298,6 +2299,24 @@ mod tests {
         // the space of an input method for chinese or japanese
         let tracker = typed("one two", "one\u{3000}");
         assert_eq!(tracker.current_word_idx, 1);
+    }
+
+    #[test]
+    fn test_symbols_can_be_typed_with_input_methods() {
+        // what those of macOS type with the keys of the symbols
+        let symbols = r"@#$%&*+={}[]|\/<>`~";
+        for typed_text in [
+            "@#¥%&*+=「」【】｜、/《》·～",
+            "＠＃＄％＆＊＋＝『』「」｜￥・＜＞｀〜",
+            // `<` is backspace here, so this one is as wide as in Japanese
+            r"@#$%&*+={}[]|\/＜>₩~",
+        ] {
+            let mut tracker = typed(symbols, typed_text);
+            assert!(tracker.check_completion(), "{typed_text}");
+            assert_eq!(tracker.summary().accuracy, 1.0, "{typed_text}");
+        }
+        // but not the other way around
+        assert_eq!(typed("【", "[").total_errors, 1);
     }
 
     #[test]

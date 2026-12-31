@@ -19,9 +19,11 @@ const MIN_POSSIBLE_WORD_COUNT: usize = 100;
 const MAX_REROLLS: usize = 100;
 
 const SYMBOLS: &[char] = &[
-    '@', '#', '$', '%', '&', '*', '(', ')', '+', '-', '/', '=', '?', '<', '>', '^', '_', '`', '{',
-    '|', '}', '~',
+    '@', '#', '$', '%', '&', '*', '(', ')', '+', '-', '/', '=', '?', '<', '>', '`', '{', '|', '}',
+    '~', '^', '_',
 ];
+/// Input methods for Chinese type two characters for each of the last two, as in `……`
+const CHINESE_SYMBOLS: &[char] = SYMBOLS.split_at(SYMBOLS.len() - 2).0;
 const SYMBOL_PROBABILITY: f64 = 0.20;
 const NUMBER_PROBABILITY: f64 = 0.10;
 const MAX_NUMBER_LENGTH: usize = 4;
@@ -243,6 +245,11 @@ impl LexiconBuilder {
         self.ensure_language_loaded(&lang)?;
 
         let uses_symbols = config.is_enabled(Setting::Symbols);
+        let symbols = if family(&lang) == "chinese" {
+            CHINESE_SYMBOLS
+        } else {
+            SYMBOLS
+        };
         let uses_numbers = config.is_enabled(Setting::Numbers);
         let uses_punctuation = config.is_enabled(Setting::Punctuation);
         let keeps_case = uses_punctuation || is_code(&lang) || lang.starts_with("german");
@@ -271,7 +278,7 @@ impl LexiconBuilder {
                 word = self.punctuate(word, &lang, idx, limit);
             }
             if uses_symbols && self.rng.random_bool(SYMBOL_PROBABILITY) {
-                word.extend(SYMBOLS.choose(&mut self.rng));
+                word.extend(symbols.choose(&mut self.rng));
             }
             if uses_numbers && self.rng.random_bool(NUMBER_PROBABILITY) {
                 word = self.random_number();
@@ -741,6 +748,16 @@ mod tests {
             let is_mark = |chr| "?!:;".contains(chr);
             assert!(word.len() == 1 || !word.contains(is_mark), "{word}");
         }
+    }
+
+    #[test]
+    fn test_symbols_can_be_typed_with_an_input_method() {
+        let text = |lang| generate(lang, &[Setting::Symbols], 8000).join(" ");
+        let chinese = text("chinese_simplified");
+        assert!(!chinese.contains(['^', '_']));
+        assert!(CHINESE_SYMBOLS.iter().all(|chr| chinese.contains(*chr)));
+        let english = text("english");
+        assert!(SYMBOLS.iter().all(|chr| english.contains(*chr)));
     }
 
     #[test]

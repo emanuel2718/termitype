@@ -44,6 +44,26 @@ pub const fn narrow(chr: char) -> char {
     }
 }
 
+/// Whether an input method for Chinese, Japanese or Korean types this character with the key of the
+/// symbol. The key of `[` is `【` in Chinese and `「` in Japanese, and there is no other way to type it.
+pub fn is_on_key_of(typed: char, symbol: char) -> bool {
+    let others: &[char] = match symbol {
+        '{' => &['「', '『'],
+        '}' => &['」', '』'],
+        '[' => &['【', '「'],
+        ']' => &['】', '」'],
+        '<' => &['《'],
+        '>' => &['》'],
+        '/' => &['・'],
+        '\\' => &['、', '¥', '￥', '₩', '￦'],
+        '$' => &['¥', '￥'],
+        '`' => &['·', '₩', '￦'],
+        '~' => &['〜'],
+        _ => &[],
+    };
+    others.contains(&typed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

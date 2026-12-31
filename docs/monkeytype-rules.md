@@ -43,7 +43,8 @@ A result is shown but not saved if
 - A word that you leave with a mistake is underlined, also if the only mistake is extra letters.
 - Characters that look the same are the same, such as `'` and `’` or `-` and `–`. Any kind of space is a
   space. The wide marks of Chinese and Japanese are the same as the narrow ones, so `，` and `,` are both
-  right.
+  right. So is the character that their input methods and the Korean one type with the key of a symbol, such
+  as `【` for `[`. In Chinese there is no `^` and no `_`, as each of them would be two characters.
 
 ## Words
 
