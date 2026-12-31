@@ -6,7 +6,7 @@
 use crate::{
     actions::Action,
     builders::menu_builder::{build_menu_from_context, current_value, is_current},
-    common::fuzzy::{Matcher, Query, Text},
+    common::fuzzy::{Matcher, Query, Rating, Text},
     config::{Config, Setting},
     constants::{
         MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
@@ -576,22 +576,28 @@ impl Palette {
             self.allows_typos = true;
             rated = self.rate(&query, is_flat).0;
         }
-        // whatever is shorter has more of it that matches
-        rated.sort_unstable_by_key(|(score, idx)| {
+        rated.sort_unstable_by_key(|(rating, idx)| {
             let entry = &self.entries[*idx];
-            let length = if entry.is_switch {
+            let length = entry.text.len();
+            // whatever is shorter has more of it that matches. If that is only the group, then
+            // everything in it matches equally well, and is in the same order as there
+            let order = if entry.is_switch {
                 // the value that is not in use is the one to switch to
-                entry.name_start() + usize::from(entry.is_current)
+                (entry.name_start() + usize::from(entry.is_current), 0)
+            } else if !rating.is_in_group {
+                (length, 0)
+            } else if rating.is_in_name {
+                (entry.name_start(), length)
             } else {
-                entry.text.len()
+                (entry.name_start(), usize::MAX)
             };
-            (Reverse(*score), entry.number.is_some(), length, *idx)
+            (Reverse(rating.score), entry.number.is_some(), order, *idx)
         });
         self.found.extend(rated.iter().map(|(_, idx)| *idx));
     }
 
     /// Everything that matches with its score, and whether something of it really is what was searched for
-    fn rate(&mut self, query: &str, is_flat: bool) -> (Vec<(i32, usize)>, bool) {
+    fn rate(&mut self, query: &str, is_flat: bool) -> (Vec<(Rating, usize)>, bool) {
         let mut rated = Vec::with_capacity(self.entries.len());
         let mut unlikely = Vec::new();
         let mut best = 0;
@@ -624,14 +630,22 @@ impl Palette {
                     true => &mut rated,
                     false => &mut unlikely,
                 };
-                list.push((rating.score, idx));
+                list.push((rating, idx));
             }
         }
         // letters that only happen to be there say nothing if there is something that really matches
         let is_convincing = !rated.is_empty();
         let limit = if is_convincing { best * 3 / 4 } else { 0 };
-        rated.extend(unlikely.into_iter().filter(|(score, _)| *score >= limit));
-        for (score, idx) in &mut rated {
+        rated.extend(
+            unlikely
+                .into_iter()
+                .filter(|(rating, _)| rating.score >= limit),
+        );
+        for (rating, idx) in &mut rated {
+            // the name of a group leads to the group, and not to something in it
+            if !rating.is_in_name {
+                continue;
+            }
             // whoever turned something on with this search now wants to turn it off
             if self.entries[*idx].is_switch && self.entries[*idx].is_current {
                 continue;
@@ -639,9 +653,9 @@ impl Palette {
             let mut remembered = self.remembered.iter();
             if let Some((_, place)) = remembered.find(|(other, _)| other == idx) {
                 // the last ones only win if nothing else matches better
-                *score += 8_i32.saturating_sub(*place as i32).max(1);
+                rating.score += 8_i32.saturating_sub(*place as i32).max(1);
                 if self.history.choices[*place].0 == query {
-                    *score += SAME_SEARCH;
+                    rating.score += SAME_SEARCH;
                 }
             }
         }
@@ -1037,6 +1051,40 @@ mod tests {
             }
             assert_eq!(config.is_enabled(Setting::Punctuation), expected);
         }
+    }
+
+    #[test]
+    fn test_the_name_of_a_group_keeps_its_order() {
+        let mut config = Config::default();
+        let mut palette = Palette::new(&config, false);
+        search(&mut palette, "dracula");
+        palette.select(&mut config);
+
+        // even if something in it was chosen before
+        let mut palette = Palette::new(&config, false);
+        search(&mut palette, "the");
+        let found = names(&palette);
+        assert_eq!(found[0], "theme");
+        // these are about more than the group
+        let is_about_name = |name: &&String| name.to_lowercase().contains(" the");
+        let count = found[1..].iter().take_while(is_about_name).count();
+        assert!(count > 0);
+        let themes: Vec<String> = theme::available_themes()
+            .into_iter()
+            .map(|name| format!("theme {name}"))
+            .filter(|name| !is_about_name(&name))
+            .collect();
+        // there are too many of them to show
+        assert!(found[1 + count..][..themes.len()] == themes);
+
+        search(&mut palette, "time");
+        let expected = [
+            "time",
+            "time 15 seconds",
+            "time 30 seconds",
+            "time 60 seconds",
+        ];
+        assert_eq!(names(&palette)[..4], expected);
     }
 
     #[test]

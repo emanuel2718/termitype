@@ -213,6 +213,45 @@ pub struct Rating {
     pub score: i32,
     /// Whether it looks like this is what was meant. If nothing does, then it is time to look for typos
     pub is_convincing: bool,
+    /// Whether the group alone matches just as well, which says nothing about the name
+    pub is_in_group: bool,
+    /// Whether at least some of it is about the name
+    pub is_in_name: bool,
+}
+
+/// The best place of a word in a text. If there are equally good ones in the group and in the name,
+/// then it is the one in the name
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Place {
+    score: i32,
+    at: usize,
+    is_in_group: bool,
+    is_in_name: bool,
+}
+
+impl Place {
+    fn choose(best: Option<Self>, score: i32, at: usize, is_in_name: bool) -> Option<Self> {
+        match best {
+            Some(best) if best.score > score => Some(best),
+            Some(best) if best.score == score && (best.is_in_name || !is_in_name) => Some(best),
+            _ => Some(Self {
+                score,
+                at,
+                is_in_group: !is_in_name
+                    || best.is_some_and(|best| best.score == score && best.is_in_group),
+                is_in_name,
+            }),
+        }
+    }
+
+    const fn rating(self, is_convincing: bool) -> Rating {
+        Rating {
+            score: self.score,
+            is_convincing,
+            is_in_group: self.is_in_group,
+            is_in_name: self.is_in_name,
+        }
+    }
 }
 
 /// Has the space to work in, so that nothing has to be allocated for each text
@@ -245,6 +284,8 @@ impl Matcher {
         let mut total = Rating {
             score: 0,
             is_convincing: true,
+            is_in_group: true,
+            is_in_name: false,
         };
         for term in &query.terms {
             if term.is_unwanted {
@@ -256,7 +297,10 @@ impl Matcher {
             let own = self.rate_term(term, text, start, allows_typos, None);
             let perfect = perfect(term.chars.len());
             let mut best = own;
-            for (names, cost) in [(Some(other_names), 0), (group_names, GROUP_NAME)] {
+            for (names, cost, is_in_group) in [
+                (Some(other_names), 0, false),
+                (group_names, GROUP_NAME, true),
+            ] {
                 let score = perfect - cost;
                 // no need to look if it can not get better
                 if best.is_none_or(|best| best.score < score)
@@ -265,12 +309,16 @@ impl Matcher {
                     best = Some(Rating {
                         score,
                         is_convincing: true,
+                        is_in_group,
+                        is_in_name: !is_in_group,
                     });
                 }
             }
             let best = best?;
             total.score += best.score;
             total.is_convincing &= best.is_convincing;
+            total.is_in_group &= best.is_in_group;
+            total.is_in_name |= best.is_in_name;
         }
         Some(total)
     }
@@ -303,27 +351,22 @@ impl Matcher {
         let length = term.chars.len();
         let perfect = perfect(length);
         if term.kind != Kind::Fuzzy {
-            let (score, at) = find_exact(term, text, start)?;
+            let place = find_exact(term, text, start)?;
             if let Some(positions) = positions {
-                positions.extend(at..at + length);
+                positions.extend(place.at..place.at + length);
             }
-            return Some(Rating {
-                score,
-                is_convincing: true,
-            });
+            return Some(place.rating(true));
         }
 
         let mark = positions.as_ref().map_or(0, |positions| positions.len());
         let found = self.find_letters(term, text, start, positions.as_deref_mut());
-        let found = found.and_then(|score| {
+        let found = found.and_then(|place| {
+            let score = place.score;
             // gaps that are worse than a typo are most likely not meant
             let is_convincing =
                 score + TYPO > perfect || contains(&text.chars[start..], &term.chars);
             // letters from all over the place are more likely an accident
-            (is_convincing || score * 2 >= perfect).then_some(Rating {
-                score,
-                is_convincing,
-            })
+            (is_convincing || score * 2 >= perfect).then_some(place.rating(is_convincing))
         });
         if found.is_none()
             && let Some(positions) = positions.as_deref_mut()
@@ -333,21 +376,17 @@ impl Matcher {
         if !allows_typos || found.is_some_and(|found| found.is_convincing) {
             return found;
         }
-        let Some((typos, from, to)) = self.find_similar(term, text, start) else {
+        let Some((place, to)) = self.find_similar(term, text, start) else {
             return found;
         };
-        let score = perfect - TYPO * typos as i32;
-        if found.is_some_and(|found| found.score >= score) {
+        if found.is_some_and(|found| found.score >= place.score) {
             return found;
         }
         if let Some(positions) = positions {
             positions.truncate(mark);
-            positions.extend(from..to);
+            positions.extend(place.at..to);
         }
-        Some(Rating {
-            score,
-            is_convincing: true,
-        })
+        Some(place.rating(true))
     }
 
     /// The best way to find the letters in this order
@@ -357,7 +396,7 @@ impl Matcher {
         text: &Text,
         start: usize,
         positions: Option<&mut Vec<usize>>,
-    ) -> Option<i32> {
+    ) -> Option<Place> {
         if term.letters & !text.letters != 0 {
             return None;
         }
@@ -429,30 +468,25 @@ impl Matcher {
             std::mem::swap(&mut self.scores, &mut self.next_scores);
             std::mem::swap(&mut self.runs, &mut self.next_runs);
         }
-        let mut best = (NONE, 0);
+        let mut best = None;
         for (at, score) in self.scores.iter().enumerate() {
-            if *score > best.0 {
-                best = (*score, at);
+            if *score > NONE / 2 {
+                best = Place::choose(best, *score, start + at, start + at >= text.name_start);
             }
         }
+        let best = best?;
         if let Some(positions) = positions {
-            let mut at = best.1;
+            let mut at = best.at - start;
             for row in (0..term.chars.len()).rev() {
                 positions.push(start + at);
                 at = self.origins[row * width + at];
             }
         }
-        (best.0 > NONE / 2).then_some(best.0)
+        Some(best)
     }
 
-    /// Looks for a word that starts nearly like this. Returns the number of typos, and from where to
-    /// where it is
-    fn find_similar(
-        &mut self,
-        term: &Term,
-        text: &Text,
-        start: usize,
-    ) -> Option<(usize, usize, usize)> {
+    /// Looks for a word that starts nearly like this. Also returns where it ends
+    fn find_similar(&mut self, term: &Term, text: &Text, start: usize) -> Option<(Place, usize)> {
         let limit = term.max_typos();
         if limit == 0 {
             return None;
@@ -462,7 +496,7 @@ impl Matcher {
         if missing.count() > limit {
             return None;
         }
-        let mut best: Option<(usize, usize, usize)> = None;
+        let mut best: Option<(Place, usize)> = None;
         for from in start..text.chars.len() {
             if text.bonus[from] < AFTER_SYMBOL {
                 continue;
@@ -472,8 +506,14 @@ impl Matcher {
                 break;
             }
             let (typos, length) = self.distance(&term.chars, &text.chars[from..end]);
-            if typos <= limit && best.is_none_or(|(other, ..)| typos < other) {
-                best = Some((typos, from, from + length));
+            if typos > limit {
+                continue;
+            }
+            let score = perfect(term.chars.len()) - TYPO * typos as i32;
+            let (before, to) = (best.map(|(place, _)| place), from + length);
+            let place = Place::choose(before, score, from, to > text.name_start);
+            if place != before {
+                best = place.map(|place| (place, to));
             }
         }
         best
@@ -514,8 +554,8 @@ fn contains(text: &[char], word: &[char]) -> bool {
     text.windows(word.len()).any(|window| window == word)
 }
 
-/// The best place where the text has all of the word, and its score
-fn find_exact(term: &Term, text: &Text, start: usize) -> Option<(i32, usize)> {
+/// The best place where the text has all of the word
+fn find_exact(term: &Term, text: &Text, start: usize) -> Option<Place> {
     if term.letters & !text.letters != 0 {
         return None;
     }
@@ -524,7 +564,7 @@ fn find_exact(term: &Term, text: &Text, start: usize) -> Option<(i32, usize)> {
         Kind::Exact { at_start, at_end } => (at_start, at_end),
         Kind::Fuzzy => (false, false),
     };
-    let mut best: Option<(i32, usize)> = None;
+    let mut best = None;
     for (idx, window) in text.chars[start..].windows(length).enumerate() {
         let at = start + idx;
         let is_start = at == start || at == text.name_start;
@@ -533,9 +573,7 @@ fn find_exact(term: &Term, text: &Text, start: usize) -> Option<(i32, usize)> {
             continue;
         }
         let score = score_run(&text.bonus[at..at + length]);
-        if best.is_none_or(|(other, _)| score > other) {
-            best = Some((score, at));
-        }
+        best = Place::choose(best, score, at, at + length > text.name_start);
     }
     best
 }
@@ -734,6 +772,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_group_or_name() {
+        let rate = |query: &str, name: &str| {
+            let (text, names) = (Text::new("theme", name), Text::new("", "color"));
+            let query = Query::new(query);
+            let rating =
+                Matcher::default().rate(&query, &text, 0, &Text::default(), Some(&names), true);
+            rating.map(|rating| (rating.is_in_group, rating.is_in_name))
+        };
+        for query in ["the", "theme", "tehme", "'the", "color", "color the"] {
+            assert_eq!(rate(query, "dracula"), Some((true, false)), "{query}");
+        }
+        for query in ["drac", "dracual", "'drac", "the drac", "color drac", "thdr"] {
+            assert_eq!(rate(query, "dracula"), Some((false, true)), "{query}");
+        }
+        for query in ["the", "'the"] {
+            assert_eq!(rate(query, "the hulk"), Some((true, true)), "{query}");
+        }
+        assert_eq!(highlight("the", "theme", "the hulk"), "theme THE hulk");
+    }
+
     /// Tries all ways to find the letters
     fn best_by_hand(text: &Text, term: &[char], from: usize, last: Option<(usize, i32)>) -> i32 {
         let Some((letter, rest)) = term.split_first() else {
@@ -785,7 +844,7 @@ mod tests {
             // which letters a run started with is not known until later, so a better way may get
             // lost. It is rare, and never much
             match score {
-                Some(score) => {
+                Some(Place { score, .. }) => {
                     found += 1;
                     assert!(
                         (expected - 6..=expected).contains(&score),

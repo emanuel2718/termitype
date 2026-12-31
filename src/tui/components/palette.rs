@@ -260,20 +260,22 @@ fn render_entry(
     let end = end.saturating_sub(1);
 
     let mut x = area.x + MARK_WIDTH;
-    let found = |color, idx| {
-        if positions.binary_search(&idx).is_ok() {
-            style(theme.main()).add_modifier(Modifier::BOLD)
-        } else {
-            style(color)
-        }
-    };
+    let is_found = |idx| positions.binary_search(&idx).is_ok();
     if let Some(group) = group {
-        x = put_found(frame, x, y, end, &group.name, |idx| found(theme.sub(), idx));
+        // many entries have the same group, so it only hints at why they are here
+        let found = mix(theme.sub(), theme.fg(), 0.5);
+        x = put_found(frame, x, y, end, &group.name, |idx| {
+            style(if is_found(idx) { found } else { theme.sub() })
+        });
         x = put(frame, x, y, end, SEPARATOR, style(theme.sub()));
     }
     let start = entry.name_start();
     x = put_found(frame, x, y, end, &entry.name, |idx| {
-        found(theme.fg(), start + idx)
+        if is_found(start + idx) {
+            style(theme.main()).add_modifier(Modifier::BOLD)
+        } else {
+            style(theme.fg())
+        }
     });
     // there is more to come
     if matches!(entry.kind, Kind::Group | Kind::Ask(_)) {
