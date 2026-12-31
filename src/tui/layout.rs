@@ -54,7 +54,7 @@ pub(super) fn stage(area: Rect) -> Rect {
 }
 
 /// The title, first available row and shortcuts stay put across tests and results.
-fn anchors(stage: Rect) -> (Rect, u16, Rect) {
+pub(super) fn anchors(stage: Rect) -> (Rect, u16, Rect) {
     let title = Rect {
         y: stage.y + u16::from(stage.height >= 17),
         height: 1,
@@ -157,9 +157,21 @@ pub fn create_results_layout(area: Rect) -> ResultsLayout {
     }
 }
 
+/// Keep the whole title and shortcut row around menus. On the shortest
+/// screens a search field, one choice and the actions need seven rows.
+pub(super) fn menu_bounds(area: Rect) -> Rect {
+    let (title, _, hints) = anchors(stage(area));
+    Rect {
+        y: title.bottom(),
+        height: (hints.y - title.bottom()).max(7),
+        ..area
+    }
+}
+
 /// Reserve the height of the tallest menu so submenus open at the same position.
 pub fn overlay_area(width: u16, height: u16, area: Rect) -> Rect {
-    let space = dialog_area(width, height.max(MENU_HEIGHT), area);
+    let bounds = menu_bounds(area);
+    let space = dialog_area(width, height.max(MENU_HEIGHT), area).clamp(bounds);
     Rect {
         height: height.min(space.height),
         ..space
@@ -328,6 +340,9 @@ mod tests {
             assert_eq!(overlay_area(54, 9, area).y, overlay_area(54, 24, area).y);
             let overlay = overlay_area(90, 30, area);
             assert_eq!(overlay.intersection(area), overlay);
+            let (title, _, hints) = anchors(stage(area));
+            assert!(overlay.y >= title.bottom());
+            assert!(overlay.bottom() <= hints.y || area.height == 8);
             for height in [7, 10, 11] {
                 let prompt = dialog_area(50, height, area);
                 assert_eq!(prompt.intersection(area), prompt);

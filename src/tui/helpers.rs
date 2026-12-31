@@ -131,6 +131,36 @@ pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
     }
 }
 
+/// Hide slivers of the test beside a nearly full-width dialog. Keep the
+/// backdrop on wider screens where whole words can still be seen.
+pub(super) fn draw_overlay(frame: &mut Frame, area: Rect, theme: &Theme) {
+    let stage = super::layout::stage(frame.area());
+    let exposed = stage.width.saturating_sub(area.width);
+    if exposed == 0 {
+        return draw_box(frame, area, theme);
+    }
+    if exposed < 2 * width(crate::constants::APP_NAME) {
+        fill(
+            frame,
+            Rect {
+                y: area.y,
+                height: area.height,
+                ..stage
+            },
+            theme.bg(),
+        );
+    } else {
+        // At minimum height the dialog itself may need the first or last row.
+        let (title, _, hints) = super::layout::anchors(stage);
+        for row in [title, hints] {
+            if area.intersects(row) {
+                fill(frame, row, theme.bg());
+            }
+        }
+    }
+    draw_box(frame, area, theme);
+}
+
 /// Clears an area and draws a box without lines. The first and the last row are half as high as
 /// the others, so that the space around the content looks the same on all sides. Terminal.app can
 /// not draw the last one without a line above or below it, so there all of them have the same height.

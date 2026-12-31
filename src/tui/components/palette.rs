@@ -12,9 +12,10 @@ use crate::{
     tui::{
         components::theme_preview,
         helpers::{
-            Hint, draw_box, fill, put, put_right, put_shortened, render_hints, visible_tail, width,
+            Hint, draw_overlay, fill, put, put_right, put_shortened, render_hints, visible_tail,
+            width,
         },
-        layout::stage,
+        layout::{menu_bounds, stage},
         screen::Frame,
     },
 };
@@ -52,8 +53,9 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     // Anchor search to the top of the test, even in a very tall window.
     // Only the bottom of the list moves as the search narrows.
     let stage = stage(area);
-    let top = stage.y + stage.height / 10;
-    let space = area.bottom().saturating_sub(top + 1).max(AROUND_LIST + 1);
+    let bounds = menu_bounds(area);
+    let top = (stage.y + stage.height / 10).max(bounds.y);
+    let space = bounds.bottom() - top;
     // some of the test stays visible, to see what a theme does to it
     let list_height = (area.height / 3).clamp(4, MAX_LIST_HEIGHT);
     let rows = match palette.input {
@@ -69,7 +71,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         height,
     }
     .intersection(area);
-    draw_box(frame, outer, theme);
+    draw_overlay(frame, outer, theme);
     let inner = Rect {
         x: outer.x + PADDING,
         y: outer.y + 1,

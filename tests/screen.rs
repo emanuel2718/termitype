@@ -1202,6 +1202,41 @@ fn tiny_splits_show_the_size_needed_in_columns_then_rows() {
 }
 
 #[test]
+fn overlays_leave_whole_headers_and_no_slivers_in_narrow_margins() {
+    use termitype::actions::{Action, handle_action};
+    let _theme = use_theme();
+    for (w, h) in [(35, 8), (61, 9), (62, 13), (80, 17), (80, 24)] {
+        for action in [
+            Action::CommandPaletteOpen,
+            Action::MenuOpen(MenuContext::Root),
+        ] {
+            let mut terminal = Terminal::new(None, Mode::Time(15), (w, h));
+            terminal.render();
+            let before = rows(&terminal);
+            let index = |label| find(&terminal, label).unwrap().1;
+            let (title, footer) = (index("termitype"), index("tab next"));
+            handle_action(&mut terminal.app, action).unwrap();
+            terminal.render();
+            let after = rows(&terminal);
+            assert_eq!(before[title], after[title]);
+            if h >= 9 {
+                assert_eq!(before[footer], after[footer]);
+            }
+            if (61..=62).contains(&w) && terminal.app.menu.is_open() {
+                let left = usize::from((w - 54) / 2);
+                for row in &after[title + 1..footer] {
+                    assert!(row.chars().take(left).all(|c| c == ' '), "{w}×{h} {row}");
+                    assert!(
+                        row.chars().skip(left + 54).all(|c| c == ' '),
+                        "{w}×{h} {row}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn short_splits_still_show_which_test_the_arrows_selected() {
     use termitype::actions::{Action, handle_action};
     let _theme = use_theme();

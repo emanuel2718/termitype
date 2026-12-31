@@ -9,7 +9,8 @@ use crate::{
     theme::Theme,
     tui::{
         helpers::{
-            Hint, draw_box, fill, put, put_centered, put_right, put_shortened, render_hints, width,
+            Hint, draw_overlay, fill, put, put_centered, put_right, put_shortened, render_hints,
+            width,
         },
         layout::overlay_area,
         screen::Frame,
@@ -120,7 +121,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         return;
     };
     let outer = overlay_area(MAX_WIDTH, MAX_HEIGHT, area);
-    draw_box(frame, outer, theme);
+    draw_overlay(frame, outer, theme);
     let inner = Rect {
         x: outer.x + PADDING,
         y: outer.y + 1,

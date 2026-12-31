@@ -5,7 +5,7 @@ use crate::{
     theme::Theme,
     tui::{
         helpers::{
-            Hint, draw_box, put, put_centered, render_hints, visible_tail, width, wrap_text,
+            Hint, draw_overlay, put, put_centered, render_hints, visible_tail, width, wrap_text,
         },
         layout::{centered_rect, dialog_area},
         screen::Frame,
@@ -26,7 +26,7 @@ pub fn render(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
     if extra > 0 {
         outer = dialog_area(WIDTH, height + extra, area);
     }
-    draw_box(frame, outer, theme);
+    draw_overlay(frame, outer, theme);
     let row = |offset| Rect::new(outer.x + 2, outer.y + offset, outer.width - 4, 1);
     // Align the short, wrapped lines directly with the screen's center, including
     // when the box itself falls half a column to the left of it.

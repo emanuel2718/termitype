@@ -13,7 +13,7 @@ use crate::{
     tui::{
         components::theme_preview,
         helpers::{
-            Hint, draw_box, fill, put, put_art, put_right, put_shortened, render_hints,
+            Hint, draw_overlay, fill, put, put_art, put_right, put_shortened, render_hints,
             visible_tail, width,
         },
         layout::{centered_rect, overlay_area},
@@ -74,7 +74,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     };
     // edges, title, hints, and an empty line above and below the list
     let outer = overlay_area(box_width, list_height + 6, area);
-    draw_box(frame, outer, theme);
+    draw_overlay(frame, outer, theme);
     let mut inner = Rect {
         x: outer.x + PADDING,
         y: outer.y + 1,
