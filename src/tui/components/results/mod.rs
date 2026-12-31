@@ -84,6 +84,39 @@ mod tests {
     }
 
     #[test]
+    fn graph_keeps_the_record_when_switching_between_number_layouts() {
+        let mut app = result();
+        let theme = Theme::fallback();
+        app.record = Some(Record {
+            wpm: 120,
+            previous: Some(113),
+        });
+        for cols in [35, 61, 68, 69, 80] {
+            for rows in 8..=24 {
+                let mut screen = Screen::new(cols, rows);
+                let area = create_results_layout(screen.area()).results;
+                screen.draw(|frame| graph::render(frame, &app, &theme, area, 1.0));
+                let find = |text: &str| {
+                    (area.y..area.bottom())
+                        .map(|y| {
+                            (0..cols)
+                                .map(|x| screen.buffer()[(x, y)].symbol())
+                                .collect::<String>()
+                        })
+                        .find(|line| line.contains(text))
+                        .unwrap_or_else(|| panic!("missing {text} at {cols}×{rows}"))
+                };
+                let record = find("▲ 7 new best");
+                if find("acc").contains("wpm") {
+                    let left = cols - width(record.trim_start());
+                    let right = cols - width(record.trim_end());
+                    assert!(left.abs_diff(right) <= 1, "{cols}×{rows} {record}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn neofetch_adds_the_record_without_moving_the_text_or_art() {
         let mut app = result();
         let theme = Theme::fallback();

@@ -105,10 +105,11 @@ fn render_numbers(
     y += 1;
     render_wpm(frame, area.x, y, theme, summary, size, reveal);
     y += size.height();
-    if size == Size::Large {
-        render_record(frame, theme, area.x, y, end, app.record);
-        y += 2;
-    } else {
+    // Both sizes reserve a row for the record. Keep a gap before accuracy
+    // whenever its label and digits still fit.
+    render_record(frame, theme, area.x, y, end, app.record);
+    y += 1;
+    if y + ROW_HEIGHT < area.bottom() {
         y += 1;
     }
     put(frame, area.x, y, end, "acc", theme.sub());
@@ -198,16 +199,11 @@ fn render_number_row(
     let x = left + wpm_width + gap;
     put(frame, x, area.y, area.right(), "acc", theme.sub());
     render_accuracy(frame, x, area.y + 1, theme, summary, reveal);
-    // The record arrives after the first frame. Give it the row below the numbers
-    // when it would otherwise push them out of the center.
+    // The record arrives after the first frame. Center it in the reserved
+    // row so it never pulls the pair of numbers to one side.
     if let Some((text, style)) = describe_record(theme, app.record) {
-        let after = left + numbers + 4;
-        if after + width(&text) <= area.right() {
-            put(frame, after, bottom, area.right(), &text, style);
-        } else {
-            let row = centered_rect(width(&text), 1, frame.area()).clamp(area);
-            put(frame, row.x, bottom + 1, row.right(), &text, style);
-        }
+        let row = centered_rect(width(&text), 1, frame.area()).clamp(area);
+        put(frame, row.x, bottom + 1, row.right(), &text, style);
     }
 }
 
