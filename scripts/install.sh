@@ -111,10 +111,16 @@ esac
 
 check_command curl
 check_command install
-if [[ "$extension" == "zip" ]]; then
-    check_command unzip
-else
+if [[ "$extension" == "tar.gz" ]]; then
     check_command tar
+    extract=(tar -xzf)
+elif command -v unzip >/dev/null 2>&1; then
+    extract=(unzip -q)
+elif command -v 7z >/dev/null 2>&1; then
+    extract=(7z x -y -bso0)
+else
+    echo "Error: The Windows ZIP requires unzip or 7z." >&2
+    exit 1
 fi
 
 VERSION=$(curl -fsSL https://api.github.com/repos/emanuel2718/termitype/releases/latest | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p')
@@ -137,11 +143,8 @@ if ! curl -fL "$url" -o "$archive_file"; then
 fi
 
 echo "Extracting..."
-if [[ "$extension" == "zip" ]]; then
-    unzip -q "$archive_file" -d "$temp"
-else
-    tar -xzf "$archive_file" -C "$temp"
-fi
+# Use a relative archive name so native Windows tools never see a Git Bash path.
+(cd "$temp" && "${extract[@]}" "${archive_file##*/}")
 
 binary_path="$temp/$archive_name/$binary"
 if [[ ! -f "$binary_path" ]]; then
