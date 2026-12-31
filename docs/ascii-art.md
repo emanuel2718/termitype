@@ -121,4 +121,5 @@ The [fastfetch logos](https://github.com/fastfetch-cli/fastfetch/tree/dev/src/lo
 
 ## Changing a bundled logo
 
-The bundled logos are generated from SVG files. See [art/README.md](../art/README.md).
+The bundled logos are generated from SVG files. See the
+[logo guide](https://github.com/emanuel2718/termitype/blob/main/art/README.md).

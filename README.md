@@ -8,7 +8,11 @@
 
 <br />
 
-<a href="assets/demo.gif"><img src="assets/demo.png" alt="Neofetch-style results in termitype. Click to play the video" width="640"></a>
+<a href="https://raw.githubusercontent.com/emanuel2718/termitype/f4e2016f995ad57455685afbd5fe8a6f17291bf2/assets/demo.gif">
+  <img src="https://raw.githubusercontent.com/emanuel2718/termitype/f4e2016f995ad57455685afbd5fe8a6f17291bf2/assets/demo.png" alt="Play the termitype 0.0.9 demo" width="640">
+</a>
+<br />
+<sub>Recorded in 0.0.9 · <a href="#usage">Current controls</a></sub>
 
 </div>
 
