@@ -52,7 +52,10 @@ fn read_assets(kind: &str, extension: &str) -> Result<Vec<(String, String)>> {
             continue;
         }
         if let Some(name) = file_name.strip_suffix(extension) {
-            assets.push((name.to_string(), fs::read_to_string(&path)?));
+            // A Windows checkout may use CRLF. Quote separators and the text
+            // embedded in the executable should be the same on every platform.
+            let content = fs::read_to_string(&path)?.replace("\r\n", "\n");
+            assets.push((name.to_string(), content));
         }
     }
     assets.sort_by_cached_key(|(name, _)| (name.to_lowercase(), name.clone()));
