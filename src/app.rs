@@ -515,6 +515,11 @@ impl App {
         history.unwrap_or_default()
     }
 
+    /// Whether the earlier results are known already, even if there are none
+    pub const fn knows_history(&self) -> bool {
+        self.history.is_some()
+    }
+
     /// The highest speed so far with the current settings
     pub fn best_wpm(&self) -> Option<u16> {
         let (_, history) = self.history.as_ref()?;
