@@ -27,6 +27,7 @@ What's in it:
 - Timed tests, or a set number of words, with punctuation, numbers and symbols if you want them
 - Words in 20 languages, plus keywords from programming languages like Rust and Python
 - Quotes from classic books in English, Spanish, French and German
+- Races against bots or your own previous runs
 - Practice for the words you got wrong
 - Stats that show if you're getting faster, and which keys and words slow you down
 - Neofetch-style results with ASCII art: a logo, your own, or a picture that depends on your speed
@@ -190,6 +191,12 @@ Press `ctrl+s` to open the stats, and `←` and `→` to switch pages:
 `r` filters by date, `m` by test length and `l` by language. Hold `shift` to go backwards. `s` changes the
 sort order of keys and words. Both are based on the last 500 [replays](#replays), so they start empty.
 
+### Racing
+
+Press `ctrl+r` to choose an opponent. Pick `best` or `last` to race a saved run with the same test settings.
+For a bot that types a little faster than your usual speed, try `termitype --race rival`. Choose `colony`
+to race up to four opponents at once, or `nobody` to type on your own again.
+
 ### Languages
 
 There are words in Chinese (simplified and traditional), Czech, Danish, Dutch, English, Finnish, French, German,
@@ -267,7 +274,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 
 ## Roadmap
 
-- [ ] Racing vroom vroom
+- [x] [Race bots and your previous runs](#racing)
 - [ ] Multiplayer
 - [x] A [config file](docs/config.md) that you can edit
 - [x] Your own [key mappings](docs/config.md#keys)
