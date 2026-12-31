@@ -26,14 +26,20 @@ impl AppHandler {
         Ok(())
     }
 
-    pub fn handle_change_theme(self, _app: &mut App, theme_name: String) -> Result<(), AppError> {
+    pub fn handle_change_theme(self, app: &mut App, theme_name: String) -> Result<(), AppError> {
         theme::set_as_current_theme(&theme_name)?;
+        // the preview is of this theme, and nothing that is only looked at may be saved
+        theme::cancel_theme_preview();
+        app.config.change_theme(theme::current_theme().as_ref());
         Ok(())
     }
 
-    pub fn handle_randomize_theme(self, _app: &mut App) -> Result<(), AppError> {
+    pub fn handle_randomize_theme(self, app: &mut App) -> Result<(), AppError> {
         theme::use_random_theme()?;
-        notify_info!(theme::current_theme().id().to_string());
+        theme::cancel_theme_preview();
+        let theme = theme::current_theme();
+        app.config.change_theme(theme.as_ref());
+        notify_info!(theme.id().to_string());
         Ok(())
     }
 
@@ -290,10 +296,7 @@ impl AppHandler {
         if Self::has_own_words(app) {
             return Ok(());
         }
-        let mode = match app.config.current_mode() {
-            Mode::Time(_) => Mode::with_default_words(),
-            Mode::Words(_) => Mode::with_default_time(),
-        };
+        let mode = app.config.other_mode();
         app.config.change_mode(mode)?;
         app.restart()
     }

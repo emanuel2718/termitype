@@ -358,7 +358,8 @@ fn build_leaderboard_menu(_config: &Config) -> MenuContent {
         .build()
 }
 
-fn build_about_menu(_config: &Config) -> MenuContent {
+fn build_about_menu(config: &Config) -> MenuContent {
+    let settings = config.settings_file().shown_path().unwrap_or_default();
     MenuBuilder::new("About", MenuContext::About)
         .informational()
         .info("Name", "termitype")
@@ -366,6 +367,7 @@ fn build_about_menu(_config: &Config) -> MenuContent {
         .info("License", env!("CARGO_PKG_LICENSE"))
         .info("Description", "TUI typing game")
         .info("Source", "https://github.com/emanuel2718/termitype")
+        .info("Settings", &settings)
         .description("Show about")
         .tag("about")
         .build()

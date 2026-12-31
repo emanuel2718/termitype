@@ -55,7 +55,9 @@ const MAX_PRACTICE_WORDS: usize = 50;
 ///
 /// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
 /// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
-pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
+///
+/// Returns why the settings could not be saved, if that is what happened.
+pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
     theme::init_from_config(config)?;
 
     let mut input = Input::new();
@@ -157,7 +159,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
             ]))?;
         }
     }
-    Ok(())
+    Ok(app.unsaved)
 }
 
 /// Asks whether the terminal can show a caret that glides. The answer comes along with the keys, and
@@ -252,6 +254,8 @@ pub struct App {
     pub typing_view: TypingView,
     pub track_view: TrackView,
     should_quit: bool,
+    /// Why the settings were not saved at the end. There is nobody to tell before the app is gone
+    unsaved: Option<String>,
     /// The current test is not the first one with this text
     is_repeated: bool,
     /// How the last result compares to the ones before it. None if it does not count
@@ -298,6 +302,7 @@ impl App {
             typing_view: TypingView::default(),
             track_view: TrackView::default(),
             should_quit: false,
+            unsaved: None,
             is_repeated: false,
             record: None,
             is_practice: false,
@@ -314,7 +319,10 @@ impl App {
     }
 
     pub fn quit(&mut self) -> Result<(), AppError> {
-        self.sync_global_changes()?;
+        if let Err(err) = self.config.save() {
+            log_error!("Could not save the settings: {err}");
+            self.unsaved = Some(err.to_string());
+        }
         self.should_quit = true;
         Ok(())
     }
@@ -720,15 +728,6 @@ impl App {
         let _ = execute!(stdout(), current_variant.to_crossterm());
     }
 
-    fn sync_global_changes(&mut self) -> Result<(), AppError> {
-        // NOTE: sync the theme changes before quitting.
-        let theme = theme::current_theme();
-        log_debug!("The current theme: {theme:?}");
-        self.config.change_theme(theme.as_ref());
-        self.config.persist()?;
-        Ok(())
-    }
-
     // NOTE(ema): this is order dependet which can be dangerous and confusing.
     // For example, if we put the modal `if` after the menu check it will never reach the modal if
     // we opened the modal from the menu (as in this case we, currently, keep the menu open.
@@ -852,11 +851,12 @@ mod tests {
             (KeyCode::Right, Mode::with_time(15)),
             (KeyCode::Left, Mode::with_time(120)),
             (KeyCode::Up, Mode::with_default_words()),
-            (KeyCode::Down, Mode::with_default_time()),
+            // it is as long as before
+            (KeyCode::Down, Mode::with_time(120)),
             // a key of the test starts it, and from then on arrows must not throw it away
-            (KeyCode::Char('a'), Mode::with_default_time()),
-            (KeyCode::Right, Mode::with_default_time()),
-            (KeyCode::Up, Mode::with_default_time()),
+            (KeyCode::Char('a'), Mode::with_time(120)),
+            (KeyCode::Right, Mode::with_time(120)),
+            (KeyCode::Up, Mode::with_time(120)),
         ] {
             let event = KeyEvent::new(key, KeyModifiers::NONE);
             handle_key_event(&mut input, &mut app, event).unwrap();

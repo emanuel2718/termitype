@@ -148,6 +148,13 @@ pub fn explain(msg: impl Into<String>) {
     add_notification(notification);
 }
 
+/// The same for something that is wrong
+pub fn warn_at_length(msg: impl Into<String>) {
+    let mut notification = Notification::new("Warning", msg, NotificationSeverity::Warning);
+    notification.duration = LONG_DURATION;
+    add_notification(notification);
+}
+
 #[doc(hidden)]
 pub fn notify(severity: NotificationSeverity, msg: impl Into<String>) {
     let title = match severity {

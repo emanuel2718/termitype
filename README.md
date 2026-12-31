@@ -64,7 +64,9 @@ The test starts when you start typing. The main keys are:
 | `ctrl+t`            | A random theme                               |
 | `ctrl+c`            | Quit                                         |
 
-Changes made in the menu are saved. Most settings are also available as command line options:
+Changes made in the menu are saved in `config.toml`, which you can also
+[edit yourself](docs/config.md). Most settings are available as command line options too, which only count
+for one session:
 
 ```sh
 termitype -t 60                        # 60 seconds
@@ -217,7 +219,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 
 - [ ] Racing vroom vroom
 - [ ] Multiplayer
-- [ ] A config file that you can edit, in `$XDG_CONFIG_HOME/termitype/config.toml`
+- [x] A [config file](docs/config.md) that you can edit
 - [ ] Your own key mappings
 - [ ] Your own themes
 - [x] Your own ASCII art

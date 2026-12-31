@@ -78,6 +78,7 @@ chrono = { version = "0.4.41", default-features = false, features = ["now", "ser
 # `fallible_uint` is for counts, which SQLite only knows as signed numbers
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
 unicode-width = "0.2"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 # for keys and signals, see src/terminal.rs and src/desktop.rs. crossterm needs it anyway
 [target.'cfg(unix)'.dependencies]

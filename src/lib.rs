@@ -2,6 +2,7 @@ use crate::{
     config::Config,
     db::{delete_replays, reset_database},
     persistence::reset_persistence,
+    settings::{CONFIG_FILE, SettingsFile},
 };
 use clap::Parser;
 use crossterm::{
@@ -35,6 +36,7 @@ pub mod notifications;
 pub mod persistence;
 pub mod race;
 pub mod replay;
+pub mod settings;
 pub mod share;
 pub mod stats;
 pub mod system;
@@ -59,6 +61,7 @@ pub fn start() -> anyhow::Result<()> {
     if args.reset {
         reset_database()?;
         reset_persistence()?;
+        SettingsFile::new().retire()?;
         println!("[ OK ] Successfully reset termitype back to default state.");
         return Ok(());
     }
@@ -68,11 +71,28 @@ pub fn start() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let config = Config::new(args)?;
+    let (config, problems) = Config::new(args)?;
+    // it stays there after the app is gone
+    for problem in &problems {
+        log_warn!("{CONFIG_FILE}: {problem}");
+        eprintln!("{CONFIG_FILE}: {problem}");
+    }
+    if let [first, rest @ ..] = problems.as_slice() {
+        let more = match rest.len() {
+            0 => String::new(),
+            count => format!(" (and {count} more)"),
+        };
+        notifications::warn_at_length(format!("{CONFIG_FILE}: {first}{more}"));
+    }
 
     let guard = TerminalGuard::new(&config)?;
     let result = app::run(&mut terminal::output()?, &config);
     drop(guard);
+    let result = result.map(|unsaved| {
+        if let Some(reason) = unsaved {
+            eprintln!("Your settings were not saved to {CONFIG_FILE}: {reason}");
+        }
+    });
     if let Some(signal) = terminal::stopped_by() {
         // what a shell reports for a process that was ended by a signal
         std::process::exit(128 + signal);

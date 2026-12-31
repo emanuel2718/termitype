@@ -238,6 +238,28 @@ impl Persistence {
     }
 }
 
+/// Replaces the content of a file in one go, so that nobody ever sees half of it. If it is a link then
+/// it stays one, and the permissions stay the same too.
+pub fn write_atomically(path: &Path, content: &[u8]) -> io::Result<()> {
+    let path = &fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let temp_path = temp_path(path);
+    let write = || {
+        fs::write(&temp_path, content)?;
+        if let Ok(metadata) = fs::metadata(path) {
+            fs::set_permissions(&temp_path, metadata.permissions())?;
+        }
+        replace(&temp_path, path)
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = fs::remove_file(&temp_path);
+    }
+    result
+}
+
 /// Next to the file, and different for each process and each save
 fn temp_path(path: &Path) -> PathBuf {
     static SAVES: AtomicU32 = AtomicU32::new(0);

@@ -4,18 +4,20 @@ use crate::{
     cli::Cli,
     constants::{
         DEFAULT_ASCII_ART, DEFAULT_LANGUAGE, DEFAULT_LINE_COUNT, DEFAULT_THEME,
-        DEFAULT_TIME_MODE_DURATION_IN_SECS, DEFAULT_WORD_MODE_COUNT,
+        DEFAULT_TIME_MODE_DURATION_IN_SECS, DEFAULT_WORD_MODE_COUNT, MAX_CUSTOM_LINE_COUNT,
     },
     desktop,
     error::AppError,
+    log_warn,
     persistence::Persistence,
     race::Opponent,
+    settings::{Settings, SettingsFile},
     theme::Theme,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{fmt, time::Duration};
+use std::{collections::BTreeSet, fmt, str::FromStr, time::Duration};
 
 /// General settings that are toggleable
 #[derive(Debug, Clone, PartialEq)]
@@ -39,10 +41,26 @@ impl Setting {
             Setting::Symbols | Setting::Numbers | Setting::Punctuation
         )
     }
+
+    /// How it is called in the settings file
+    const fn key(&self) -> &'static str {
+        match self {
+            Setting::Symbols => "symbols",
+            Setting::Numbers => "numbers",
+            Setting::Punctuation => "punctuation",
+            Setting::LiveWPM => "live_wpm",
+            Setting::ShowNotifications => "notifications",
+            Setting::ShowHostname => "hostname",
+            Setting::SaveResults => "save_results",
+            Setting::SaveReplays => "save_replays",
+            Setting::Animations => "animations",
+        }
+    }
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash)]
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
 pub enum ModeKind {
+    #[default]
     Time,
     Words,
 }
@@ -60,6 +78,30 @@ impl ModeKind {
             ModeKind::Time => "Time".to_string(),
             ModeKind::Words => "Words".to_string(),
         }
+    }
+
+    pub const ALL: [Self; 2] = [Self::Time, Self::Words];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            ModeKind::Time => "time",
+            ModeKind::Words => "words",
+        }
+    }
+}
+
+impl FromStr for ModeKind {
+    type Err = String;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        let name = name.to_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.name() == name)
+            .ok_or_else(|| {
+                let names = Self::ALL.map(Self::name).join(", ");
+                format!("there is no '{name}', try one of: {names}")
+            })
     }
 }
 
@@ -95,7 +137,7 @@ impl Mode {
     }
 
     /// Returns the kind of the test.
-    pub fn kind(&self) -> ModeKind {
+    pub const fn kind(&self) -> ModeKind {
         if let Mode::Time(_) = self {
             ModeKind::Time
         } else {
@@ -195,10 +237,17 @@ impl Default for Mode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// All settings as they are right now. How they are stored is up to `settings`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConfigState {
     #[serde(default)]
-    pub mode: Mode,
+    pub kind: ModeKind,
+    /// Seconds, also while it is not a timed test, so that going back to one brings them back
+    #[serde(default = "default_time")]
+    pub time: usize,
+    /// The number of words, in the same way
+    #[serde(default = "default_word_count")]
+    pub words: usize,
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
@@ -244,6 +293,14 @@ pub struct ConfigState {
 /// The language of `--words`
 pub const CUSTOM_LANGUAGE: &str = "Custom";
 
+const fn default_time() -> usize {
+    DEFAULT_TIME_MODE_DURATION_IN_SECS
+}
+
+const fn default_word_count() -> usize {
+    DEFAULT_WORD_MODE_COUNT
+}
+
 const fn default_line_count() -> u8 {
     DEFAULT_LINE_COUNT
 }
@@ -259,7 +316,7 @@ fn default_theme() -> &'static str {
 
 /// The theme with this name. The names of themes come from many places and look like it, so
 /// `rose-pine-dawn` finds `Rose Pine Dawn` too.
-fn find_theme(name: &str) -> Option<String> {
+pub fn find_theme(name: &str) -> Option<String> {
     let simplify = |name: &str| -> String {
         name.chars()
             .filter(|chr| chr.is_alphanumeric())
@@ -279,7 +336,9 @@ impl Default for ConfigState {
     fn default() -> Self {
         Self {
             debug: false,
-            mode: Mode::default(),
+            kind: ModeKind::default(),
+            time: DEFAULT_TIME_MODE_DURATION_IN_SECS,
+            words: DEFAULT_WORD_MODE_COUNT,
             numbers: false,
             symbols: false,
             punctuation: false,
@@ -302,64 +361,131 @@ impl Default for ConfigState {
     }
 }
 
+/// Up to 0.0.11 the settings were one line of JSON next to other things that the app remembers.
+/// Something in there that this version does not know must not take the rest with it.
+fn import(json: &str) -> ConfigState {
+    let Ok(serde_json::Value::Object(old)) = serde_json::from_str(json) else {
+        return ConfigState::default();
+    };
+    let mut state = ConfigState::default();
+    for (key, value) in old {
+        if key == "mode" {
+            match serde_json::from_value(value) {
+                Ok(mode) => state.set_mode(mode),
+                Err(err) => log_warn!("The old mode is lost: {err}"),
+            }
+            continue;
+        }
+        let Ok(serde_json::Value::Object(mut fields)) = serde_json::to_value(&state) else {
+            continue;
+        };
+        fields.insert(key.clone(), value);
+        match serde_json::from_value(fields.into()) {
+            Ok(changed) => state = changed,
+            Err(err) => log_warn!("The old setting {key} is lost: {err}"),
+        }
+    }
+    if state.theme.is_none() {
+        state.theme = Some(default_theme().to_string());
+    }
+    // a later version may have had other languages
+    if !LexiconBuilder::has_language(state.language.as_deref().unwrap_or_default()) {
+        state.language = Some(DEFAULT_LANGUAGE.to_string());
+    }
+    state.lines = state.lines.clamp(1, MAX_CUSTOM_LINE_COUNT as u8);
+    state
+}
+
+impl ConfigState {
+    const fn mode(&self) -> Mode {
+        match self.kind {
+            ModeKind::Time => Mode::Time(self.time),
+            ModeKind::Words => Mode::Words(self.words),
+        }
+    }
+
+    const fn set_mode(&mut self, mode: Mode) {
+        self.kind = mode.kind();
+        match mode {
+            Mode::Time(secs) => self.time = secs,
+            Mode::Words(count) => self.words = count,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone)]
 pub struct Config {
     pub cli: Cli,
     state: ConfigState,
+    file: SettingsFile,
+    /// What was changed since the start, by its name in the file. Options on the command line are not
+    /// part of it, as they are only for this session
+    changed: BTreeSet<&'static str>,
+    /// What the app remembers by itself
     persistence: Persistence,
     /// As long as there are words from the command line. It is not what the next session starts with
     own_words_mode: Option<Mode>,
 }
 
+/// In the file of `persistence`: where the settings used to be, and what is still there
+const OLD_SETTINGS: &str = "config";
+const KNOWS_REPLAYS: &str = "knows_replays";
+
 impl Config {
-    pub fn new(cli: Cli) -> Result<Self> {
-        let persistence = Persistence::new()?;
+    /// Also returns what is wrong with the settings file. That is no reason not to start
+    pub fn new(cli: Cli) -> Result<(Self, Vec<String>)> {
+        let mut persistence = Persistence::new()?;
+        let file = SettingsFile::new();
+        let settings = file.read().unwrap_or_else(|| {
+            let state = persistence.get(OLD_SETTINGS).map(import);
+            let state = state.unwrap_or_default();
+            let mut problems = Vec::new();
+            match file.create(&state) {
+                Ok(()) => {
+                    if state.knows_replays {
+                        let _ = persistence.set(KNOWS_REPLAYS, "true");
+                    }
+                    persistence.delete(OLD_SETTINGS);
+                }
+                Err(err) => problems.push(format!("could not be written: {err}")),
+            }
+            Settings { state, problems }
+        });
+        if let Err(err) = persistence.flush() {
+            log_warn!("Could not save the state: {err}");
+        }
         let mut config = Self {
             cli: cli.clone(),
             own_words_mode: None,
-            state: Self::load_state(&persistence)?,
+            state: settings.state,
+            file,
+            changed: BTreeSet::new(),
             persistence,
         };
-        if config.state.theme.is_none() {
-            config.state.theme = Some(default_theme().to_string());
-        }
+        config.state.knows_replays |= config.persistence.get(KNOWS_REPLAYS) == Some("true");
         config.apply_cli_args(cli);
-        // the state file may be from a version with other languages
-        if !LexiconBuilder::has_language(config.state.language.as_deref().unwrap_or_default()) {
-            config.state.language = Some(DEFAULT_LANGUAGE.to_string());
-        }
-        config.persist()?;
-        Ok(config)
+        Ok((config, settings.problems))
     }
 
-    fn load_state(p: &Persistence) -> Result<ConfigState> {
-        if let Some(j) = p.get("config") {
-            Ok(serde_json::from_str(j)?)
-        } else {
-            Ok(ConfigState::default())
-        }
-    }
-
-    pub fn persist(&mut self) -> Result<()> {
-        let json = serde_json::to_string(&self.state)?;
-        let _ = self.persistence.set("config", &json);
-        self.persistence.flush()?;
+    /// Saves what was changed, and nothing else
+    pub fn save(&mut self) -> std::io::Result<()> {
+        let keys: Vec<&str> = self.changed.iter().copied().collect();
+        self.file.save(&self.state, &keys)?;
+        self.changed.clear();
         Ok(())
+    }
+
+    pub const fn settings_file(&self) -> &SettingsFile {
+        &self.file
     }
 
     pub(crate) fn apply_cli_args(&mut self, cli: Cli) {
         if let Some(time) = cli.time {
-            self.state.mode = Mode::with_time(time as usize);
-            // TODO: maybe is not a good idea to internally unwrap the option. It could be confusing for the user
-            // if let Ok(mode) = Mode::with_time(time as usize) {
-            //     self.state.mode = mode;
-            // }
+            self.state.set_mode(Mode::with_time(time as usize));
         }
 
-        // NOTE: this is wrong. Currently `with_words` assumes we pass the number of words but
-        // really what we want to pass is the words that the test itself is going to use.
         if let Some(count) = cli.words_count {
-            self.state.mode = Mode::with_words(count)
+            self.state.set_mode(Mode::with_words(count));
         }
 
         self.own_words_mode = cli
@@ -448,7 +574,7 @@ impl Config {
     }
 
     pub fn current_mode(&self) -> Mode {
-        self.own_words_mode.unwrap_or(self.state.mode)
+        self.own_words_mode.unwrap_or(self.state.mode())
     }
 
     /// Whether the text of the test is from `--words`
@@ -491,7 +617,8 @@ impl Config {
         }
     }
 
-    pub const fn change_opponent(&mut self, opponent: Opponent) {
+    pub fn change_opponent(&mut self, opponent: Opponent) {
+        self.changed.insert("race");
         self.cli.race = None;
         self.state.race = opponent;
     }
@@ -508,25 +635,30 @@ impl Config {
     }
 
     pub fn change_theme(&mut self, theme: &Theme) {
+        self.changed.insert("theme");
         self.state.theme = Some(theme.id().to_string())
     }
 
     pub fn change_language(&mut self, lang: String) {
+        self.changed.insert("language");
         self.state.language = Some(lang);
     }
 
     pub fn change_ascii_art(&mut self, ascii_art: String) {
+        self.changed.insert("ascii");
         self.state.ascii = Some(ascii_art);
     }
 
     pub fn change_mode(&mut self, mode: Mode) -> Result<()> {
         self.cli.clear_custom_words_flag();
         self.own_words_mode = None;
-        self.state.mode = mode;
+        self.changed.extend(["mode", mode.kind().name()]);
+        self.state.set_mode(mode);
         Ok(())
     }
 
     pub fn change_cursor_variant(&mut self, variant: CursorVariant) {
+        self.changed.insert("cursor");
         self.state.cursor_variant = variant;
     }
 
@@ -535,10 +667,12 @@ impl Config {
     }
 
     pub fn change_results_variant(&mut self, variant: ResultsVariant) {
+        self.changed.insert("results");
         self.state.results_variant = variant;
     }
 
     pub fn change_visible_lines_count(&mut self, count: u8) {
+        self.changed.insert("lines");
         self.state.lines = count;
     }
 
@@ -570,8 +704,26 @@ impl Config {
     }
 
     /// Returns true the first time
-    pub const fn introduce_replays(&mut self) -> bool {
-        !std::mem::replace(&mut self.state.knows_replays, true)
+    pub fn introduce_replays(&mut self) -> bool {
+        let is_new = !std::mem::replace(&mut self.state.knows_replays, true);
+        if is_new {
+            let saved = self
+                .persistence
+                .set(KNOWS_REPLAYS, "true")
+                .and_then(|()| self.persistence.flush());
+            if let Err(err) = saved {
+                log_warn!("Could not save the state: {err}");
+            }
+        }
+        is_new
+    }
+
+    /// The other kind of test, as long as it was the last time
+    pub const fn other_mode(&self) -> Mode {
+        match self.state.kind {
+            ModeKind::Time => Mode::Words(self.state.words),
+            ModeKind::Words => Mode::Time(self.state.time),
+        }
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
@@ -590,6 +742,7 @@ impl Config {
 
     #[rustfmt::skip]
     pub fn toggle(&mut self, setting: &Setting) -> Result<(), AppError> {
+        self.changed.insert(setting.key());
         match setting {
             Setting::Symbols => self.state.symbols = !self.state.symbols,
             Setting::Numbers => self.state.numbers = !self.state.numbers,
@@ -650,10 +803,7 @@ mod tests {
         let mut config = Config::default();
         assert_eq!(config.current_opponent(), Opponent::Nobody);
         // an earlier version chose the opponent itself
-        let state = serde_json::to_string(&config.state).unwrap();
-        let state = state.replacen('{', r#"{"opponent":"Best","#, 1);
-        let state: ConfigState = serde_json::from_str(&state).unwrap();
-        assert_eq!(state.race, Opponent::Nobody);
+        assert_eq!(import(r#"{"opponent":"Best"}"#).race, Opponent::Nobody);
 
         // the option is for a single session, unless something else is chosen in the menu
         config.cli.race = Some(Opponent::Last);
@@ -662,6 +812,67 @@ mod tests {
         config.change_opponent(Opponent::Best);
         assert_eq!(config.current_opponent(), Opponent::Best);
         assert_eq!(config.state.race, Opponent::Best);
+    }
+
+    /// This is what 0.0.11 leaves behind, apart from the two that no version knows
+    const OLD_STATE: &str = r#"{"mode":{"Words":25},"language":"spanish","ascii":"Rust",
+        "numbers":true,"symbols":false,"punctuation":true,"debug":false,"cursor_variant":"Block",
+        "picker_variant":"Quake","results_variant":"Radar","theme":"Dracula","lines":4,"new":[1],
+        "hide_live_wpm":true,"hide_notifications":false,"hide_hostname":false,"no_save":true}"#;
+
+    #[test]
+    fn test_old_settings_are_imported() {
+        let expected = ConfigState {
+            kind: ModeKind::Words,
+            words: 25,
+            language: Some("spanish".to_string()),
+            ascii: Some("Rust".to_string()),
+            numbers: true,
+            punctuation: true,
+            cursor_variant: CursorVariant::Block,
+            picker_variant: PickerVariant::Quake,
+            theme: Some("Dracula".to_string()),
+            lines: 4,
+            hide_live_wpm: true,
+            hide_hostname: false,
+            no_save: true,
+            ..ConfigState::default()
+        };
+        assert_eq!(import(OLD_STATE), expected);
+        assert_eq!(import(&OLD_STATE[..40]), ConfigState::default());
+        let state = import(r#"{"language":"klingon","mode":{"Quote":1},"lines":0}"#);
+        assert_eq!(state.lines, 1);
+        assert_eq!(state.language.as_deref(), Some(DEFAULT_LANGUAGE));
+    }
+
+    /// Only the menu changes the file. An option is for one session
+    #[test]
+    fn test_options_are_not_saved() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("config.toml");
+        let content = || std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, "").unwrap();
+        let cli = Cli {
+            time: Some(60),
+            language: Some("spanish".to_string()),
+            use_numbers: true,
+            ..Default::default()
+        };
+        let mut config = Config {
+            cli: cli.clone(),
+            file: SettingsFile::at(Some(path.clone())),
+            ..Default::default()
+        };
+        config.apply_cli_args(cli);
+        assert_eq!(config.current_mode(), Mode::Time(60));
+        config.save().unwrap();
+        assert_eq!(content(), "");
+
+        // but what is chosen in the menu counts, even if it is what the option said
+        config.change_language("spanish".to_string());
+        config.toggle(&Setting::Numbers).unwrap();
+        config.save().unwrap();
+        assert_eq!(content(), "language = \"spanish\"\nnumbers = false\n");
     }
 
     #[test]
@@ -819,7 +1030,7 @@ mod tests {
 
         assert_eq!(config.current_mode(), Mode::Words(3));
         // the next session is about something else
-        assert_eq!(config.state.mode, Mode::default());
+        assert_eq!(config.state.mode(), Mode::default());
     }
 
     #[test]

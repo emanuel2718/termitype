@@ -20,8 +20,8 @@ use crate::{
 use ratatui::{layout::Rect, style::Style};
 
 const LIST_WIDTH: u16 = 54;
-/// For texts that must not be cut off, such as links
-const LONG_LIST_WIDTH: u16 = 64;
+/// For texts that must not be cut off, such as links and paths
+const LONG_LIST_WIDTH: u16 = 74;
 const LIST_WIDTH_WITH_PREVIEW: u16 = 34;
 const PREVIEW_WIDTH: u16 = 46;
 const MAX_LIST_HEIGHT: u16 = 16;
