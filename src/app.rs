@@ -351,7 +351,16 @@ impl App {
             return;
         };
         match db.delete_replays() {
-            Ok(count) => notify_info!(format!("deleted {count} replays")),
+            Ok(mut count) => {
+                // A busy database can leave finished runs waiting for a retry.
+                // Keep their scores, but never restore a replay after deletion.
+                for pending in &mut self.pending_results {
+                    if pending.recording.take().is_some() {
+                        count += 1;
+                    }
+                }
+                notify_info!(format!("deleted {count} replays"));
+            }
             Err(err) => {
                 log_error!("DB: Could not delete the replays: {err}");
                 notify_error!("could not delete the replays");
@@ -1331,6 +1340,19 @@ mod tests {
             assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
         }
         assert_eq!(app.palette.unwrap().query(), "theme dracu la");
+    }
+
+    #[test]
+    fn deleting_replays_also_covers_results_waiting_to_be_saved() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.pending_results[0].recording.is_some());
+        app.delete_replays();
+        assert!(app.save_pending_results());
+        let db = app.db.as_ref().unwrap();
+        assert_eq!(db.stats().unwrap().tests.len(), 1);
+        assert_eq!(db.replay_count(), 0);
     }
 
     #[test]
