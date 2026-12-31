@@ -185,6 +185,10 @@ Turkish and Ukrainian. They are in `assets/languages`, one file for each.
 Chinese, Japanese and Korean need the input method of your system. It has to type a space after each word, wide or
 not. With a Korean one, a character arrives when the next one starts, so finish the last word with a space.
 
+All three are tested with the input methods of macOS: Pinyin for simplified Chinese, Romaji for Japanese and 2-Set for
+Korean. In Japanese, turn off Live Conversion in the keyboard settings, or it turns `ひと` into `人`. If another one does
+not work, please [open an issue](https://github.com/emanuel2718/termitype/issues) and name it and your terminal.
+
 ### Quotes
 
 A quote is a passage from a book, and the line above it says which one. All of them are in the public domain. There
