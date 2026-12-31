@@ -14,6 +14,7 @@ use crate::{
     menu::{Menu, MenuAction},
     modal::Modal,
     notifications, notify_error, notify_info,
+    palette::Palette,
     race::{Goal, History, Opponent, Race},
     replay::Recording,
     settings::CONFIG_FILE,
@@ -220,7 +221,9 @@ fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<boo
         InputContext::Modal if chr.is_whitespace() => {
             handle_key_event(input, app, KeyCode::Char(' ').into())
         }
-        InputContext::Modal | InputContext::Menu { searching: true } if !chr.is_control() => {
+        InputContext::Modal | InputContext::Palette | InputContext::Menu { searching: true }
+            if !chr.is_control() =>
+        {
             handle_key_event(input, app, KeyCode::Char(chr).into())
         }
         _ => Ok(false),
@@ -255,6 +258,7 @@ pub struct App {
     pub db: Option<Db>,
     pub config: Config,
     pub menu: Menu,
+    pub palette: Option<Palette>,
     pub modal: Option<Modal>,
     pub leaderboard: Option<Leaderboard>,
     /// The stats are open if there are any
@@ -287,6 +291,8 @@ pub struct App {
     last_ignored_key: Option<Instant>,
     /// Number of notifications on screen
     shown_notifications: usize,
+    /// What the cursor of the terminal looks like at the moment
+    terminal_cursor: CursorVariant,
 }
 
 impl App {
@@ -304,6 +310,7 @@ impl App {
             db: None,
             config: config.clone(),
             menu: Menu::new(),
+            palette: None,
             modal: None,
             leaderboard: None,
             stats: None,
@@ -326,6 +333,7 @@ impl App {
             retry_at: None,
             last_ignored_key: None,
             shown_notifications: notifications::count(),
+            terminal_cursor: config.current_cursor_variant(),
         }
     }
 
@@ -549,10 +557,8 @@ impl App {
 
     /// The one that is selected in the menu, or else the one in use
     pub fn shown_cursor_variant(&self) -> CursorVariant {
-        match self.menu.current_item().map(|item| &item.action) {
-            Some(MenuAction::Action(Action::SetCursorVariant(variant))) if self.menu.is_open() => {
-                *variant
-            }
+        match self.previewed() {
+            Some(Action::SetCursorVariant(variant)) => *variant,
             _ => self.config.current_cursor_variant(),
         }
     }
@@ -563,6 +569,21 @@ impl App {
             || self.leaderboard.is_some()
             || self.stats.is_some()
             || self.menu.is_open()
+            || self.palette.is_some()
+    }
+
+    /// What is selected in the menu or in the command palette, if there is a way to show how that looks
+    fn previewed(&self) -> Option<&Action> {
+        if let Some(palette) = &self.palette {
+            return palette.previewed();
+        }
+        match self.menu.current_item() {
+            Some(item) if item.has_preview => match &item.action {
+                MenuAction::Action(action) => Some(action),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn did_notifications_change(&mut self) -> bool {
@@ -769,39 +790,30 @@ impl App {
 
     // TODO: do this cleanly
     pub(crate) fn try_preview(&mut self) -> Result<(), AppError> {
-        let is_theme_preview = self
-            .menu
-            .current_item()
-            .map(|item| {
-                item.has_preview && matches!(item.action, MenuAction::Action(Action::SetTheme(_)))
-            })
-            .unwrap_or(false);
-
-        if !is_theme_preview {
-            theme::cancel_theme_preview();
+        let theme = match self.previewed() {
+            Some(Action::SetTheme(name)) => Some(name),
+            _ => None,
+        };
+        match theme {
+            Some(name) => theme::set_as_preview_theme(name)?,
+            None => theme::cancel_theme_preview(),
         }
-
-        if let Some(item) = self.menu.current_item()
-            && item.has_preview
-        {
-            match &item.action {
-                MenuAction::Action(Action::SetTheme(name)) => theme::set_as_preview_theme(name),
-                MenuAction::Action(Action::SetCursorVariant(variant)) => {
-                    let _ = execute!(stdout(), variant.to_crossterm());
-                    Ok(())
-                }
-                _ => Ok(()),
-            }?;
+        // in the command palette there may be something else next to a cursor
+        let variant = self.shown_cursor_variant();
+        if variant != self.terminal_cursor {
+            let _ = execute!(stdout(), variant.to_crossterm());
+            self.terminal_cursor = variant;
         }
         Ok(())
     }
 
-    pub(crate) fn restore_cursor_style(&self) {
+    pub(crate) fn restore_cursor_style(&mut self) {
         use crossterm::execute;
         use std::io::stdout;
 
         let current_variant = self.config.current_cursor_variant();
         let _ = execute!(stdout(), current_variant.to_crossterm());
+        self.terminal_cursor = current_variant;
     }
 
     // NOTE(ema): this is order dependet which can be dangerous and confusing.
@@ -814,6 +826,8 @@ impl App {
             InputContext::Leaderboard
         } else if self.stats.is_some() {
             InputContext::Stats
+        } else if self.palette.is_some() {
+            InputContext::Palette
         } else if self.menu.is_open() {
             InputContext::Menu {
                 searching: self.menu.is_searching(),
@@ -877,15 +891,11 @@ mod tests {
 
         app.handler.handle_command_palette_open(&mut app).unwrap();
         app.handler.handle_command_palette_open(&mut app).unwrap();
-        app.handler
-            .handle_menu_update_search(&mut app, "s".to_string())
-            .unwrap();
+        press(&mut app, KeyCode::Char('s'));
         assert!(app.tracker.is_paused());
 
-        // if we are in the command palette we can close by hitting `Esc`,
-        // and hitting `Esc` while searching a menu will trigger `Action::MenuExitSearch`
-        app.handler.handle_menu_exit_search(&mut app).unwrap();
-        assert!(app.tracker.is_resuming());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.palette.is_none() && app.tracker.is_resuming());
 
         app.handler.handle_input(&mut app, ' ').unwrap();
     }
@@ -992,7 +1002,7 @@ mod tests {
     fn test_enter_does_nothing_if_nothing_was_found() {
         let mut app = app_with_db("one two");
         run_command(&mut app, "klingon");
-        assert!(app.menu.is_open());
+        assert!(app.palette.is_some());
         assert_eq!(app.lexicon.words, "one two");
     }
 
@@ -1194,7 +1204,7 @@ mod tests {
         for chr in "dracula".chars() {
             assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
         }
-        assert_eq!(app.menu.search_query(), "dracula");
+        assert_eq!(app.palette.unwrap().query(), "dracula");
     }
 
     #[test]

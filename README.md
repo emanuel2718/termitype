@@ -60,7 +60,7 @@ The test starts when you start typing. The main keys are:
 | `tab`               | Next test                                    |
 | `esc`               | Menu, with all settings                      |
 | `←` `→` and `↑` `↓` | Before a test: its length, and its kind      |
-| `ctrl+p`            | Search for any command or theme              |
+| `ctrl+p`            | [Find anything](docs/command-palette.md)     |
 | `ctrl+s`            | Your stats                                   |
 | `ctrl+t`            | A random theme                               |
 | `ctrl+c`            | Quit                                         |
@@ -114,6 +114,10 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `/`                                           | Search                                  |
 |                  | `esc`                                         | Go back                                 |
 |                  | `q`                                           | Close                                   |
+| Command palette  | `↑` `↓` or `shift+tab` `tab`                  | Previous or next item                   |
+|                  | `enter` or `ctrl+y`                           | Select                                  |
+|                  | `ctrl+w` `ctrl+u`                             | Delete a word or the search             |
+|                  | `esc`                                         | Go back or close                        |
 
 You can [change most of them](docs/config.md#keys), and `Keys` in the menu shows the ones that you have now.
 

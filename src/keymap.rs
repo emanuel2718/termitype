@@ -20,7 +20,7 @@ const SHIFT: KeyModifiers = KeyModifiers::SHIFT;
 
 const MENU: InputContext = Menu { searching: false };
 const SEARCH: InputContext = Menu { searching: true };
-const CONTEXTS: [InputContext; 8] = [
+const CONTEXTS: [InputContext; 9] = [
     Idle,
     Typing,
     Completed,
@@ -29,6 +29,7 @@ const CONTEXTS: [InputContext; 8] = [
     Modal,
     Leaderboard,
     Stats,
+    Palette,
 ];
 
 const fn place(ctx: InputContext) -> usize {
@@ -41,6 +42,7 @@ const fn place(ctx: InputContext) -> usize {
         Modal => 5,
         Leaderboard => 6,
         Stats => 7,
+        Palette => 8,
     }
 }
 
@@ -232,7 +234,7 @@ const LISTS: &[InputContext] = &[MENU, SEARCH];
 
 /// The more specific ones are later
 #[rustfmt::skip]
-static SECTIONS: [Section; 6] = [
+static SECTIONS: [Section; 7] = [
     Section { name: "", title: "Anywhere", is_for_typing: true, bindings: &[
         binding("quit", "ctrl+c ctrl+z", "Quit", &[(&CONTEXTS, Action::Quit)]),
         binding("toggle_menu", "ctrl+space", "Open or close menu", &[(&CONTEXTS, Action::MenuToggle)]),
@@ -301,14 +303,27 @@ static SECTIONS: [Section; 6] = [
         binding("back", "esc", "Go back", &[(&[MENU], Action::MenuGoBack), (&[SEARCH], Action::MenuExitSearch), (&[Modal], Action::ModalClose)]),
         binding("close", "q", "Close", &[(&[MENU], Action::MenuClose)]),
     ]},
+    Section { name: "palette", title: "Command palette", is_for_typing: true, bindings: &[
+        binding("up", "up shift+tab ctrl+p ctrl+k", "Previous item", &[(&[Palette], Action::PaletteNav(MenuMotion::Up))]),
+        binding("down", "down tab ctrl+n ctrl+j", "Next item", &[(&[Palette], Action::PaletteNav(MenuMotion::Down))]),
+        binding("page_up", "pageup", "Page up", &[(&[Palette], Action::PaletteNav(MenuMotion::PageUp))]),
+        binding("page_down", "pagedown", "Page down", &[(&[Palette], Action::PaletteNav(MenuMotion::PageDown))]),
+        binding("first", "home", "First item", &[(&[Palette], Action::PaletteNav(MenuMotion::Home))]),
+        binding("last", "end", "Last item", &[(&[Palette], Action::PaletteNav(MenuMotion::End))]),
+        binding("select", "enter ctrl+y", "Select", &[(&[Palette], Action::PaletteSelect)]),
+        binding("back", "esc", "Go back", &[(&[Palette], Action::PaletteBack)]),
+        binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Palette], Action::PaletteDeleteWord)]),
+        binding("clear", "ctrl+u", "Delete the search", &[(&[Palette], Action::PaletteClear)]),
+    ]},
 ];
 
 /// Keys that nobody can change. They are first letters or belong to typing
 #[rustfmt::skip]
-static FIXED: [(&str, InputContext, Action); 11] = [
+static FIXED: [(&str, InputContext, Action); 12] = [
     ("backspace", Typing, Action::Backspace),
     ("backspace", SEARCH, Action::MenuBackspaceSearch),
     ("backspace", Modal, Action::ModalBackspace),
+    ("backspace", Palette, Action::PaletteBackspace),
     ("m", Leaderboard, Action::LeaderboardSort(SortColumn::Mode)),
     ("l", Leaderboard, Action::LeaderboardSort(SortColumn::Language)),
     ("w", Leaderboard, Action::LeaderboardSort(SortColumn::Wpm)),
@@ -459,7 +474,7 @@ impl KeyMap {
     fn bind(&mut self, binding: &Binding, keys: &[Key]) {
         for (contexts, action) in binding.actions {
             for ctx in *contexts {
-                let is_for_typing = matches!(*ctx, SEARCH | Modal);
+                let is_for_typing = matches!(*ctx, SEARCH | Modal | Palette);
                 for key in keys.iter().filter(|key| !(is_for_typing && key.is_text())) {
                     self.places[place(*ctx)].insert(*key, action.clone());
                 }

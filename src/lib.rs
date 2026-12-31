@@ -39,6 +39,7 @@ pub mod menu;
 pub mod mistakes;
 pub mod modal;
 pub mod notifications;
+pub mod palette;
 pub mod persistence;
 pub mod quotes;
 pub mod race;

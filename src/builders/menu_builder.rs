@@ -156,6 +156,24 @@ pub fn is_current(config: &Config, action: &Action) -> bool {
     }
 }
 
+/// What the setting that a menu is about is set to. Empty if there is none
+pub fn current_value(config: &Config, ctx: &MenuContext) -> String {
+    match (ctx, config.current_mode()) {
+        (MenuContext::Time, Mode::Time(value)) | (MenuContext::Words, Mode::Words(value)) => {
+            value.to_string()
+        }
+        (MenuContext::Quote, Mode::Quote(length)) => length.name().to_string(),
+        (MenuContext::Results, _) => config.current_results_variant().value().to_string(),
+        (MenuContext::Race, _) => config.current_opponent().name().to_string(),
+        (MenuContext::Language, _) => config.current_language().to_lowercase(),
+        (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
+        (MenuContext::Ascii, _) => config.current_ascii_art().to_lowercase(),
+        (MenuContext::VisibleLines, _) => config.current_line_count().to_string(),
+        (MenuContext::Cursor, _) => config.current_cursor_variant().label().to_lowercase(),
+        _ => String::new(),
+    }
+}
+
 pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent {
     match ctx {
         MenuContext::Root => build_root_menu(config),
@@ -172,7 +190,6 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::Race => build_race_menu(config),
         MenuContext::Keys => build_keys_menu(config),
         MenuContext::About => build_about_menu(config),
-        MenuContext::CommandPalette => build_cmd_palette(config),
     }
 }
 
@@ -212,32 +229,6 @@ fn build_options_menu(_config: &Config) -> MenuContent {
         .action("Save replays", Action::Toggle(Setting::SaveReplays)).shortcut('R').description("Save Replays").tag("option")
         .action("Delete all replays", Action::ModalOpen(ModalContext::DeleteReplays)).shortcut('d').description("Delete all replays").tag("data")
         .action("Reset everything", Action::ModalOpen(ModalContext::Reset)).shortcut('x').description("Reset everything").tag("data")
-        .build()
-}
-
-#[rustfmt::skip]
-fn build_cmd_palette_options_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Options", MenuContext::Options)
-        .action("Enable Symbols", Action::Enable(Setting::Symbols)).description("Enable Symbols").tag("option")
-        .action("Disable Symbols", Action::Disable(Setting::Symbols)).description("Disable Symbols").tag("option")
-        .action("Enable Numbers", Action::Enable(Setting::Numbers)).description("Enable Numbers").tag("option")
-        .action("Disable Numbers", Action::Disable(Setting::Numbers)).description("Disable Numbers").tag("option")
-        .action("Enable Punctuation", Action::Enable(Setting::Punctuation)).description("Enable Punctuation").tag("option")
-        .action("Disable Punctuation", Action::Disable(Setting::Punctuation)).description("Disable Punctuation").tag("option")
-        .action("Enable Live WPM", Action::Enable(Setting::LiveWPM)).description("Enable Live WPM").tag("option")
-        .action("Disable Live WPM", Action::Disable(Setting::LiveWPM)).description("Disable Live WPM").tag("option")
-        .action("Enable Notifications", Action::Enable(Setting::ShowNotifications)).description("Enable Notifications").tag("option")
-        .action("Disable Notifications", Action::Disable(Setting::ShowNotifications)).description("Disable Notifications").tag("option")
-        .action("Enable Animations", Action::Enable(Setting::Animations)).description("Enable Animations").tag("option")
-        .action("Disable Animations", Action::Disable(Setting::Animations)).description("Disable Animations").tag("option")
-        .action("Show Hostname", Action::Enable(Setting::ShowHostname)).description("Show Hostname").tag("option")
-        .action("Hide Hostname", Action::Disable(Setting::ShowHostname)).description("Hide Hostname").tag("option")
-        .action("Enable Result Saving", Action::Enable(Setting::SaveResults)).description("Enable Result Saving").tag("option")
-        .action("Disable Result Saving", Action::Disable(Setting::SaveResults)).description("Disable Result Saving").tag("option")
-        .action("Enable Replays", Action::Enable(Setting::SaveReplays)).description("Enable Replays").tag("option")
-        .action("Disable Replays", Action::Disable(Setting::SaveReplays)).description("Disable Replays").tag("option")
-        .action("Delete all replays", Action::ModalOpen(ModalContext::DeleteReplays)).description("Delete all replays").tag("data")
-        .action("Reset everything", Action::ModalOpen(ModalContext::Reset)).description("Reset everything").tag("data")
         .build()
 }
 
@@ -384,23 +375,6 @@ fn build_race_menu(config: &Config) -> MenuContent {
     builder.build_at_current(config)
 }
 
-/// What the command palette has besides the menus
-#[rustfmt::skip]
-fn build_commands(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Commands", MenuContext::Root)
-        .action("Leaderboard", Action::LeaderboardOpen).description("Open leaderboard").tag("leaderboard")
-        .action("Stats", Action::StatsToggle).description("Open stats").tag("stats")
-        .action("Next test", Action::Restart).description("Next test").tag("test")
-        .action("Repeat", Action::Redo).description("Repeat the test").tag("test")
-        .action("Practice", Action::PracticeMissedWords).description("Practice missed words").tag("test")
-        .action("Copy", Action::CopyResult).description("Copy the result").tag("test")
-        .action("Random theme", Action::RandomizeTheme).description("Random theme").tag("theme")
-        .action("Keys", Action::MenuOpen(MenuContext::Keys)).description("All keys").tag("help")
-        .action("About", Action::MenuOpen(MenuContext::About)).description("About termitype").tag("help")
-        .action("Exit", Action::ModalOpen(ModalContext::ExitConfirmation)).description("Exit termitype").tag("exit")
-        .build()
-}
-
 fn build_keys_menu(_config: &Config) -> MenuContent {
     let mut builder = MenuBuilder::new("Keys", MenuContext::Keys).informational();
     for (idx, (title, keys)) in keymap().sections().enumerate() {
@@ -431,33 +405,6 @@ fn build_about_menu(config: &Config) -> MenuContent {
         .build()
 }
 
-fn build_cmd_palette(config: &Config) -> MenuContent {
-    // NOTE: order matters here, we want the same order as `build_root_menu`
-    let menu_builders_fns = [
-        build_time_menu,
-        build_words_menu,
-        build_quote_menu,
-        build_language_menu,
-        build_cmd_palette_options_menu,
-        build_themes_menu,
-        build_results_menu,
-        build_ascii_menu,
-        build_visible_lines_menu,
-        build_cursor_menu,
-        build_race_menu,
-        build_commands,
-    ];
-
-    let mut builder = MenuBuilder::new("Command Palette", MenuContext::CommandPalette);
-
-    for builder_fn in menu_builders_fns {
-        let menu = builder_fn(config);
-        builder = builder.items(menu.items("").into_iter().cloned());
-    }
-
-    builder.build()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -475,39 +422,6 @@ mod tests {
             content_from_ctx.current_index(),
             root_content.current_index()
         );
-    }
-
-    /// Whatever the menu can do, the palette has to find
-    #[test]
-    fn test_the_palette_has_everything() {
-        fn collect(menu: &MenuContent, config: &Config, actions: &mut Vec<Action>) {
-            for item in menu.items("") {
-                match &item.action {
-                    MenuAction::Action(Action::Toggle(setting)) => actions.extend([
-                        Action::Enable(setting.clone()),
-                        Action::Disable(setting.clone()),
-                    ]),
-                    MenuAction::Action(action) => actions.push(action.clone()),
-                    MenuAction::SubMenu(ctx) => {
-                        let menu = build_menu_from_context(ctx.clone(), config);
-                        if menu.is_informational {
-                            actions.push(Action::MenuOpen(ctx.clone()));
-                        }
-                        collect(&menu, config, actions);
-                    }
-                    MenuAction::Info(..) => {}
-                }
-            }
-        }
-        let config = Config::default();
-        let mut expected = Vec::new();
-        collect(&build_root_menu(&config), &config, &mut expected);
-        let mut found = Vec::new();
-        collect(&build_cmd_palette(&config), &config, &mut found);
-        assert!(expected.len() > 100);
-        for action in expected {
-            assert!(found.contains(&action), "{action:?}");
-        }
     }
 
     #[test]

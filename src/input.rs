@@ -11,9 +11,13 @@ pub enum InputContext {
     Typing,
     Completed,
     Modal,
-    Menu { searching: bool },
+    Menu {
+        searching: bool,
+    },
     Leaderboard,
     Stats,
+    /// The command palette
+    Palette,
 }
 
 pub struct Input {
@@ -71,6 +75,7 @@ impl Input {
                 InputContext::Menu { searching: false } => Action::MenuShortcut(chr),
                 InputContext::Menu { searching: true } => Action::MenuUpdateSearch(chr.to_string()),
                 InputContext::Modal => Action::ModalInput(chr),
+                InputContext::Palette => Action::PaletteInput(chr),
                 InputContext::Completed | InputContext::Leaderboard | InputContext::Stats => {
                     Action::NoOp
                 }
@@ -124,6 +129,7 @@ mod tests {
             InputContext::Menu { searching: true },
             InputContext::Leaderboard,
             InputContext::Stats,
+            InputContext::Palette,
         ] {
             for key in ['c', 'z'] {
                 let event = create_event(KeyModifiers::CONTROL, KeyCode::Char(key));

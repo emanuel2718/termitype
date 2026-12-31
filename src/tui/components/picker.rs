@@ -1,12 +1,12 @@
-//! The menu and the command palette: a list, and next to it what the selected entry looks like
+//! The menu: a list, and next to it what the selected entry looks like
 
 use crate::{
     actions::Action,
     app::App,
     ascii,
-    builders::menu_builder::is_current,
+    builders::menu_builder::{current_value, is_current},
     common::color::mix,
-    config::{Config, Mode},
+    config::Config,
     input::InputContext,
     menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuMotion, MenuVisualizer},
     theme::{self, Theme},
@@ -248,7 +248,7 @@ fn render_item(
         );
         end -= 4;
     }
-    let (value, color) = describe_value(app, content, item, theme);
+    let (value, color) = describe_value(&app.config, item, theme);
     if let MenuAction::Action(Action::SetTheme(name)) = &item.action
         && let Ok(theme) = theme::theme_manager().get_theme(name)
     {
@@ -259,11 +259,7 @@ fn render_item(
     } else if !value.is_empty() {
         end = put_right(frame, area.x, y, end, &value, style(color));
     }
-    let label = if content.is_cmd_palette {
-        item.get_description()
-    } else {
-        item.name().to_string()
-    };
+    let label = item.name().to_string();
     // everything is in lower case, apart from the names that others chose
     let label = match item.action {
         MenuAction::Action(Action::SetTheme(_)) => label,
@@ -286,12 +282,10 @@ fn render_item(
 
 /// What a setting is set to, or whether an entry is the one that is in use
 fn describe_value(
-    app: &App,
-    content: &MenuContent,
+    config: &Config,
     item: &MenuItem,
     theme: &Theme,
 ) -> (String, ratatui::style::Color) {
-    let config = &app.config;
     match &item.action {
         MenuAction::Action(Action::Toggle(setting)) => {
             if config.is_enabled(setting.clone()) {
@@ -302,33 +296,15 @@ fn describe_value(
         }
         MenuAction::SubMenu(ctx) => (current_value(config, ctx), theme.sub()),
         MenuAction::Action(action @ Action::SetOpponent(opponent))
-            if is_current(config, action) && !content.is_cmd_palette =>
+            if is_current(config, action) =>
         {
             (opponent.description(), theme.main())
         }
         MenuAction::Action(action) if is_current(config, action) => {
             ("current".to_string(), theme.main())
         }
-        _ if content.is_cmd_palette => (item.get_tag(), theme.sub()),
         MenuAction::Action(Action::SetOpponent(opponent)) => (opponent.description(), theme.sub()),
         _ => (String::new(), theme.sub()),
-    }
-}
-
-fn current_value(config: &Config, ctx: &MenuContext) -> String {
-    match (ctx, config.current_mode()) {
-        (MenuContext::Time, Mode::Time(value)) | (MenuContext::Words, Mode::Words(value)) => {
-            value.to_string()
-        }
-        (MenuContext::Quote, Mode::Quote(length)) => length.name().to_string(),
-        (MenuContext::Results, _) => config.current_results_variant().value().to_string(),
-        (MenuContext::Race, _) => config.current_opponent().name().to_string(),
-        (MenuContext::Language, _) => config.current_language().to_lowercase(),
-        (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
-        (MenuContext::Ascii, _) => config.current_ascii_art().to_lowercase(),
-        (MenuContext::VisibleLines, _) => config.current_line_count().to_string(),
-        (MenuContext::Cursor, _) => config.current_cursor_variant().label().to_lowercase(),
-        _ => String::new(),
     }
 }
 

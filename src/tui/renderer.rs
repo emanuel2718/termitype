@@ -4,8 +4,8 @@ use crate::{
     theme::{self, Theme},
     tui::{
         components::{
-            confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
-            race_track, results, size_warning, stats, title, typing_area,
+            confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts,
+            palette, picker, race_track, results, size_warning, stats, title, typing_area,
         },
         helpers::fill,
         layout::{self, create_main_layout, create_results_layout},
@@ -271,9 +271,14 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         return;
     }
 
-    let has_overlay = app.modal.is_some() || app.leaderboard.is_some() || app.menu.is_open();
+    let has_overlay = app.modal.is_some()
+        || app.leaderboard.is_some()
+        || app.menu.is_open()
+        || app.palette.is_some();
+    // the test itself is the best place to see what a theme looks like
+    let is_theme_shown = app.palette.is_some() && theme::is_using_preview_theme();
     let behind;
-    let screen_theme = if has_overlay {
+    let screen_theme = if has_overlay && !is_theme_shown {
         behind = theme.faded(BEHIND_OVERLAY);
         &behind
     } else {
@@ -295,6 +300,8 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         modal_dialog::render(frame, modal, theme, area);
     } else if app.leaderboard.is_some() {
         leaderboard::render(frame, app, theme, area);
+    } else if app.palette.is_some() {
+        palette::render(frame, app, theme, area);
     } else if app.menu.is_open() {
         picker::render(frame, app, theme, area);
     }

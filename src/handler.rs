@@ -9,6 +9,7 @@ use crate::{
     menu::{MenuContext, MenuMotion},
     modal::{Modal, ModalContext},
     notify_info,
+    palette::{Palette, Selected},
     quotes::QuoteLength,
     race::Opponent,
     share::{self, copy_to_clipboard},
@@ -73,18 +74,67 @@ impl AppHandler {
     }
 
     pub fn handle_command_palette_open(self, app: &mut App) -> Result<(), AppError> {
+        if app.palette.is_some() {
+            return Ok(());
+        }
+        // we don't want cmd palette and the actual menu to be open at the same time,
+        // thus if the menu is currently opened, then close it
         if app.menu.is_open() {
-            // if the cmd palette is currently open, do nothing
-            if let Some(current_menu) = app.menu.current_menu()
-                && current_menu.is_cmd_palette
-            {
-                return Ok(());
-            }
-            // we don't want cmd palette and the actual menu to be open at the same time,
-            // thus if the menu is currently opened, then close it
             AppHandler.handle_menu_close(app)?;
         }
-        AppHandler.handle_menu_open(app, MenuContext::CommandPalette)
+        app.palette = Some(Palette::new(&app.config, app.tracker.is_complete()));
+        Self::update_pause(app);
+        Ok(())
+    }
+
+    /// Changes something in the command palette, and shows what the new selection looks like
+    pub fn handle_palette(
+        self,
+        app: &mut App,
+        change: impl FnOnce(&mut Palette),
+    ) -> Result<(), AppError> {
+        if let Some(palette) = &mut app.palette {
+            change(palette);
+            app.try_preview()?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_palette_select(self, app: &mut App) -> Result<(), AppError> {
+        let Some(palette) = &mut app.palette else {
+            return Ok(());
+        };
+        match palette.select(&mut app.config) {
+            Selected::Nothing => app.try_preview(),
+            Selected::Run(action) => {
+                self.handle_palette_close(app)?;
+                actions::handle_action(app, action)?;
+                // it may be another one now
+                app.restore_cursor_style();
+                Ok(())
+            }
+            Selected::Value(ctx, value) => {
+                self.handle_palette_close(app)?;
+                self.apply_modal(app, ctx, value)
+            }
+        }
+    }
+
+    pub fn handle_palette_back(self, app: &mut App) -> Result<(), AppError> {
+        if app.palette.as_mut().is_some_and(Palette::back) {
+            app.try_preview()
+        } else {
+            self.handle_palette_close(app)
+        }
+    }
+
+    pub fn handle_palette_close(self, app: &mut App) -> Result<(), AppError> {
+        if app.palette.take().is_some() {
+            theme::cancel_theme_preview();
+            app.restore_cursor_style();
+            Self::update_pause(app);
+        }
+        Ok(())
     }
 
     pub fn handle_menu_open(self, app: &mut App, ctx: MenuContext) -> Result<(), AppError> {
@@ -103,6 +153,9 @@ impl AppHandler {
     }
 
     pub fn handle_menu_toggle(self, app: &mut App) -> Result<(), AppError> {
+        if app.palette.is_some() {
+            return self.handle_palette_close(app);
+        }
         if app.menu.is_open() {
             return AppHandler.handle_menu_close(app);
         }
@@ -150,13 +203,6 @@ impl AppHandler {
     }
 
     pub fn handle_menu_exit_search(self, app: &mut App) -> Result<(), AppError> {
-        // if we are in command palette we should close the whole menu
-        if let Some(menu) = app.menu.current_menu()
-            && menu.is_cmd_palette
-        {
-            return AppHandler.handle_menu_close(app);
-        }
-        // we are in the normal menu, just exit search and enter normal mode
         app.menu.exit_search();
         Ok(())
     }
@@ -220,12 +266,16 @@ impl AppHandler {
         }
         let ctx = modal.ctx.clone();
         let text = modal.get_value().unwrap_or_default();
-        let number = text.parse::<usize>().ok();
         AppHandler.handle_modal_close(app)?;
         if app.menu.is_open() {
             AppHandler.handle_menu_close(app)?;
         }
+        self.apply_modal(app, ctx, text)
+    }
 
+    /// Does what a dialog was about, with the value that was entered if it asks for one
+    fn apply_modal(self, app: &mut App, ctx: ModalContext, text: String) -> Result<(), AppError> {
+        let number = text.parse::<usize>().ok();
         match (ctx, number) {
             (ModalContext::CustomTime, Some(secs)) => self.handle_set_time(app, secs),
             (ModalContext::CustomWordCount, Some(count)) => self.handle_set_words(app, count),
@@ -251,6 +301,7 @@ impl AppHandler {
     /// A test waits as long as something covers it
     fn update_pause(app: &mut App) {
         let is_covered = app.menu.is_open()
+            || app.palette.is_some()
             || app.modal.is_some()
             || app.stats.is_some()
             || app.leaderboard.is_some();
@@ -523,7 +574,7 @@ impl AppHandler {
 
     pub fn handle_leaderboard_toggle(self, app: &mut App) -> Result<(), AppError> {
         // don't be opening wild leaderboard overlays if we have other overlays alreay opened.
-        if app.modal.is_some() || app.menu.is_open() {
+        if app.modal.is_some() || app.menu.is_open() || app.palette.is_some() {
             return Ok(());
         }
         // the stats lead to the leaderboard

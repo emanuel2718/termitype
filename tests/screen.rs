@@ -948,18 +948,45 @@ fn the_stats_have_pages_and_filters() {
     }
 }
 
+/// The test is the best place to see what a theme looks like, so it must not fade behind the palette
+#[test]
+fn themes_show_themselves_behind_the_palette() {
+    use termitype::actions::{Action, handle_action};
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(Some("hello"), Mode::with_words(1), (100, 40));
+    let letter = |terminal: &mut Terminal| {
+        terminal.render();
+        let buffer = terminal.screen.buffer();
+        let last = buffer.content.iter().rfind(|cell| cell.symbol() == "v");
+        last.unwrap().fg
+    };
+    let normal = letter(&mut terminal);
+    handle_action(&mut terminal.app, Action::CommandPaletteOpen).unwrap();
+    assert_ne!(letter(&mut terminal), normal);
+
+    for chr in "theme tokyonight".chars() {
+        handle_action(&mut terminal.app, Action::PaletteInput(chr)).unwrap();
+    }
+    assert!(theme::is_using_preview_theme());
+    assert_eq!(letter(&mut terminal), normal);
+    // something that is no theme
+    handle_action(&mut terminal.app, Action::PaletteClear).unwrap();
+    assert!(!theme::is_using_preview_theme());
+    assert_ne!(letter(&mut terminal), normal);
+}
+
 /// Every screen has to cope with every size
 #[test]
 fn everything_fits_on_every_screen() {
     use termitype::{
         actions::{Action, handle_action},
-        menu::MenuContext,
+        menu::{MenuContext, MenuMotion},
         modal::ModalContext,
         stats::{FilterPart, Page, Stats},
         variants::ResultsVariant,
     };
     let _theme = use_theme();
-    let screens: [&[Action]; 14] = [
+    let screens: [&[Action]; 17] = [
         &[],
         &[Action::MenuOpen(MenuContext::Root)],
         &[Action::MenuOpen(MenuContext::Themes)],
@@ -968,9 +995,25 @@ fn everything_fits_on_every_screen() {
         &[Action::MenuOpen(MenuContext::About)],
         &[Action::MenuOpen(MenuContext::Race)],
         &[],
+        &[Action::CommandPaletteOpen],
+        &[Action::CommandPaletteOpen, Action::PaletteInput('d')],
+        // a group, and a value to enter
         &[
             Action::CommandPaletteOpen,
-            Action::MenuUpdateSearch("a search that is longer than the box is wide".repeat(2)),
+            Action::PaletteInput('t'),
+            Action::PaletteInput('i'),
+            Action::PaletteInput('m'),
+            Action::PaletteSelect,
+        ],
+        &[
+            Action::CommandPaletteOpen,
+            Action::PaletteInput('t'),
+            Action::PaletteInput('i'),
+            Action::PaletteInput('m'),
+            Action::PaletteSelect,
+            Action::PaletteNav(MenuMotion::End),
+            Action::PaletteSelect,
+            Action::PaletteInput('0'),
         ],
         &[Action::MenuOpen(MenuContext::Results)],
         &[Action::ModalOpen(ModalContext::Reset)],
@@ -999,6 +1042,12 @@ fn everything_fits_on_every_screen() {
                 let mut terminal = Terminal::new(Some(words), Mode::with_words(2), (width, height));
                 for action in actions {
                     handle_action(&mut terminal.app, action.clone()).unwrap();
+                }
+                // longer than the box is wide
+                if actions == [Action::CommandPaletteOpen] {
+                    for chr in "日本".repeat(20).chars() {
+                        handle_action(&mut terminal.app, Action::PaletteInput(chr)).unwrap();
+                    }
                 }
                 terminal.app.stats = (idx + 1 == screens.len()).then(Stats::default);
                 terminal.render();

@@ -23,7 +23,6 @@ pub enum MenuContext {
     Race,
     Keys,
     About,
-    CommandPalette,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -149,7 +148,6 @@ pub struct MenuContent {
     pub scroll_offset: usize,
     pub visualizer: Option<MenuVisualizer>,
     pub is_informational: bool,
-    pub is_cmd_palette: bool,
 }
 
 impl Default for MenuContent {
@@ -168,13 +166,12 @@ impl MenuContent {
     ) -> Self {
         Self {
             title: title.into(),
-            ctx: ctx.clone(),
+            ctx,
             items,
             current_index: 0,
             scroll_offset: 0,
             visualizer,
             is_informational,
-            is_cmd_palette: matches!(ctx, MenuContext::CommandPalette),
         }
     }
 
@@ -209,14 +206,14 @@ impl MenuContent {
             return (0..self.items.len()).collect();
         }
         let query = query.to_lowercase();
-        // one for all items, there are hundreds of them in the command palette
+        // one for all items, as there are hundreds of themes
         let mut text = String::new();
         let mut matches: Vec<(u8, usize)> = self
             .items
             .iter()
             .enumerate()
             .filter(|(_, item)| !item.is_disabled)
-            .filter_map(|(idx, item)| Some((self.rank(item, &query, &mut text)?, idx)))
+            .filter_map(|(idx, item)| Some((Self::rank(item, &query, &mut text)?, idx)))
             .collect();
         // keeps the order of those that match equally well
         matches.sort_by_key(|(rank, _)| *rank);
@@ -225,7 +222,7 @@ impl MenuContent {
 
     /// How well an item matches a search in lower case. The best ones have the lowest rank.
     /// `text` is only there to be used again
-    fn rank(&self, item: &MenuItem, query: &str, text: &mut String) -> Option<u8> {
+    fn rank(item: &MenuItem, query: &str, text: &mut String) -> Option<u8> {
         // whoever searches for a name wants that, and not everything that has something to do with
         // it. So anything else comes after the names.
         const OTHER: u8 = 10;
@@ -239,28 +236,16 @@ impl MenuContent {
             }
             match_rank(text, query)
         };
-        let label = match &item.description {
-            Some(description) if self.is_cmd_palette => description,
-            _ => &item.label,
-        };
+        let label = &item.label;
         let label_rank = match item.shortcut {
-            Some(key) if !self.is_cmd_palette => {
-                rank_of(&[label, " [", key.encode_utf8(&mut [0; 4]), "]"])
-            }
-            _ => rank_of(&[label]),
+            Some(key) => rank_of(&[label, " [", key.encode_utf8(&mut [0; 4]), "]"]),
+            None => rank_of(&[label]),
         };
         if label_rank.is_some() {
             return label_rank;
         }
         let tag = item.tag.as_deref().unwrap_or_default();
-        let tag_rank = rank_of(&[tag]);
-        let full_rank = if self.is_cmd_palette {
-            rank_of(&[tag, ": ", label])
-        } else {
-            None
-        };
-        let other_rank = [tag_rank, full_rank].into_iter().flatten().min();
-        other_rank.map(|rank| rank + OTHER)
+        rank_of(&[tag]).map(|rank| rank + OTHER)
     }
 
     pub fn find_by_shortcut(&self, shortcut: char) -> Option<(usize, &MenuItem)> {
@@ -348,12 +333,6 @@ impl MenuContent {
             menu.scroll_offset = current_filtered_index - viewport_height + 1;
         }
     }
-
-    pub fn reset_selection(&mut self, ui_height: usize) {
-        self.current_index = 0;
-        self.scroll_offset = 0;
-        Self::update_scroll_offset(self, self.current_index, ui_height);
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -395,18 +374,11 @@ impl Menu {
     }
 
     pub fn open(&mut self, ctx: MenuContext, config: &Config) -> Result<(), AppError> {
-        let is_cmd_palette = ctx == MenuContext::CommandPalette;
         let menu = menu_builder::build_menu_from_context(ctx, config);
         self.stack.push(menu);
         let ui_height = self.ui_height;
         if let Some(current_menu) = self.current_menu_mut() {
-            if is_cmd_palette {
-                current_menu.set_current_index(0);
-            }
             MenuContent::update_scroll_offset(current_menu, current_menu.current_index, ui_height);
-        }
-        if is_cmd_palette {
-            self.init_search();
         }
         self.find_matches();
         Ok(())
@@ -479,13 +451,6 @@ impl Menu {
     pub fn clear_search(&mut self) {
         self.search_query.clear();
         self.search_mode = false;
-        let ui_height = self.ui_height;
-        // in the command palette we want to reset to index 0, is cleaner that way
-        if let Some(menu) = self.current_menu_mut()
-            && menu.is_cmd_palette
-        {
-            menu.reset_selection(ui_height);
-        }
     }
 
     pub fn init_search(&mut self) {
@@ -496,14 +461,6 @@ impl Menu {
     pub fn exit_search(&mut self) {
         self.search_mode = false;
         self.search_query.clear();
-        // in the command palette we want to reset to index 0, is cleaner that way
-        if let Some(menu) = self.current_menu_mut()
-            && menu.is_cmd_palette
-        {
-            let _ = self.close();
-            // menu.set_current_index(0);
-            // menu.scroll_offset = 0;
-        }
     }
 
     pub fn is_searching(&self) -> bool {
@@ -519,17 +476,11 @@ impl Menu {
         self.find_matches();
         let best = self.matches.first().copied().unwrap_or(0);
         if let Some(menu) = self.stack.last_mut() {
-            if menu.is_cmd_palette {
-                // enter runs the best match, whatever that is by now
-                menu.reset_selection(self.ui_height);
+            // when the search changes try to keep the current selection
+            if !self.matches.contains(&menu.current_index) {
                 menu.set_current_index(best);
-            } else {
-                // when the search changes try to keep the current selection
-                if !self.matches.contains(&menu.current_index) {
-                    menu.set_current_index(best);
-                }
-                menu.scroll_offset = 0;
             }
+            menu.scroll_offset = 0;
         }
     }
 
@@ -555,8 +506,7 @@ impl Menu {
             let action = item.action.clone();
             match action {
                 MenuAction::Action(act) => {
-                    let is_cmd_palette = self.stack.last().is_some_and(|m| m.is_cmd_palette);
-                    if item.close_on_select || is_cmd_palette {
+                    if item.close_on_select {
                         self.close()?;
                     }
                     return Ok(Some(act));
@@ -575,7 +525,6 @@ mod tests {
     use crate::{
         actions::Action,
         app::App,
-        config::Setting,
         theme::{self},
     };
     use rand::{Rng, SeedableRng, rngs::StdRng, seq::IndexedRandom};
@@ -860,33 +809,6 @@ mod tests {
     }
 
     #[test]
-    fn test_menu_content_cmd_palette_full_display_matching() {
-        let mut theme_item = MenuItem::new("Monkeytype", MenuAction::Action(Action::NoOp));
-        theme_item.tag = Some("theme".to_string());
-        theme_item.description = Some("Monkeytype".to_string());
-
-        let mut option_item = MenuItem::new("Symbols", MenuAction::Action(Action::NoOp));
-        option_item.tag = Some("option".to_string());
-        option_item.description = Some("Enable Symbols".to_string());
-        option_item.description = Some("Disable Symbols".to_string());
-
-        let items = vec![theme_item, option_item];
-        let content = MenuContent::new("CP", MenuContext::CommandPalette, items, None, true);
-
-        // match tag
-        let filtered_theme = content.items("th");
-        assert_eq!(filtered_theme.len(), 1);
-
-        // match description
-        let filtered_monkey = content.items("Mnk");
-        assert_eq!(filtered_monkey.len(), 1);
-
-        // match full display `theme: Monkeytype`
-        let filtered_combo = content.items("thMonk");
-        assert_eq!(filtered_combo.len(), 1);
-    }
-
-    #[test]
     fn test_menu_content_nav_with_query() {
         let items = vec![
             MenuItem::new("termitype", MenuAction::Action(Action::NoOp)),
@@ -1039,26 +961,6 @@ mod tests {
     }
 
     #[test]
-    fn test_close_after_cmd_selection_in_command_palette() {
-        let config = Config::default();
-        let mut menu = Menu::new();
-        menu.open(MenuContext::CommandPalette, &config).unwrap();
-        menu.update_search("Enable symbols".to_string());
-        assert!(menu.is_open());
-        assert_eq!(menu.current_items().len(), 1);
-        let current_item = menu.current_item().unwrap();
-        let target_action = MenuAction::Action(Action::Enable(Setting::Symbols));
-
-        assert_eq!(current_item.action, target_action);
-        assert!(!current_item.close_on_select);
-
-        // on command palette we ALWAYS want to close the palette after selection no matter what
-        menu.select(&config).unwrap();
-
-        assert!(!menu.is_open());
-    }
-
-    #[test]
     fn test_close_menu_while_searching_should_clear_search() {
         let config = Config::default();
         let mut menu = Menu::new();
@@ -1103,15 +1005,8 @@ mod tests {
                 return menu.items.iter().collect();
             }
             let rank = |item: &MenuItem| {
-                let tag = item.get_tag();
-                let (label, full) = if menu.is_cmd_palette {
-                    let label = item.get_description();
-                    (label.clone(), format!("{tag}: {label}"))
-                } else {
-                    (item.get_label(), tag.clone())
-                };
-                let other = [tag, full].map(|text| match_rank(&text, query).map(|rank| rank + 10));
-                let ranks = [match_rank(&label, query), other[0], other[1]];
+                let tag_rank = match_rank(&item.get_tag(), query).map(|rank| rank + 10);
+                let ranks = [match_rank(&item.get_label(), query), tag_rank];
                 ranks.into_iter().flatten().min()
             };
             let items = menu.items.iter().filter(|item| !item.is_disabled);
@@ -1136,7 +1031,7 @@ mod tests {
             let items = items(menu, query);
             let is_gone = !items.contains(&menu.current_item().unwrap());
             let best = items.first().copied().cloned();
-            if is_gone || menu.is_cmd_palette {
+            if is_gone {
                 select(menu, best);
             }
             menu.scroll_offset = 0;
@@ -1156,7 +1051,7 @@ mod tests {
         }
     }
 
-    const ALL_MENUS: [MenuContext; 13] = [
+    const ALL_MENUS: [MenuContext; 12] = [
         MenuContext::Root,
         MenuContext::Options,
         MenuContext::Themes,
@@ -1169,7 +1064,6 @@ mod tests {
         MenuContext::Results,
         MenuContext::Race,
         MenuContext::About,
-        MenuContext::CommandPalette,
     ];
 
     /// Items that are harder to search than the real ones
@@ -1240,9 +1134,13 @@ mod tests {
         let mut menus: Vec<MenuContent> = ALL_MENUS
             .map(|ctx| menu_builder::build_menu_from_context(ctx, &config))
             .into();
-        for ctx in [MenuContext::Root, MenuContext::CommandPalette] {
-            menus.push(MenuContent::new("Odd", ctx, odd_items(), None, false));
-        }
+        menus.push(MenuContent::new(
+            "Odd",
+            MenuContext::Root,
+            odd_items(),
+            None,
+            false,
+        ));
         for menu in menus {
             for _ in 0..60 {
                 let query = random_query(&mut rng, &menu.items);

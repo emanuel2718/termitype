@@ -498,6 +498,7 @@ pub struct Config {
 /// In the file of `persistence`: where the settings used to be, and what is still there
 const OLD_SETTINGS: &str = "config";
 const KNOWS_REPLAYS: &str = "knows_replays";
+const COMMANDS: &str = "commands";
 
 impl Config {
     /// Also returns the keys of the user, and what is wrong with the settings file. That is no reason
@@ -542,6 +543,10 @@ impl Config {
 
     /// Saves what was changed, and nothing else
     pub fn save(&mut self) -> std::io::Result<()> {
+        // it would be nice to have, but it is not worth a message
+        if let Err(err) = self.persistence.flush() {
+            log_warn!("Could not save the state: {err}");
+        }
         let keys: Vec<&str> = self.changed.iter().copied().collect();
         self.file.save(&self.state, &keys)?;
         self.changed.clear();
@@ -789,6 +794,16 @@ impl Config {
     /// Whether results come with a replay. The option is only for this session
     pub const fn can_save_replays(&self) -> bool {
         !(self.cli.no_replays || self.state.no_replays)
+    }
+
+    /// What was chosen in the command palette, for `palette::History`
+    pub fn command_history(&self) -> &str {
+        self.persistence.get_or(COMMANDS, "")
+    }
+
+    /// It is written to disk when the app closes
+    pub fn change_command_history(&mut self, history: String) {
+        let _ = self.persistence.set(COMMANDS, &history);
     }
 
     /// Returns true the first time

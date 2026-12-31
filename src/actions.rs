@@ -5,6 +5,7 @@ use crate::{
     leaderboard::{LeaderboardMotion, SortColumn},
     menu::{MenuContext, MenuMotion},
     modal::ModalContext,
+    palette::Palette,
     quotes::QuoteLength,
     race::Opponent,
     stats::FilterPart,
@@ -37,6 +38,13 @@ pub enum Action {
     MenuUpdateSearch(String),
 
     CommandPaletteOpen,
+    PaletteInput(char),
+    PaletteBackspace,
+    PaletteDeleteWord,
+    PaletteClear,
+    PaletteNav(MenuMotion),
+    PaletteSelect,
+    PaletteBack,
 
     ModalOpen(ModalContext),
     ModalInput(char),
@@ -114,6 +122,15 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::MenuBackspaceSearch => app.handler.handle_menu_backspace_search(&mut *app),
         Action::MenuUpdateSearch(query) => app.handler.handle_menu_update_search(&mut *app, query),
         Action::CommandPaletteOpen => app.handler.handle_command_palette_open(&mut *app),
+        Action::PaletteInput(c) => app.handler.handle_palette(&mut *app, |it| it.type_char(c)),
+        Action::PaletteBackspace => app.handler.handle_palette(&mut *app, Palette::backspace),
+        Action::PaletteDeleteWord => app.handler.handle_palette(&mut *app, Palette::delete_word),
+        Action::PaletteClear => app.handler.handle_palette(&mut *app, Palette::clear),
+        Action::PaletteNav(motion) => app
+            .handler
+            .handle_palette(&mut *app, |it| it.navigate(motion)),
+        Action::PaletteSelect => app.handler.handle_palette_select(&mut *app),
+        Action::PaletteBack => app.handler.handle_palette_back(&mut *app),
         Action::ModalOpen(ctx) => app.handler.handle_modal_open(&mut *app, ctx),
         Action::ModalInput(c) => app.handler.handle_modal_input(&mut *app, c),
         Action::ModalBackspace => app.handler.handle_modal_backspace(&mut *app),

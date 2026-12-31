@@ -141,3 +141,13 @@ all of them.
 |                      | `search`        | `/`                                                | Search                        |
 |                      | `back`          | `esc`                                              | Go back                       |
 |                      | `close`         | `q`                                                | Close                         |
+| `[keys.palette]`     | `up`            | `up` `shift+tab` `ctrl+p` `ctrl+k`                 | Previous item                 |
+|                      | `down`          | `down` `tab` `ctrl+n` `ctrl+j`                     | Next item                     |
+|                      | `page_up`       | `pageup`                                           | Page up                       |
+|                      | `page_down`     | `pagedown`                                         | Page down                     |
+|                      | `first`         | `home`                                             | First item                    |
+|                      | `last`          | `end`                                              | Last item                     |
+|                      | `select`        | `enter` `ctrl+y`                                   | Select                        |
+|                      | `back`          | `esc`                                              | Go back                       |
+|                      | `delete_word`   | `ctrl+backspace` `alt+backspace` `ctrl+w` `ctrl+h` | Delete the word               |
+|                      | `clear`         | `ctrl+u`                                           | Delete the search             |
