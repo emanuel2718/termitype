@@ -26,6 +26,7 @@ on:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  TAG_NAME: ${{ inputs.tag_name || 'test' }}
 
 permissions:
   contents: read
@@ -68,6 +69,18 @@ jobs:
           toolchain: 1.89.0
           targets: ${{ matrix.target }}
 
+      - name: Check the release version
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          package=$(cargo pkgid --locked -p termitype)
+          version=${package##*#}
+          version=${version##*@}
+          if [[ "$TAG_NAME" != "v$version" ]]; then
+            echo "Expected v$version for this checkout." >&2
+            exit 1
+          fi
+
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
         with:
@@ -95,7 +108,7 @@ jobs:
         shell: bash
         run: |
           binary_name="termitype${{ matrix.binary_extension }}"
-          archive_name="termitype-${{ inputs.tag_name || 'test' }}-${{ matrix.target }}"
+          archive_name="termitype-$TAG_NAME-${{ matrix.target }}"
 
           mkdir -p "$archive_name/docs"
           cp "target/${{ matrix.target }}/release/$binary_name" "$archive_name/"
@@ -105,23 +118,32 @@ jobs:
 
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             7z a "$archive_name.zip" "$archive_name"
-            echo "ARCHIVE_NAME=$archive_name.zip" >> $GITHUB_ENV
+            archive="$archive_name.zip"
           else
-            tar -czf "$archive_name.tar.gz" "$archive_name"
-            echo "ARCHIVE_NAME=$archive_name.tar.gz" >> $GITHUB_ENV
+            archive="$archive_name.tar.gz"
+            # Omit macOS metadata (._ files).
+            COPYFILE_DISABLE=1 tar -czf "$archive" "$archive_name"
+          fi
+          echo "ARCHIVE_NAME=$archive" >> "$GITHUB_ENV"
+
+          # Emit the same verifiable checksum format on all three platforms.
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            shasum -a 256 "$archive" > "$archive.sha256"
+          else
+            sha256sum "$archive" > "$archive.sha256"
           fi
 
-          # checksums
-          if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
-            certutil -hashfile "$archive_name.zip" SHA256 > "$archive_name.zip.sha256"
-          else
-            shasum -a 256 "$archive_name.tar.gz" > "$archive_name.tar.gz.sha256"
-          fi
+      # The installer picks musl on Linux and the runner's own architecture on macOS.
+      - name: Test installing and removing this archive
+        if: matrix.target != 'x86_64-unknown-linux-gnu' && matrix.target != 'aarch64-apple-darwin'
+        shell: bash
+        run: bash tests/install.sh
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-${{ matrix.target }}
+          if-no-files-found: error
           path: |
             ${{ env.ARCHIVE_NAME }}
             ${{ env.ARCHIVE_NAME }}.sha256
@@ -136,6 +158,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download all artifacts
         uses: actions/download-artifact@v4
@@ -146,21 +170,27 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          archives=""
-          for artifact_dir in ./artifacts/release-*; do
-            archives="$archives $artifact_dir/*"
-          done
+          # A retry may replace assets only for the commit that owns the tag.
+          if git show-ref --verify --quiet "refs/tags/$TAG_NAME"; then
+            tagged=$(git rev-parse "refs/tags/$TAG_NAME^{commit}")
+            if [[ "$tagged" != "$GITHUB_SHA" ]]; then
+              echo "$TAG_NAME already points to $tagged. Built $GITHUB_SHA." >&2
+              exit 1
+            fi
+          fi
 
-          if gh release view "${{ inputs.tag_name }}" >/dev/null 2>&1; then
-            echo "Release ${{ inputs.tag_name }} already exists, updating..."
-            gh release upload "${{ inputs.tag_name }}" $archives --clobber
+          archives=(./artifacts/release-*/*)
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            echo "Release $TAG_NAME already exists, updating..."
+            gh release upload "$TAG_NAME" "${archives[@]}" --clobber
           else
-            echo "Creating new release ${{ inputs.tag_name }}..."
-            gh release create "${{ inputs.tag_name }}" \
-              --title "Release ${{ inputs.tag_name }}" \
+            echo "Creating new release $TAG_NAME..."
+            gh release create "$TAG_NAME" \
+              --target "$GITHUB_SHA" \
+              --title "Release $TAG_NAME" \
               --generate-notes \
               ${{ inputs.prerelease && '--prerelease' || '' }} \
-              $archives
+              "${archives[@]}"
           fi
 
   publish:
