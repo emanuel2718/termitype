@@ -13,7 +13,7 @@ use crate::{
     constants::DEFAULT_ASCII_ART,
     log_warn,
     theme::Theme,
-    tracker::Tracker,
+    tracker::{Tracker, whole_wpm},
 };
 use speed::{Canvas, Palette, Rhythm, Run, Style};
 use std::{fs, path::Path, str::FromStr, sync::OnceLock};
@@ -114,7 +114,7 @@ impl Artwork {
         let wpm = if sample {
             SAMPLE_WPM
         } else {
-            tracker.wpm().round() as u32
+            whole_wpm(tracker.wpm())
         };
         if style == Style::Launch
             && let Some(file) = speed_override(user_arts(), wpm)

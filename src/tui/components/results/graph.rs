@@ -3,7 +3,7 @@ use crate::{
     config::Setting,
     race::{Opponent, ordinal},
     theme::Theme,
-    tracker::Summary,
+    tracker::{Summary, whole_wpm},
     tui::{
         components::{
             chart::{self, Mark},
@@ -95,7 +95,7 @@ fn render_numbers(
     reveal: f64,
 ) -> bool {
     let end = area.x + NUMBERS_WIDTH;
-    let size = if area.height >= 12 && count(summary.wpm, 1.0) < 1000 {
+    let size = if area.height >= 12 && whole_wpm(summary.wpm) < 1000 {
         Size::Large
     } else {
         Size::Small
@@ -175,7 +175,7 @@ fn render_number_row(
     summary: &Summary,
     reveal: f64,
 ) {
-    let wpm = count(summary.wpm, 1.0);
+    let wpm = whole_wpm(summary.wpm);
     let acc_width = digits::width((summary.accuracy * 100.0).floor() as u32, Size::Small) + 2;
     let mut wpm_width = digits::width(wpm, Size::Small);
     let plain = wpm_width + acc_width >= area.width;
@@ -190,7 +190,7 @@ fn render_number_row(
     let bottom = area.y + ROW_HEIGHT - 1;
     put(frame, left, area.y, area.right(), "wpm", theme.sub());
     if plain {
-        let text = count(summary.wpm, reveal).to_string();
+        let text = whole_wpm(summary.wpm * reveal).to_string();
         put(frame, left, bottom, area.right(), &text, theme.main());
     } else {
         render_wpm(frame, left, area.y + 1, theme, summary, Size::Small, reveal);
@@ -211,12 +211,6 @@ fn render_number_row(
     }
 }
 
-fn count(value: f64, reveal: f64) -> u32 {
-    // Rounds, as it is never negative. The compiler crashes with `round` here, in optimized builds
-    // for Windows.
-    (value * reveal + 0.5) as u32
-}
-
 pub fn render_wpm(
     frame: &mut Frame,
     x: u16,
@@ -226,7 +220,14 @@ pub fn render_wpm(
     size: Size,
     reveal: f64,
 ) {
-    digits::render(frame, x, y, count(summary.wpm, reveal), size, theme.main());
+    digits::render(
+        frame,
+        x,
+        y,
+        whole_wpm(summary.wpm * reveal),
+        size,
+        theme.main(),
+    );
 }
 
 fn render_accuracy(
@@ -302,7 +303,7 @@ fn render_stats(
     let chars = &summary.chars;
     let mut stats = vec![
         ("test", describe_test(app)),
-        ("raw", format!("{:.0}", summary.raw_wpm)),
+        ("raw", whole_wpm(summary.raw_wpm).to_string()),
         (
             "characters",
             format!(

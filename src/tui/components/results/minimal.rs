@@ -2,6 +2,7 @@ use super::graph::{describe_race, describe_record};
 use crate::{
     app::App,
     theme::Theme,
+    tracker::whole_wpm,
     tui::{
         components::digits::{self, Size},
         helpers::{put, width},
@@ -17,9 +18,9 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
     let summary = app.tracker.summary();
     let reveal = ease_out(reveal);
     let details = format!(
-        "{:.0}% acc   {:.0} raw   {:.0}s",
+        "{:.0}% acc   {} raw   {:.0}s",
         (summary.accuracy * 100.0).floor(),
-        summary.raw_wpm,
+        whole_wpm(summary.raw_wpm),
         summary.elapsed_time.as_secs_f64()
     );
     let faded = theme.faded(1.0 - reveal);
@@ -28,7 +29,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, reveal: f
         lines.push((race, Style::new().fg(faded.sub())));
     }
     // Center the lines that are actually shown.
-    let wpm = summary.wpm.round() as u32;
+    let wpm = whole_wpm(summary.wpm);
     let size = if area.height >= 9 && digits::width(wpm, Size::Large) <= area.width {
         Size::Large
     } else {

@@ -1088,6 +1088,13 @@ impl Tracker {
     }
 }
 
+/// Results, shared text and speed art round halves up, just like personal bests.
+/// WPM is nonnegative. Using `round` in the graph has crashed the compiler
+/// in optimized Windows builds.
+pub(crate) fn whole_wpm(value: f64) -> u32 {
+    (value + 0.5) as u32
+}
+
 /// Five keys make a word
 fn to_wpm(strokes: usize, secs: f64) -> f64 {
     (strokes as f64 / 5.0) / (secs / 60.0)

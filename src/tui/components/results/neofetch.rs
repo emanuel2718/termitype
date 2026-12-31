@@ -13,6 +13,7 @@ use crate::{
     constants::APP_NAME,
     system,
     theme::Theme,
+    tracker::whole_wpm,
     tui::{
         helpers::{put, put_art, put_shortened, width},
         layout::centered_rect,
@@ -269,14 +270,14 @@ fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     let range = (!speeds.is_empty()).then(|| {
         let slowest = speeds.min().min(summary.wpm);
         let fastest = speeds.max().max(summary.wpm);
-        format!("{slowest:.0}–{fastest:.0}")
+        format!("{}–{}", whole_wpm(slowest), whole_wpm(fastest))
     });
     let time = format!("{:.1}s", summary.elapsed_time.as_secs_f64());
     add(2, "Test", Some(describe_test(app)));
     let source = app.quote_source().map(String::from);
     add(16, "From", source);
-    add(0, "WPM", Some(format!("{:.0}", summary.wpm)));
-    add(3, "Raw WPM", Some(format!("{:.0}", summary.raw_wpm)));
+    add(0, "WPM", Some(whole_wpm(summary.wpm).to_string()));
+    add(3, "Raw WPM", Some(whole_wpm(summary.raw_wpm).to_string()));
     add(6, "WPM Range", range);
     add(1, "Accuracy", Some(accuracy));
     let consistency = format!("{:.0}%", summary.consistency);

@@ -1761,3 +1761,29 @@ fn generated_art_survives_a_monochrome_terminal() {
         }
     }
 }
+
+#[test]
+fn half_wpm_at_a_grade_boundary_matches_the_saved_and_shared_score() {
+    use termitype::{db::Db, share, variants::ResultsVariant};
+    let _theme = use_theme();
+    for (words, score, next) in [(269, 135, "next S at 185 wpm"), (369, 185, "S tier")] {
+        let mut terminal = Terminal::new(None, Mode::Time(120), (80, 24));
+        let app = &mut terminal.app;
+        app.config.change_results_variant(ResultsVariant::Neofetch);
+        app.config.change_ascii_art("Tiers".into());
+        let text = "type ".repeat(words - 1) + "words";
+        app.tracker.reset(text.clone(), Mode::Time(120));
+        for chr in text.chars() {
+            app.tracker.type_char(chr).unwrap();
+        }
+        app.tracker.start_time = Some(Instant::now() - Duration::from_secs(120));
+        app.tracker.complete();
+        assert_eq!(app.tracker.wpm(), f64::from(score) - 0.5);
+        assert_eq!(Db::build_result(&app.config, &app.tracker).wpm, score);
+        assert!(share::describe_result(app).contains(&format!("{score} wpm")));
+        terminal.render();
+        assert!(find(&terminal, &format!("WPM: {score}")).is_some());
+        assert!(find(&terminal, &format!("Raw WPM: {score}")).is_some());
+        assert!(find(&terminal, next).is_some());
+    }
+}
