@@ -11,6 +11,7 @@ use crate::{
     keymap::UserKeys,
     log_warn,
     persistence::Persistence,
+    quotes::{self, QuoteLength},
     race::Opponent,
     settings::{Settings, SettingsFile},
     theme::Theme,
@@ -64,6 +65,7 @@ pub enum ModeKind {
     #[default]
     Time,
     Words,
+    Quote,
 }
 
 /// Represents a typing test mode, either time-based or word-count based.
@@ -71,6 +73,8 @@ pub enum ModeKind {
 pub enum Mode {
     Time(usize),
     Words(usize),
+    /// A passage from a book
+    Quote(QuoteLength),
 }
 
 impl ModeKind {
@@ -78,15 +82,34 @@ impl ModeKind {
         match self {
             ModeKind::Time => "Time".to_string(),
             ModeKind::Words => "Words".to_string(),
+            ModeKind::Quote => "Quote".to_string(),
         }
     }
 
-    pub const ALL: [Self; 2] = [Self::Time, Self::Words];
+    /// The counterpart to `to_display`, which is what the database has
+    pub fn from_display(name: &str) -> Self {
+        let mut kinds = Self::ALL.into_iter();
+        kinds
+            .find(|kind| kind.to_display() == name)
+            .unwrap_or(Self::Words)
+    }
+
+    /// Such as `time 30` or `quote short`
+    pub fn describe(self, value: usize) -> String {
+        let name = self.name();
+        match self {
+            Self::Quote => format!("{name} {}", QuoteLength::from_value(value).name()),
+            _ => format!("{name} {value}"),
+        }
+    }
+
+    pub const ALL: [Self; 3] = [Self::Time, Self::Words, Self::Quote];
 
     pub const fn name(self) -> &'static str {
         match self {
             ModeKind::Time => "time",
             ModeKind::Words => "words",
+            ModeKind::Quote => "quote",
         }
     }
 }
@@ -134,15 +157,37 @@ impl Mode {
         match self {
             Mode::Time(secs) => *secs,
             Mode::Words(count) => *count,
+            Mode::Quote(length) => *length as usize,
         }
+    }
+
+    /// The value as people see it
+    pub fn value_name(&self) -> String {
+        match self {
+            Mode::Quote(length) => length.name().to_string(),
+            mode => mode.value().to_string(),
+        }
+    }
+
+    /// The usual ones of the same kind, and this one if it is not one of them
+    pub fn choices(self) -> Vec<Self> {
+        let mut choices: Vec<Self> = match self {
+            Mode::Time(_) => [15, 30, 60, 120].map(Mode::Time).into(),
+            Mode::Words(_) => [10, 25, 50, 100].map(Mode::Words).into(),
+            Mode::Quote(_) => QuoteLength::ALL.map(Mode::Quote).into(),
+        };
+        if !choices.contains(&self) {
+            choices.push(self);
+        }
+        choices
     }
 
     /// Returns the kind of the test.
     pub const fn kind(&self) -> ModeKind {
-        if let Mode::Time(_) = self {
-            ModeKind::Time
-        } else {
-            ModeKind::Words
+        match self {
+            Mode::Time(_) => ModeKind::Time,
+            Mode::Words(_) => ModeKind::Words,
+            Mode::Quote(_) => ModeKind::Quote,
         }
     }
 
@@ -228,6 +273,7 @@ impl fmt::Display for Mode {
         match self {
             Mode::Time(t) => write!(f, "Time: {t} seconds"),
             Mode::Words(w) => write!(f, "Words: {w}"),
+            Mode::Quote(length) => write!(f, "Quote: {}", length.name()),
         }
     }
 }
@@ -249,6 +295,8 @@ pub struct ConfigState {
     /// The number of words, in the same way
     #[serde(default = "default_word_count")]
     pub words: usize,
+    #[serde(default)]
+    pub quote: QuoteLength,
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
@@ -340,6 +388,7 @@ impl Default for ConfigState {
             kind: ModeKind::default(),
             time: DEFAULT_TIME_MODE_DURATION_IN_SECS,
             words: DEFAULT_WORD_MODE_COUNT,
+            quote: QuoteLength::default(),
             numbers: false,
             symbols: false,
             punctuation: false,
@@ -399,9 +448,14 @@ fn import(json: &str) -> ConfigState {
 
 impl ConfigState {
     const fn mode(&self) -> Mode {
-        match self.kind {
+        self.mode_of(self.kind)
+    }
+
+    const fn mode_of(&self, kind: ModeKind) -> Mode {
+        match kind {
             ModeKind::Time => Mode::Time(self.time),
             ModeKind::Words => Mode::Words(self.words),
+            ModeKind::Quote => Mode::Quote(self.quote),
         }
     }
 
@@ -410,6 +464,7 @@ impl ConfigState {
         match mode {
             Mode::Time(secs) => self.time = secs,
             Mode::Words(count) => self.words = count,
+            Mode::Quote(length) => self.quote = length,
         }
     }
 }
@@ -492,6 +547,10 @@ impl Config {
 
         if let Some(count) = cli.words_count {
             self.state.set_mode(Mode::with_words(count));
+        }
+
+        if let Some(length) = cli.quote {
+            self.state.set_mode(Mode::Quote(length));
         }
 
         self.own_words_mode = cli
@@ -724,12 +783,34 @@ impl Config {
         is_new
     }
 
-    /// The other kind of test, as long as it was the last time
-    pub const fn other_mode(&self) -> Mode {
-        match self.state.kind {
-            ModeKind::Time => Mode::Words(self.state.words),
-            ModeKind::Words => Mode::Time(self.state.time),
+    /// The next or the previous kind of test, as long as it was the last time
+    pub fn other_mode(&self, is_next: bool) -> Mode {
+        let count = ModeKind::ALL.len();
+        let current = self.current_mode().kind();
+        let idx = ModeKind::ALL.iter().position(|kind| *kind == current);
+        let step = if is_next { 1 } else { count - 1 };
+        let kind = ModeKind::ALL[(idx.unwrap_or_default() + step) % count];
+        self.state.mode_of(kind)
+    }
+
+    /// Whether the text of the next test has these in it. Quotes and your own words stay as they are
+    pub fn adds(&self, setting: Setting) -> bool {
+        self.makes_up_text() && self.is_enabled(setting)
+    }
+
+    /// Whether the text comes from a list of words
+    pub fn makes_up_text(&self) -> bool {
+        !self.has_own_words() && self.current_mode().kind() != ModeKind::Quote
+    }
+
+    /// The language of the next test. That is not always the one that was chosen: there may be no
+    /// quotes in it
+    pub fn test_language(&self) -> String {
+        let language = self.current_language();
+        if self.has_own_words() || self.current_mode().kind() != ModeKind::Quote {
+            return language;
         }
+        quotes::language_for(&language).to_string()
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
@@ -846,7 +927,7 @@ mod tests {
         };
         assert_eq!(import(OLD_STATE), expected);
         assert_eq!(import(&OLD_STATE[..40]), ConfigState::default());
-        let state = import(r#"{"language":"klingon","mode":{"Quote":1},"lines":0}"#);
+        let state = import(r#"{"language":"klingon","mode":{"Zen":1},"lines":0}"#);
         assert_eq!(state.lines, 1);
         assert_eq!(state.language.as_deref(), Some(DEFAULT_LANGUAGE));
     }

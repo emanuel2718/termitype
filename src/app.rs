@@ -282,7 +282,7 @@ impl App {
     pub fn new(config: &Config) -> Self {
         let lexicon = Lexicon::new(config).unwrap();
         #[allow(unused_mut)]
-        let mut tracker = Tracker::new(lexicon.words.clone(), config.current_mode());
+        let mut tracker = Tracker::new(lexicon.words.clone(), lexicon.mode(config));
 
         #[cfg(debug_assertions)]
         if config.cli.show_results {
@@ -561,13 +561,18 @@ impl App {
         let mode = if self.is_practice {
             Mode::with_words(self.lexicon.words.split(' ').count())
         } else {
-            self.config.current_mode()
+            self.lexicon.mode(&self.config)
         };
         self.tracker.reset(self.lexicon.words.clone(), mode);
         self.record = None;
         self.race = None;
         self.needs_race = true;
         self.test_id += 1;
+    }
+
+    /// Where the text is from, if it is a quote
+    pub fn quote_source(&self) -> Option<&'static str> {
+        self.lexicon.source.filter(|_| !self.is_practice)
     }
 
     pub const fn test_id(&self) -> u64 {
@@ -688,6 +693,8 @@ impl App {
         match self.config.current_mode() {
             Mode::Time(duration) => duration < MIN_TIME_FOR_SAVING,
             Mode::Words(count) => count < MIN_WORDS_FOR_SAVING,
+            // see `common::quote`
+            Mode::Quote(_) => false,
         }
     }
 
@@ -777,8 +784,8 @@ impl App {
 mod tests {
     use super::*;
     use crate::{
-        config::Config,
-        config::Setting,
+        config::{Config, ModeKind, Setting},
+        quotes::QuoteLength,
         race::{Caste, Opponent},
         tracker::TypingStatus,
     };
@@ -850,9 +857,12 @@ mod tests {
             (KeyCode::Right, Mode::with_time(120)),
             (KeyCode::Right, Mode::with_time(15)),
             (KeyCode::Left, Mode::with_time(120)),
+            (KeyCode::Down, Mode::with_default_words()),
+            (KeyCode::Down, Mode::Quote(QuoteLength::Any)),
+            (KeyCode::Right, Mode::Quote(QuoteLength::Short)),
             (KeyCode::Up, Mode::with_default_words()),
             // it is as long as before
-            (KeyCode::Down, Mode::with_time(120)),
+            (KeyCode::Up, Mode::with_time(120)),
             // a key of the test starts it, and from then on arrows must not throw it away
             (KeyCode::Char('a'), Mode::with_time(120)),
             (KeyCode::Right, Mode::with_time(120)),
@@ -922,6 +932,35 @@ mod tests {
         let race = app.race.as_ref().unwrap();
         assert_eq!(race.racers.len(), 1);
         assert!(race.racers[0].is_ghost && !race.has_track);
+    }
+
+    #[test]
+    fn test_quotes_are_saved_with_their_length_and_language() {
+        let mut app = app_with_db("one two");
+        app.config.change_language("german".to_string());
+        app.config.toggle(&Setting::Numbers).unwrap();
+        app.handler
+            .handle_set_quote(&mut app, QuoteLength::Short)
+            .unwrap();
+        assert!(app.quote_source().is_some());
+        let text = app.lexicon.words.clone();
+        assert!(!app.config.adds(Setting::Numbers), "it is as in the book");
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+
+        app.config.change_language("latin".to_string());
+        app.restart().unwrap();
+        let text = app.lexicon.words.clone();
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+
+        let stats = app.db.as_ref().unwrap().stats().unwrap();
+        let tests = stats.tests.iter();
+        let results: Vec<_> = tests
+            .map(|test| (test.length, stats.languages[test.language].as_str()))
+            .collect();
+        let length = (ModeKind::Quote, QuoteLength::Short as usize);
+        assert_eq!(results, [(length, "german"), (length, "english")]);
     }
 
     #[test]

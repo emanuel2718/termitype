@@ -72,9 +72,9 @@ impl TestSettings {
             mode_kind: mode.kind().to_display(),
             mode_value: mode.value() as i32,
             language: stored_language(config),
-            numbers: config.is_enabled(Setting::Numbers),
-            symbols: config.is_enabled(Setting::Symbols),
-            punctuation: config.is_enabled(Setting::Punctuation),
+            numbers: config.adds(Setting::Numbers),
+            symbols: config.adds(Setting::Symbols),
+            punctuation: config.adds(Setting::Punctuation),
         }
     }
 }
@@ -87,7 +87,7 @@ impl TestSettings {
 fn stored_language(config: &Config) -> String {
     match &config.cli.words {
         Some(words) => format!("{CUSTOM_LANGUAGE} {:016x}", fingerprint(words)),
-        None => config.current_language(),
+        None => config.test_language(),
     }
 }
 
@@ -117,7 +117,7 @@ const SAME_SETTINGS: &str = "mode_kind = ?1 AND mode_value = ?2 AND language = ?
 /// short were saved as well, and nobody can beat the speed of a test with three words.
 fn long_enough() -> String {
     format!(
-        "mode_value >= CASE mode_kind WHEN 'Time' THEN {MIN_SECONDS_TO_COUNT} ELSE {MIN_WORDS_TO_COUNT} END"
+        "mode_value >= CASE mode_kind WHEN 'Time' THEN {MIN_SECONDS_TO_COUNT} WHEN 'Quote' THEN 0 ELSE {MIN_WORDS_TO_COUNT} END"
     )
 }
 
@@ -466,9 +466,9 @@ impl Db {
             accuracy: (summary.accuracy * 100.0) as u16,
             consistency: summary.consistency as u16,
             error_count: summary.total_errors as u32,
-            numbers: config.is_enabled(Setting::Numbers),
-            symbols: config.is_enabled(Setting::Symbols),
-            punctuation: config.is_enabled(Setting::Punctuation),
+            numbers: config.adds(Setting::Numbers),
+            symbols: config.adds(Setting::Symbols),
+            punctuation: config.adds(Setting::Punctuation),
             created_at: Utc::now().fixed_offset(),
         }
     }
@@ -675,10 +675,7 @@ impl Db {
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
-            let kind = match row.get_ref(1)?.as_str() {
-                Ok("Time") => ModeKind::Time,
-                _ => ModeKind::Words,
-            };
+            let kind = ModeKind::from_display(row.get_ref(1)?.as_str().unwrap_or_default());
             let language = shown_language(row.get(3)?);
             let language = languages
                 .iter()

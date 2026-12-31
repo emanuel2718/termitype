@@ -76,7 +76,7 @@ macro_rules! switch {
 const ENTRIES: &[Entry] = &[
     Entry {
         key: "mode",
-        comment: "\n# The test: \"time\" or \"words\", and how long each of them is",
+        comment: "\n# The test: \"time\", \"words\" or \"quote\", and how long each of them is",
         read: |state, value| set(&mut state.kind, text(value).and_then(str::parse)),
         write: |state| state.kind.name().into(),
     },
@@ -99,6 +99,12 @@ const ENTRIES: &[Entry] = &[
             Ok(())
         },
         write: |state| integer(state.words),
+    },
+    Entry {
+        key: "quote",
+        comment: "# \"any\", \"short\", \"medium\" or \"long\"",
+        read: |state, value| set(&mut state.quote, text(value).and_then(str::parse)),
+        write: |state| state.quote.name().into(),
     },
     Entry {
         key: "language",
@@ -446,7 +452,7 @@ fn shown(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{config::ModeKind, race::Opponent};
+    use crate::{config::ModeKind, quotes::QuoteLength, race::Opponent};
     use tempfile::TempDir;
 
     fn file(dir: &TempDir, text: &str) -> SettingsFile {
@@ -465,6 +471,7 @@ mod tests {
             kind: ModeKind::Words,
             time: 45,
             words: 25,
+            quote: QuoteLength::Long,
             language: Some("spanish".to_string()),
             punctuation: true,
             race: Opponent::Best,

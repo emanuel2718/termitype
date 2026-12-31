@@ -373,7 +373,7 @@ impl Goal {
     pub fn new(mode: Mode, letters: usize) -> Self {
         match mode {
             Mode::Time(secs) => Self::Time(Duration::from_secs(secs as u64)),
-            Mode::Words(_) => Self::Letters(letters),
+            Mode::Words(_) | Mode::Quote(_) => Self::Letters(letters),
         }
     }
 }

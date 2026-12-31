@@ -14,6 +14,7 @@ pub enum MenuContext {
     Themes,
     Time,
     Words,
+    Quote,
     Language,
     Cursor,
     Ascii,

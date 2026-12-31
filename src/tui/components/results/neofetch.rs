@@ -232,7 +232,7 @@ fn render_info(
 fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     let summary = app.tracker.summary();
     let facts = system::facts();
-    let mut lines = Vec::with_capacity(17);
+    let mut lines = Vec::with_capacity(18);
     let mut add = |rank, label, value: Option<String>, note| {
         if let Some(value) = value {
             lines.push(Line {
@@ -272,6 +272,8 @@ fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     let time = format!("{:.1}s", summary.elapsed_time.as_secs_f64());
     let record = describe_record(theme, app.record);
     add(2, "Test", Some(describe_test(app)), None);
+    let source = app.quote_source().map(String::from);
+    add(16, "From", source, None);
     add(0, "WPM", Some(format!("{:.0}", summary.wpm)), record);
     add(3, "Raw WPM", Some(format!("{:.0}", summary.raw_wpm)), None);
     add(6, "WPM Range", range, None);

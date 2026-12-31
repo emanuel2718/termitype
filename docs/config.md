@@ -26,9 +26,10 @@ settings are taken over. The file is read once, at the start.
 
 | Setting         | Values                                                                                          | Default                       |
 | --------------- | ----------------------------------------------------------------------------------------------- | ----------------------------- |
-| `mode`          | `"time"` or `"words"`                                                                           | `"time"`                      |
+| `mode`          | `"time"`, `"words"` or `"quote"`                                                                | `"time"`                      |
 | `time`          | Seconds of a timed test, 1 to 300                                                               | `30`                          |
 | `words`         | Words of a test with a number of words, 1 to 5000                                               | `50`                          |
+| `quote`         | `"any"`, `"short"`, `"medium"` or `"long"`                                                        | `"any"`                       |
 | `language`      | One of the languages in the menu                                                                | `"english"`                   |
 | `punctuation`   | `true` or `false`                                                                               | `false`                       |
 | `numbers`       | `true` or `false`                                                                               | `false`                       |
@@ -96,7 +97,8 @@ all of them.
 |                      | `race`          | `ctrl+r`                                           | Choose who to race            |
 |                      | `shorter`       | `left`                                             | Shorter test                  |
 |                      | `longer`        | `right`                                            | Longer test                   |
-|                      | `mode`          | `up` `down`                                        | Other kind of test            |
+|                      | `previous_mode` | `up`                                               | Previous kind of test         |
+|                      | `next_mode`     | `down`                                             | Next kind of test             |
 |                      | `delete_word`   | `ctrl+backspace` `alt+backspace` `ctrl+w` `ctrl+h` | Delete the word               |
 | `[keys.results]`     | `repeat`        | `r` `R`                                            | Repeat the test               |
 |                      | `practice`      | `p`                                                | Practice missed words         |

@@ -271,6 +271,9 @@ fn render_stats(
     if let Some(race) = race {
         stats.insert(1, ("race", race));
     }
+    if let Some(source) = app.quote_source() {
+        stats.push(("from", source.to_string()));
+    }
     let widths: Vec<u16> = stats
         .iter()
         .map(|(label, value)| width(label).max(width(value)))
@@ -299,18 +302,16 @@ pub fn describe_test(app: &App) -> String {
     }
     let mode = app.config.current_mode();
     let mut text = format!(
-        "{} {} {}",
-        mode.kind().to_display(),
-        mode.value(),
-        app.config.current_language()
-    )
-    .to_lowercase();
+        "{} {}",
+        mode.kind().describe(mode.value()),
+        app.config.test_language().to_lowercase()
+    );
     for (setting, label) in [
         (Setting::Punctuation, ", punctuation"),
         (Setting::Numbers, ", numbers"),
         (Setting::Symbols, ", symbols"),
     ] {
-        if app.config.is_enabled(setting) {
+        if app.config.adds(setting) {
             text.push_str(label);
         }
     }

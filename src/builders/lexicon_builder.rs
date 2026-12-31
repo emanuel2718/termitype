@@ -7,10 +7,11 @@ use rand::{Rng, rngs::ThreadRng, seq::IndexedRandom};
 
 use crate::{
     assets,
-    config::{Config, Setting},
+    common::quote::Quote,
+    config::{Config, Mode, Setting},
     constants::{DEFAULT_LANGUAGE, WPS_TARGET},
     error::AppError,
-    log_debug,
+    log_debug, quotes,
 };
 
 const MIN_POSSIBLE_WORD_COUNT: usize = 100;
@@ -64,6 +65,8 @@ const CONTRACTIONS: &[(&str, &[&str])] = &[
 #[derive(Debug)]
 pub struct Lexicon {
     pub words: String,
+    /// Where the text is from, if it is a quote
+    pub source: Option<&'static str>,
     builder: LexiconBuilder,
 }
 
@@ -72,13 +75,27 @@ impl Lexicon {
     pub fn new(config: &Config) -> Result<Self, AppError> {
         let mut builder = LexiconBuilder::new();
         let words = builder.generate_test(config)?;
-        Ok(Self { words, builder })
+        let source = builder.quote.map(|quote| quote.source);
+        Ok(Self {
+            words,
+            source,
+            builder,
+        })
     }
 
     /// Regenerates the lexicon composition.
     pub fn regenerate(&mut self, config: &Config) -> Result<(), AppError> {
         self.words = self.builder.generate_test(config)?;
+        self.source = self.builder.quote.map(|quote| quote.source);
         Ok(())
+    }
+
+    /// What decides when the test is over. A quote is a number of words like any other
+    pub fn mode(&self, config: &Config) -> Mode {
+        match config.current_mode() {
+            Mode::Quote(_) => Mode::with_words(self.words.split(' ').count()),
+            mode => mode,
+        }
     }
 
     /// Generates words that continue the current test
@@ -93,6 +110,8 @@ pub struct LexiconBuilder {
     rng: ThreadRng,
     /// The last two words of the text, the most recent one last
     previous: [String; 2],
+    /// The one that this test is about
+    quote: Option<Quote<'static>>,
     /// Closing mark for the spanish sentence we are in
     spanish_mark: Option<char>,
 }
@@ -107,6 +126,7 @@ impl LexiconBuilder {
 
     /// Generates the lexicon used in the typing test.
     pub fn generate_test(&mut self, config: &Config) -> Result<String, AppError> {
+        let previous_quote = self.quote.take();
         if let Some(custom_words) = &config.cli.words {
             // every word takes one space to get to the next one, however the text was formatted
             let words: Vec<&str> = custom_words.split_whitespace().collect();
@@ -115,6 +135,13 @@ impl LexiconBuilder {
 
         // if we are on time mode, we must ensure we generate enough words even for mythicalrocket
         let mode = config.current_mode();
+        if let Mode::Quote(length) = mode {
+            let previous = previous_quote.map(|quote| quote.text);
+            let language = config.current_language();
+            self.quote = quotes::pick(&language, length, previous, &mut self.rng);
+            let quote = self.quote.ok_or(AppError::InvalidLanguage(language))?;
+            return Ok(quote.text.to_string());
+        }
         let (count, limit) = if mode.is_time_mode() {
             let count = (mode.value() * WPS_TARGET).max(MIN_POSSIBLE_WORD_COUNT);
             (count, None)

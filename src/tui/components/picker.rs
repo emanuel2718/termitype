@@ -319,6 +319,7 @@ fn current_value(config: &Config, ctx: &MenuContext) -> String {
         (MenuContext::Time, Mode::Time(value)) | (MenuContext::Words, Mode::Words(value)) => {
             value.to_string()
         }
+        (MenuContext::Quote, Mode::Quote(length)) => length.name().to_string(),
         (MenuContext::Race, _) => config.current_opponent().name().to_string(),
         (MenuContext::Language, _) => config.current_language().to_lowercase(),
         (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
@@ -333,6 +334,7 @@ fn is_current(config: &Config, action: &Action) -> bool {
     match action {
         Action::SetTime(secs) => config.current_mode() == Mode::Time(usize::from(*secs)),
         Action::SetWords(count) => config.current_mode() == Mode::Words(usize::from(*count)),
+        Action::SetQuote(length) => config.current_mode() == Mode::Quote(*length),
         Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
         Action::SetLanguage(language) => config.current_language() == *language,
         Action::SetLineCount(count) => config.current_line_count() == *count,

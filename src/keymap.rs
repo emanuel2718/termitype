@@ -247,7 +247,8 @@ static SECTIONS: [Section; 6] = [
         binding("race", "ctrl+r", "Choose who to race", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Race))]),
         binding("shorter", "left", "Shorter test", &[(&[Idle], Action::CyclePreviousLength)]),
         binding("longer", "right", "Longer test", &[(&[Idle], Action::CycleNextLength)]),
-        binding("mode", "up down", "Other kind of test", &[(&[Idle], Action::SwitchMode)]),
+        binding("previous_mode", "up", "Previous kind of test", &[(&[Idle], Action::SwitchMode(false))]),
+        binding("next_mode", "down", "Next kind of test", &[(&[Idle], Action::SwitchMode(true))]),
         // most terminals send ctrl+h for ctrl+backspace
         binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Typing], Action::BackspaceWord)]),
     ]},
@@ -491,10 +492,6 @@ impl KeyMap {
                 continue;
             };
             keys.push(*first);
-            // with arrows it is obvious that both of them do it
-            if first.is_arrow() {
-                keys.extend(found.take_while(|key| key.is_arrow()));
-            }
         }
         let is_short = keys.iter().all(|key| key.is_arrow());
         let names: Vec<String> = keys.iter().map(Key::to_string).collect();
@@ -736,7 +733,8 @@ mod tests {
         let map = KeyMap::new(&UserKeys::default());
         let lengths = [Action::CyclePreviousLength, Action::CycleNextLength];
         assert_eq!(map.hint(Idle, &lengths), "←→");
-        assert_eq!(map.hint(Idle, &[Action::SwitchMode]), "↑↓");
+        let modes = [false, true].map(Action::SwitchMode);
+        assert_eq!(map.hint(Idle, &modes), "↑↓");
         assert_eq!(map.hint(Idle, &[Action::Restart]), "tab");
         assert_eq!(map.hint(Stats, &[Action::LeaderboardToggle]), "ctrl+l");
         let ends = [LeaderboardMotion::Home, LeaderboardMotion::End];

@@ -1,5 +1,5 @@
 use crate::{
-    config::{Config, Mode, Setting},
+    config::{Config, ModeKind, Setting},
     theme::Theme,
     tui::{
         helpers::{draw_box, put, width},
@@ -19,8 +19,9 @@ type Entry = Option<(String, bool)>;
 pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
     let mode = config.current_mode();
     let modes = [
-        Some(("time".to_string(), mode.is_time_mode())),
-        Some(("words".to_string(), mode.is_words_mode())),
+        Some(("time".to_string(), mode.kind() == ModeKind::Time)),
+        Some(("words".to_string(), mode.kind() == ModeKind::Words)),
+        Some(("quote".to_string(), mode.kind() == ModeKind::Quote)),
         None,
     ];
     let extras = [
@@ -31,13 +32,15 @@ pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
     .map(|(label, setting)| Some((label.to_string(), config.is_enabled(setting))));
 
     let mut entries: Vec<Entry> = Vec::from(modes);
-    entries.extend(values(mode).map(|value| Some((value.to_string(), value == mode.value()))));
+    let choices = mode.choices().into_iter();
+    entries.extend(choices.map(|choice| Some((choice.value_name(), choice == mode))));
     let with_extras: Vec<Entry> = extras
         .into_iter()
         .chain([None])
         .chain(entries.clone())
         .collect();
-    if bar_width(&with_extras) <= area.width {
+    // they do nothing for a text that is there already
+    if config.makes_up_text() && bar_width(&with_extras) <= area.width {
         entries = with_extras;
     }
 
@@ -72,16 +75,6 @@ pub fn render(frame: &mut Frame, config: &Config, theme: &Theme, area: Rect) {
             x += sides.next().unwrap_or(0);
         }
     }
-}
-
-/// The usual values of a mode, and the current one if it is not one of them
-pub fn values(mode: Mode) -> impl Iterator<Item = usize> {
-    let presets = match mode {
-        Mode::Time(_) => [15, 30, 60, 120],
-        Mode::Words(_) => [10, 25, 50, 100],
-    };
-    let custom = Some(mode.value()).filter(|value| !presets.contains(value));
-    presets.into_iter().chain(custom)
 }
 
 fn bar_width(entries: &[Entry]) -> u16 {

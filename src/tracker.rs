@@ -754,6 +754,7 @@ impl Tracker {
                 self.start_time.is_some() && self.elapsed_time() >= Duration::from_secs(secs as u64)
             }
             Mode::Words(count) => self.current_word_idx >= count,
+            Mode::Quote(_) => self.current_word_idx >= self.words.len(),
         }
     }
 
@@ -768,7 +769,7 @@ impl Tracker {
         });
 
         self.roll_seconds();
-        if self.mode.is_words_mode() {
+        if !self.mode.is_time_mode() {
             self.snapshot_remainder();
         }
         if let Some(word) = self.words.get_mut(self.current_word_idx) {
@@ -882,7 +883,9 @@ impl Tracker {
     /// Returns the current test progress. Takes into consideration the test mode for the progress calculation
     pub fn progress(&self) -> f64 {
         match self.mode {
-            Mode::Words(_) => (self.current_pos as f64 / self.tokens.len() as f64).min(1.0),
+            Mode::Words(_) | Mode::Quote(_) => {
+                (self.current_pos as f64 / self.tokens.len() as f64).min(1.0)
+            }
             Mode::Time(_) if self.is_complete() => 1.0,
             Mode::Time(secs) => (self.elapsed_time().as_secs_f64() / secs as f64).min(1.0),
         }
@@ -944,7 +947,7 @@ impl Tracker {
     fn roll_seconds(&mut self) -> bool {
         let seconds = match self.mode {
             Mode::Time(limit) => limit.min(self.elapsed_time().as_secs() as usize),
-            Mode::Words(_) => self.elapsed_time().as_secs() as usize,
+            Mode::Words(_) | Mode::Quote(_) => self.elapsed_time().as_secs() as usize,
         };
         let is_new_second = self.wpm_history.len() < seconds;
         while self.wpm_history.len() < seconds {

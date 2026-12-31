@@ -3,6 +3,7 @@ use crate::constants::{
     MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
     MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
 };
+use crate::quotes::QuoteLength;
 use crate::race::Opponent;
 use clap::Parser;
 
@@ -11,7 +12,7 @@ use clap::Parser;
 #[command(name = "termitype", about = "Terminal-based typing game.", version)]
 #[command(group(
     clap::ArgGroup::new("mode")
-        .args(&["time", "words"])
+        .args(&["time", "words", "quote"])
         .required(false)
         .multiple(false)
 ))]
@@ -27,6 +28,17 @@ pub struct Cli {
     /// Number (count) of words to type
     #[arg(short = 'c', long = "count", group = "mode", value_name = "COUNT")]
     pub words_count: Option<usize>,
+
+    /// A passage from a book: any, short, medium or long
+    #[arg(
+        short = 'q',
+        long = "quote",
+        group = "mode",
+        value_name = "LENGTH",
+        num_args = 0..=1,
+        default_missing_value = "any"
+    )]
+    pub quote: Option<QuoteLength>,
 
     /// Include numbers in the test word pool
     #[arg(short = 'n', long = "numbers", visible_alias = "use-numbers")]

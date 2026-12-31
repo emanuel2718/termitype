@@ -4,6 +4,7 @@ use crate::config::{Config, Setting};
 use crate::keymap::keymap;
 use crate::menu::{MenuContent, MenuContext, MenuItem, MenuVisualizer};
 use crate::modal::ModalContext;
+use crate::quotes::QuoteLength;
 use crate::race::Opponent;
 use crate::theme;
 
@@ -125,6 +126,7 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::Themes => build_themes_menu(config),
         MenuContext::Time => build_time_menu(config),
         MenuContext::Words => build_words_menu(config),
+        MenuContext::Quote => build_quote_menu(config),
         MenuContext::Language => build_language_menu(config),
         MenuContext::Cursor => build_cursor_menu(config),
         MenuContext::VisibleLines => build_visible_lines_menu(config),
@@ -142,6 +144,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
     MenuBuilder::new("Menu", MenuContext::Root)
         .submenu("Time", MenuContext::Time).shortcut('t').description("Set test duration")
         .submenu("Words", MenuContext::Words).shortcut('w').description("Set word count")
+        .submenu("Quote", MenuContext::Quote).shortcut('e').description("Type a passage from a book")
         .submenu("Race", MenuContext::Race).shortcut('r').description("Race against ghosts and bots")
         .submenu("Language", MenuContext::Language).shortcut('L').description("Select language")
         .submenu("Options", MenuContext::Options).shortcut('o').description("Configure typing preferences")
@@ -237,6 +240,21 @@ fn build_words_menu(_config: &Config) -> MenuContent {
         .action("100", Action::SetWords(100)).description("100 words").tag("words").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomWordCount)).shortcut('c').description("Custom word count").tag("words")
         .build()
+}
+
+fn build_quote_menu(_config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Select Quote", MenuContext::Quote);
+    for length in QuoteLength::ALL {
+        builder = builder
+            .action(length.name(), Action::SetQuote(length))
+            .description(match length {
+                QuoteLength::Any => "Quote of any length".to_string(),
+                length => format!("A {} quote", length.name()),
+            })
+            .tag("quote")
+            .close_on_select();
+    }
+    builder.build()
 }
 
 fn build_language_menu(config: &Config) -> MenuContent {
@@ -396,6 +414,7 @@ fn build_cmd_palette(config: &Config) -> MenuContent {
     let menu_builders_fns = [
         build_time_menu,
         build_words_menu,
+        build_quote_menu,
         build_language_menu,
         build_cmd_palette_options_menu,
         build_themes_menu,

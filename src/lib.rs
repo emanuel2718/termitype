@@ -35,6 +35,7 @@ pub mod mistakes;
 pub mod modal;
 pub mod notifications;
 pub mod persistence;
+pub mod quotes;
 pub mod race;
 pub mod replay;
 pub mod settings;

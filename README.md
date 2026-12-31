@@ -22,6 +22,7 @@ What's in it:
 
 - Timed tests, or a set number of words, with punctuation, numbers and symbols if you want them
 - Words in English, Spanish and Latin, plus keywords from languages like Rust and Python
+- Quotes from classic books in English, Spanish, French and German
 - Practice for the words you got wrong
 - Stats that show if you're getting faster, and which keys and words slow you down
 - Neofetch-style results, with your own ASCII art if you like
@@ -58,7 +59,7 @@ The test starts when you start typing. The main keys are:
 | ------------------- | -------------------------------------------- |
 | `tab`               | Next test                                    |
 | `esc`               | Menu, with all settings                      |
-| `←` `→` and `↑` `↓` | Before a test: its length, and time or words |
+| `←` `→` and `↑` `↓` | Before a test: its length, and its kind      |
 | `ctrl+p`            | Search for any command or theme              |
 | `ctrl+s`            | Your stats                                   |
 | `ctrl+t`            | A random theme                               |
@@ -71,6 +72,7 @@ for one session:
 ```sh
 termitype -t 60                        # 60 seconds
 termitype -c 100                       # 100 words
+termitype -q short                     # a short quote from a book
 termitype -l spanish                   # in Spanish
 termitype -pn                          # with punctuation and numbers
 termitype --theme "catppuccin-mocha"   # with another theme
@@ -93,7 +95,7 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `ctrl+p`                                      | Search for a command or theme           |
 |                  | `ctrl+r`                                      | Choose who to race against              |
 | Before a test    | `←` `→`                                       | Shorter or longer test                  |
-|                  | `↑` `↓`                                       | Switch between time and words           |
+|                  | `↑` `↓`                                       | Switch between time, words and quotes   |
 | During a test    | `ctrl+backspace`, `alt+backspace` or `ctrl+w` | Delete the word                         |
 | Results          | `r`                                           | Repeat the test                         |
 |                  | `p`                                           | Practice the words you missed           |
@@ -129,6 +131,7 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 | `-t`, `--time <SECONDS>`     | Test duration in seconds. Enforces Time mode                                                    |
 | `-w`, `--words <"WORD1 ..">` | Custom words for the test. Enforces Word mode                                                   |
 | `-c`, `--count <COUNT>`      | Number (count) of words to type                                                                 |
+| `-q`, `--quote [<LENGTH>]`   | A passage from a book: any, short, medium or long                                               |
 | `-n`, `--numbers`            | Include numbers in the test word pool                                                           |
 | `-s`, `--symbols`            | Include symbols in the test word pool                                                           |
 | `-p`, `--punctuation`        | Include punctuation in the test word pool                                                       |
@@ -166,6 +169,12 @@ Press `ctrl+s` to open the stats, and `←` and `→` to switch pages:
 
 `r` filters by date, `m` by test length and `l` by language. Hold `shift` to go backwards. `s` changes the
 sort order of keys and words. Both are based on the last 500 [replays](#replays), so they start empty.
+
+### Quotes
+
+A quote is a passage from a book, and the line above it says which one. All of them are in the public domain. There
+are quotes in English, Spanish, French and German; in other languages you get an English one.
+[docs/quotes.md](docs/quotes.md) says how to add more.
 
 ### Replays
 
@@ -227,7 +236,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 - [x] Your own ASCII art
 - [ ] Better word lists
 - [ ] More languages, such as [Chinese](https://github.com/emanuel2718/termitype/issues/91)
-- [ ] Quotes
+- [x] Quotes
 - [ ] A daily test with the same words for everyone
 - [ ] An option to stop on mistakes
 - [ ] Export results as CSV or JSON

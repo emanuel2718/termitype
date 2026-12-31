@@ -8,7 +8,6 @@ use super::{
 };
 use crate::{
     common::color::mix,
-    config::ModeKind,
     stats::{
         Day, Range, Stats,
         report::{Progress, Since, Week, week_of},
@@ -496,7 +495,7 @@ fn render_lengths(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     let rows = usize::from(area.height.saturating_sub(2));
     let lengths = &stats.report.lengths;
     let mut lengths = lengths[..lengths.len().min(rows)].to_vec();
-    lengths.sort_by_key(|report| (report.length.0 == ModeKind::Words, report.length.1));
+    lengths.sort_by_key(|report| (report.length.0 as usize, report.length.1));
     let rows = lengths.iter().map(|report| {
         Row::new(
             describe_length(report.length),

@@ -47,7 +47,7 @@ fn hints(app: &App) -> Vec<Hint> {
             hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
             hint(&[Action::Restart], "restart"),
             hint(&lengths, "length"),
-            hint(&[Action::SwitchMode], "mode"),
+            hint(&[false, true].map(Action::SwitchMode), "mode"),
         ];
     }
     let hint = |actions: &[Action], label| Hint::new(InputContext::Completed, actions, label);

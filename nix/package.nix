@@ -11,6 +11,7 @@ let
       ../Cargo.toml
       ../assets/ascii
       ../assets/languages
+      ../assets/quotes
       ../assets/themes
       ../benches
       ../build.rs

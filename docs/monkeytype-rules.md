@@ -81,8 +81,11 @@ A result is shown but not saved if
 - **Symbols.** `--symbols` does not exist in Monkeytype.
 - **Spanish.** With punctuation, sentences can also end with a full stop.
 - **The caret.** It is faster: most of the way takes 40 ms. In Monkeytype it takes 85 to 100 ms.
+- **Quotes.** They are passages from books in the public domain, see [quotes.md](quotes.md). Short ones have up
+  to 100 letters, medium ones up to 300, and longer ones are long. In Monkeytype there is a fourth length for
+  more than 600.
 
-There are no difficulties, funboxes, quotes or zen mode, and no settings such as `strict space`,
+There are no difficulties, funboxes or zen mode, and no settings such as `strict space`,
 `stop on error`, `confidence mode` or `freedom mode`.
 
 ## For developers

@@ -5,6 +5,7 @@ use crate::{
     leaderboard::{LeaderboardMotion, SortColumn},
     menu::{MenuContext, MenuMotion},
     modal::ModalContext,
+    quotes::QuoteLength,
     race::Opponent,
     stats::FilterPart,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
@@ -61,6 +62,7 @@ pub enum Action {
 
     SetTime(u16),
     SetWords(u16),
+    SetQuote(QuoteLength),
     SetAsciiArt(String),
     SetLanguage(String),
 
@@ -85,8 +87,8 @@ pub enum Action {
     CyclePreviousResult,
     CycleNextResult,
 
-    /// Between a number of words and a time
-    SwitchMode,
+    /// To the next one of time, words and quotes, or to the one before
+    SwitchMode(bool),
     CyclePreviousLength,
     CycleNextLength,
 }
@@ -132,6 +134,7 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::SetResultVariant(variant) => app.handler.handle_set_result(&mut *app, variant),
         Action::SetTime(secs) => app.handler.handle_set_time(&mut *app, secs as usize),
         Action::SetWords(count) => app.handler.handle_set_words(&mut *app, count as usize),
+        Action::SetQuote(length) => app.handler.handle_set_quote(&mut *app, length),
         Action::SetLanguage(lang) => app.handler.handle_set_language(&mut *app, lang),
         Action::SetAsciiArt(art) => app.handler.handle_set_ascii_art(&mut *app, art),
         Action::RandomizeTheme => app.handler.handle_randomize_theme(&mut *app),
@@ -150,7 +153,7 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::CopyResult => app.handler.handle_copy_result(&mut *app),
         Action::CyclePreviousResult => app.handler.handle_cycle_result(&mut *app, false),
         Action::CycleNextResult => app.handler.handle_cycle_result(&mut *app, true),
-        Action::SwitchMode => app.handler.handle_switch_mode(&mut *app),
+        Action::SwitchMode(is_next) => app.handler.handle_switch_mode(&mut *app, is_next),
         Action::CyclePreviousLength => app.handler.handle_cycle_length(&mut *app, false),
         Action::CycleNextLength => app.handler.handle_cycle_length(&mut *app, true),
         _ => Ok(()),

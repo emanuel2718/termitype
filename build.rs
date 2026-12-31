@@ -15,6 +15,9 @@ use std::{
 mod art;
 #[path = "src/common/colorscheme.rs"]
 mod colorscheme;
+#[allow(dead_code)]
+#[path = "src/common/quote.rs"]
+mod quote;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -24,12 +27,15 @@ fn main() -> Result<()> {
     println!("cargo:rerun-if-changed=src/common/colorscheme.rs");
     println!("cargo:rerun-if-changed=assets/themes");
     println!("cargo:rerun-if-changed=assets/languages");
+    println!("cargo:rerun-if-changed=src/common/quote.rs");
     println!("cargo:rerun-if-changed=assets/ascii");
+    println!("cargo:rerun-if-changed=assets/quotes");
 
     let mut code = String::new();
     bake_themes(&mut code)?;
     bake_languages(&mut code)?;
     bake_ascii(&mut code)?;
+    bake_quotes(&mut code)?;
 
     let out_dir = PathBuf::from(std::env::var("OUT_DIR")?);
     fs::write(out_dir.join("assets.rs"), code)?;
@@ -90,6 +96,17 @@ fn bake_languages(code: &mut String) -> Result<()> {
             return Err(format!("language {name}: not a list of words").into());
         }
         writeln!(code, "    ({name:?}, {:?}),", words.join("\n"))?;
+    }
+    writeln!(code, "];")?;
+    Ok(())
+}
+
+fn bake_quotes(code: &mut String) -> Result<()> {
+    writeln!(code, "static QUOTES: &[(&str, &str)] = &[")?;
+    for (name, quotes) in read_assets("quotes", ".txt")? {
+        let quotes = quotes.trim_end();
+        quote::check(quotes).map_err(|err| format!("quotes {name}: {err}"))?;
+        writeln!(code, "    ({name:?}, {quotes:?}),")?;
     }
     writeln!(code, "];")?;
     Ok(())

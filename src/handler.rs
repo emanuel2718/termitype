@@ -2,18 +2,18 @@ use crate::{
     actions::{self},
     app::App,
     ascii,
-    config::{self, Mode, Setting},
+    config::{self, Mode, ModeKind, Setting},
     error::AppError,
     leaderboard::{Leaderboard, LeaderboardMotion, SortColumn},
     log_error, log_warn,
     menu::{MenuContext, MenuMotion},
     modal::{Modal, ModalContext},
     notify_info,
+    quotes::QuoteLength,
     race::Opponent,
     share::{self, copy_to_clipboard},
     stats::FilterPart,
     theme,
-    tui::components::mode_bar,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
 
@@ -292,12 +292,30 @@ impl AppHandler {
         Ok(())
     }
 
-    pub fn handle_switch_mode(self, app: &mut App) -> Result<(), AppError> {
+    pub fn handle_set_quote(self, app: &mut App, length: QuoteLength) -> Result<(), AppError> {
+        app.config.change_mode(Mode::Quote(length))?;
+        Self::explain_language(app);
+        app.restart()
+    }
+
+    /// Somebody who chose a language wonders why the quote is in another one
+    fn explain_language(app: &App) {
+        let (wanted, language) = (app.config.current_language(), app.config.test_language());
+        if app.config.current_mode().kind() == ModeKind::Quote && !wanted.starts_with(&language) {
+            let wanted = wanted.replace('_', " ");
+            notify_info!(format!(
+                "no quotes in {wanted} yet, so here is one in {language}"
+            ));
+        }
+    }
+
+    pub fn handle_switch_mode(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
         if Self::has_own_words(app) {
             return Ok(());
         }
-        let mode = app.config.other_mode();
+        let mode = app.config.other_mode(is_next);
         app.config.change_mode(mode)?;
+        Self::explain_language(app);
         app.restart()
     }
 
@@ -307,17 +325,11 @@ impl AppHandler {
             return Ok(());
         }
         let mode = app.config.current_mode();
-        let lengths: Vec<usize> = mode_bar::values(mode).collect();
-        let current = lengths
-            .iter()
-            .position(|length| *length == mode.value())
-            .unwrap_or_default();
-        let step = if is_forward { 1 } else { lengths.len() - 1 };
-        let length = lengths[(current + step) % lengths.len()];
-        app.config.change_mode(match mode {
-            Mode::Time(_) => Mode::with_time(length),
-            Mode::Words(_) => Mode::with_words(length),
-        })?;
+        let choices = mode.choices();
+        let current = choices.iter().position(|choice| *choice == mode);
+        let step = if is_forward { 1 } else { choices.len() - 1 };
+        let mode = choices[(current.unwrap_or_default() + step) % choices.len()];
+        app.config.change_mode(mode)?;
         app.restart()
     }
 
@@ -332,6 +344,7 @@ impl AppHandler {
 
     pub fn handle_set_language(self, app: &mut App, lang: String) -> Result<(), AppError> {
         app.config.change_language(lang);
+        Self::explain_language(app);
         app.restart()?;
         Ok(())
     }

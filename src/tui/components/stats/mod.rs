@@ -326,6 +326,7 @@ fn describe_length((kind, value): Length) -> String {
     match kind {
         ModeKind::Time => format!("{value} sec"),
         ModeKind::Words => format!("{value} words"),
+        ModeKind::Quote => kind.describe(value),
     }
 }
 

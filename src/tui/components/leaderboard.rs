@@ -2,6 +2,7 @@ use crate::{
     actions::Action,
     app::App,
     common::{color::mix, strings::truncate_to_width},
+    config::ModeKind,
     db::{LeaderboardColumn, LeaderboardResult, SortOrder},
     input::InputContext,
     leaderboard::LeaderboardMotion,
@@ -89,7 +90,10 @@ const COLUMNS: [Column; 8] = [
         sort_by: LeaderboardColumn::ModeKind,
         width: 10,
         is_number: false,
-        show: |result| format!("{} {}", result.mode_kind.to_lowercase(), result.mode_value),
+        show: |result| {
+            let value = usize::try_from(result.mode_value).unwrap_or_default();
+            ModeKind::from_display(&result.mode_kind).describe(value)
+        },
     },
     Column {
         label: "language",

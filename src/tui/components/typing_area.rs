@@ -64,7 +64,7 @@ impl Progress {
         tracker.in_progress().then(|| Self {
             count: match tracker.mode {
                 Mode::Time(secs) => secs.saturating_sub(tracker.elapsed_time().as_secs() as usize),
-                Mode::Words(_) => tracker.completed_words(),
+                Mode::Words(_) | Mode::Quote(_) => tracker.completed_words(),
             },
             wpm: tracker.wpm(),
             standing: app.race.as_ref().map(|race| race.summary),
@@ -456,9 +456,10 @@ fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area:
     let language = if app.is_practice() {
         "missed words".to_string()
     } else {
-        app.config.current_language().to_lowercase()
+        app.config.test_language().to_lowercase()
     };
-    let end = put_str(canvas, area.x, area, &language, ink);
+    let about = app.quote_source().unwrap_or(&language);
+    let end = put_str(canvas, area.x, area, about, ink);
     let Some(race) = &app.race else {
         return end;
     };
@@ -494,7 +495,7 @@ fn render_progress(
     // for all of them, and if not then they are cut off.
     let _ = match app.tracker.mode {
         Mode::Time(secs) => write!(rest, "{count:<0$}", digits(secs)),
-        Mode::Words(_) => {
+        Mode::Words(_) | Mode::Quote(_) => {
             let total = app.tracker.words.len();
             let missing = digits(total).saturating_sub(digits(count));
             write!(rest, "{count}/{total}{:missing$}", "")
