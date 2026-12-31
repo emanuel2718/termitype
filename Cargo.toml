@@ -13,13 +13,25 @@ homepage = "https://github.com/emanuel2718/termitype"
 authors = ["Emanuel Ramirez <eramirez2718@gmail.com>"]
 
 include = [
-    "**/*.rs",
-    "Cargo.toml",
-    "LICENSE",
-    "assets/themes/**/*",
-    "assets/languages/**/*",
-    "assets/ascii/**/*",
-    "assets/quotes/**/*",
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/build.rs",
+    "/src/**/*.rs",
+    "/tests/**/*.rs",
+    "/benches/**/*.rs",
+    "/examples/**/*.rs",
+    "/assets/themes/**/*",
+    "/assets/languages/**/*",
+    "/assets/ascii/**/*",
+    "/assets/quotes/**/*",
+    "/docs/ascii-art.md",
+    "/docs/command-palette.md",
+    "/docs/config.md",
+    "/docs/monkeytype-rules.md",
+    "/docs/performance.md",
+    "/docs/quotes.md",
+    "/docs/replays.md",
 ]
 
 [features]

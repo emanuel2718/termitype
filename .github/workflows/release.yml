@@ -97,10 +97,11 @@ jobs:
           binary_name="termitype${{ matrix.binary_extension }}"
           archive_name="termitype-${{ inputs.tag_name || 'test' }}-${{ matrix.target }}"
 
-          mkdir -p "$archive_name"
+          mkdir -p "$archive_name/docs"
           cp "target/${{ matrix.target }}/release/$binary_name" "$archive_name/"
           cp README.md "$archive_name/"
           cp LICENSE "$archive_name/"
+          cp docs/{ascii-art,command-palette,config,monkeytype-rules,performance,quotes,replays}.md "$archive_name/docs/"
 
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             7z a "$archive_name.zip" "$archive_name"
