@@ -95,10 +95,10 @@ all of them.
 |                      | `menu`          | `esc`                                              | Open the menu                 |
 |                      | `commands`      | `ctrl+p`                                           | Search for a command          |
 |                      | `race`          | `ctrl+r`                                           | Choose who to race            |
-|                      | `shorter`       | `left`                                             | Shorter test                  |
-|                      | `longer`        | `right`                                            | Longer test                   |
-|                      | `previous_mode` | `up`                                               | Previous kind of test         |
-|                      | `next_mode`     | `down`                                             | Next kind of test             |
+|                      | `previous_mode` | `left`                                             | Previous kind of test         |
+|                      | `next_mode`     | `right`                                            | Next kind of test             |
+|                      | `longer`        | `up`                                               | Longer test                   |
+|                      | `shorter`       | `down`                                             | Shorter test                  |
 |                      | `delete_word`   | `ctrl+backspace` `alt+backspace` `ctrl+w` `ctrl+h` | Delete the word               |
 | `[keys.results]`     | `repeat`        | `r` `R`                                            | Repeat the test               |
 |                      | `practice`      | `p`                                                | Practice missed words         |

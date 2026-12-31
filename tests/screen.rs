@@ -1376,6 +1376,9 @@ fn the_footer_is_gone_while_typing() {
         terminal.render();
         let before = labels.map(|label| find(&terminal, label));
         assert!(before.iter().all(Option::is_some), "{size:?}");
+        let (mode, row) = find(&terminal, "←→ mode").unwrap();
+        let (length, other_row) = find(&terminal, "↑↓ length").unwrap();
+        assert!(mode < length && row == other_row, "{size:?}");
         terminal.type_str("hell");
         terminal.render();
         assert_eq!(labels.map(|label| find(&terminal, label)), [None; 3]);

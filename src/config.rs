@@ -182,11 +182,11 @@ impl Mode {
         self.usual_ones().contains(&self)
     }
 
-    /// The usual ones of the same kind, and this one if it is not one of them
+    /// The usual lengths and the current one, in increasing order.
     pub fn choices(self) -> Vec<Self> {
         let mut choices = self.usual_ones();
-        if !choices.contains(&self) {
-            choices.push(self);
+        if let Err(index) = choices.binary_search_by_key(&self.value(), Mode::value) {
+            choices.insert(index, self);
         }
         choices
     }

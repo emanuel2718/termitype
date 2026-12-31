@@ -42,12 +42,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 fn hints(app: &App) -> Vec<Hint> {
     if !app.tracker.is_complete() {
         let hint = |actions: &[Action], label| Hint::new(InputContext::Idle, actions, label);
-        let lengths = [Action::CyclePreviousLength, Action::CycleNextLength];
+        let lengths = [Action::CycleNextLength, Action::CyclePreviousLength];
         return vec![
             hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
             hint(&[Action::Restart], "restart"),
-            hint(&lengths, "length"),
             hint(&[false, true].map(Action::SwitchMode), "mode"),
+            hint(&lengths, "length"),
         ];
     }
     let hint = |actions: &[Action], label| Hint::new(InputContext::Completed, actions, label);

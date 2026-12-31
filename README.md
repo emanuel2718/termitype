@@ -59,7 +59,8 @@ The test starts when you start typing. The main keys are:
 | ------------------- | -------------------------------------------- |
 | `tab`               | Next test                                    |
 | `esc`               | Menu, with all settings                      |
-| `←` `→` and `↑` `↓` | Before a test: its length, and its kind      |
+| `←` `→`             | Switch modes before a test                   |
+| `↑` `↓`             | Change the length before a test              |
 | `ctrl+p`            | [Find anything](docs/command-palette.md)     |
 | `ctrl+s`            | Your stats                                   |
 | `ctrl+t`            | A random theme                               |
@@ -94,8 +95,8 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `esc`                                         | Open the menu                           |
 |                  | `ctrl+p`                                      | Search for a command or theme           |
 |                  | `ctrl+r`                                      | Choose who to race against              |
-| Before a test    | `←` `→`                                       | Shorter or longer test                  |
-|                  | `↑` `↓`                                       | Switch between time, words and quotes   |
+| Before a test    | `←` `→`                                       | Switch between time, words and quotes   |
+|                  | `↑` `↓`                                       | Increase or decrease the test length    |
 | During a test    | `ctrl+backspace`, `alt+backspace` or `ctrl+w` | Delete the word                         |
 | Results          | `r`                                           | Repeat the test                         |
 |                  | `p`                                           | Practice the words you missed           |
@@ -119,7 +120,10 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `ctrl+w` `ctrl+u`                             | Delete a word or the search             |
 |                  | `esc`                                         | Go back or close                        |
 
-You can [change most of them](docs/config.md#keys), and `Keys` in the menu shows the ones that you have now.
+Modes wrap around. Lengths stop at either end of the list. For quotes, `↑` steps from `any` to `short`,
+then `medium` and `long`.
+
+You can [change most keys](docs/config.md#keys), and `Keys` in the menu shows the ones that you have now.
 
 The mouse does nothing. To select text with it, hold `shift` (some terminals use `alt` or `fn`).
 

@@ -247,10 +247,10 @@ static SECTIONS: [Section; 7] = [
         binding("menu", "esc", "Open the menu", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Root))]),
         binding("commands", "ctrl+p", "Search for a command", &[(TEST_AND_RESULTS, Action::CommandPaletteOpen)]),
         binding("race", "ctrl+r", "Choose who to race", &[(TEST_AND_RESULTS, Action::MenuOpen(MenuContext::Race))]),
-        binding("shorter", "left", "Shorter test", &[(&[Idle], Action::CyclePreviousLength)]),
-        binding("longer", "right", "Longer test", &[(&[Idle], Action::CycleNextLength)]),
-        binding("previous_mode", "up", "Previous kind of test", &[(&[Idle], Action::SwitchMode(false))]),
-        binding("next_mode", "down", "Next kind of test", &[(&[Idle], Action::SwitchMode(true))]),
+        binding("previous_mode", "left", "Previous kind of test", &[(&[Idle], Action::SwitchMode(false))]),
+        binding("next_mode", "right", "Next kind of test", &[(&[Idle], Action::SwitchMode(true))]),
+        binding("longer", "up", "Longer test", &[(&[Idle], Action::CycleNextLength)]),
+        binding("shorter", "down", "Shorter test", &[(&[Idle], Action::CyclePreviousLength)]),
         // most terminals send ctrl+h for ctrl+backspace
         binding("delete_word", "ctrl+backspace alt+backspace ctrl+w ctrl+h", "Delete the word", &[(&[Typing], Action::BackspaceWord)]),
     ]},
@@ -748,10 +748,10 @@ mod tests {
     #[test]
     fn test_hints() {
         let map = KeyMap::new(&UserKeys::default());
-        let lengths = [Action::CyclePreviousLength, Action::CycleNextLength];
-        assert_eq!(map.hint(Idle, &lengths), "←→");
         let modes = [false, true].map(Action::SwitchMode);
-        assert_eq!(map.hint(Idle, &modes), "↑↓");
+        assert_eq!(map.hint(Idle, &modes), "←→");
+        let lengths = [Action::CycleNextLength, Action::CyclePreviousLength];
+        assert_eq!(map.hint(Idle, &lengths), "↑↓");
         assert_eq!(map.hint(Idle, &[Action::Restart]), "tab");
         assert_eq!(map.hint(Stats, &[Action::LeaderboardToggle]), "ctrl+l");
         let ends = [LeaderboardMotion::Home, LeaderboardMotion::End];

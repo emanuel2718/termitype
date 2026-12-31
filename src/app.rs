@@ -949,31 +949,70 @@ mod tests {
 
     #[test]
     fn test_arrows_choose_the_test_until_it_starts() {
-        let mut input = Input::new();
         let mut app = App::new(&Config::default());
         app.config.change_mode(Mode::with_time(30)).unwrap();
         app.restart().unwrap();
         for (key, expected) in [
-            (KeyCode::Right, Mode::with_time(60)),
-            (KeyCode::Right, Mode::with_time(120)),
-            (KeyCode::Right, Mode::with_time(15)),
-            (KeyCode::Left, Mode::with_time(120)),
-            (KeyCode::Down, Mode::with_default_words()),
-            (KeyCode::Down, Mode::Quote(QuoteLength::Any)),
-            (KeyCode::Right, Mode::Quote(QuoteLength::Short)),
-            (KeyCode::Up, Mode::with_default_words()),
-            // it is as long as before
-            (KeyCode::Up, Mode::with_time(120)),
-            // a key of the test starts it, and from then on arrows must not throw it away
-            (KeyCode::Char('a'), Mode::with_time(120)),
-            (KeyCode::Right, Mode::with_time(120)),
-            (KeyCode::Up, Mode::with_time(120)),
+            (KeyCode::Up, Mode::Time(60)),
+            (KeyCode::Right, Mode::with_default_words()),
+            (KeyCode::Down, Mode::Words(25)),
+            (KeyCode::Right, Mode::Quote(QuoteLength::Any)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Short)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Medium)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Long)),
+            (KeyCode::Down, Mode::Quote(QuoteLength::Medium)),
+            // Modes wrap in both directions and remember their own lengths.
+            (KeyCode::Right, Mode::Time(60)),
+            (KeyCode::Left, Mode::Quote(QuoteLength::Medium)),
+            (KeyCode::Left, Mode::Words(25)),
+            (KeyCode::Left, Mode::Time(60)),
         ] {
-            let event = KeyEvent::new(key, KeyModifiers::NONE);
-            handle_key_event(&mut input, &mut app, event).unwrap();
+            press(&mut app, key);
             assert_eq!(app.config.current_mode(), expected, "{key}");
         }
+        press(&mut app, KeyCode::Char('a'));
+        for key in [KeyCode::Right, KeyCode::Left, KeyCode::Up, KeyCode::Down] {
+            press(&mut app, key);
+            assert_eq!(app.config.current_mode(), Mode::Time(60));
+        }
         assert!(app.tracker.is_typing());
+    }
+
+    #[test]
+    fn test_length_limits_keep_the_same_text() {
+        let mut app = App::new(&Config::default());
+        for (key, mode) in [
+            (KeyCode::Down, Mode::Time(15)),
+            (KeyCode::Up, Mode::Time(120)),
+            (KeyCode::Down, Mode::Words(10)),
+            (KeyCode::Up, Mode::Words(100)),
+            (KeyCode::Down, Mode::Quote(QuoteLength::Any)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Long)),
+        ] {
+            app.config.change_mode(mode).unwrap();
+            app.restart().unwrap();
+            let id = app.test_id();
+            press(&mut app, key);
+            assert_eq!(app.test_id(), id, "{mode:?}");
+            assert_eq!(app.config.current_mode(), mode);
+        }
+    }
+
+    #[test]
+    fn test_arrows_from_custom_lengths() {
+        let mut app = App::new(&Config::default());
+        for (mode, shorter, longer) in [
+            (Mode::Time(45), Mode::Time(30), Mode::Time(60)),
+            (Mode::Words(5), Mode::Words(5), Mode::Words(10)),
+            (Mode::Words(200), Mode::Words(100), Mode::Words(200)),
+        ] {
+            for (key, expected) in [(KeyCode::Down, shorter), (KeyCode::Up, longer)] {
+                app.config.change_mode(mode).unwrap();
+                app.restart().unwrap();
+                press(&mut app, key);
+                assert_eq!(app.config.current_mode(), expected, "{mode:?} {key}");
+            }
+        }
     }
 
     #[test]

@@ -390,16 +390,21 @@ impl AppHandler {
         app.restart()
     }
 
-    /// Goes to the next or the previous one of the usual lengths of a test, and around at the end
-    pub fn handle_cycle_length(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
+    /// At either limit, keep the current text as well as the length.
+    pub fn handle_cycle_length(self, app: &mut App, longer: bool) -> Result<(), AppError> {
         if Self::has_own_words(app) {
             return Ok(());
         }
         let mode = app.config.current_mode();
-        let choices = mode.choices();
-        let current = choices.iter().position(|choice| *choice == mode);
-        let step = if is_forward { 1 } else { choices.len() - 1 };
-        let mode = choices[(current.unwrap_or_default() + step) % choices.len()];
+        let mut choices = mode.choices().into_iter();
+        let next = if longer {
+            choices.find(|choice| choice.value() > mode.value())
+        } else {
+            choices.rfind(|choice| choice.value() < mode.value())
+        };
+        let Some(mode) = next else {
+            return Ok(());
+        };
         app.config.change_mode(mode)?;
         app.restart()
     }
