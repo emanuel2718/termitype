@@ -47,8 +47,8 @@ settings are taken over. The file is read once, at the start.
 | `save_results`  | `true` or `false`                                                                               | `true`                        |
 | `save_replays`  | `true` or `false`, see [Replays](replays.md)                                                    | `true`                        |
 
-`termitype --reset` deletes your results and starts with a new file. The old one is kept as
-`config.toml.bak`.
+`termitype --reset`, or `Reset everything` in the options, deletes your results and starts with a new file. It asks
+first. The old file is kept as `config.toml.bak`.
 
 ## Keys
 

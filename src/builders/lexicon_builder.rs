@@ -431,6 +431,15 @@ impl LexiconBuilder {
     }
 
     /// Returns the list of available languages.
+    /// The name as it is in the list, no matter how it is written
+    pub fn find_language(name: &str) -> Option<&'static str> {
+        let name = name.trim().to_lowercase().replace([' ', '-'], "_");
+        let mut languages = Self::available_languages().iter();
+        languages
+            .find(|language| language.to_lowercase() == name)
+            .map(String::as_str)
+    }
+
     pub fn available_languages() -> &'static [String] {
         static LANGUAGES: OnceLock<Vec<String>> = OnceLock::new();
         LANGUAGES.get_or_init(assets::list_languages)

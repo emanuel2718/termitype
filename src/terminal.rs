@@ -260,6 +260,11 @@ mod unix {
                         self.is_pasting = false;
                         return None;
                     }
+                    // the space between the last word of a line and the next one
+                    b'\r' | b'\n' | b'\t' => {
+                        self.start += 1;
+                        return Some('\n');
+                    }
                     byte if byte.is_ascii_control() => self.start += 1,
                     _ => match decode(rest) {
                         Decoded::Event(length, event) => {
@@ -431,7 +436,7 @@ mod tests {
     fn test_pasting_is_not_typing() {
         let key = |chr| Event::Key(KeyCode::Char(chr).into());
         let mut expected = vec![key('a')];
-        expected.extend("one ñ日[A".chars().map(Event::Pasted));
+        expected.extend("one\n\n ñ日[A".chars().map(Event::Pasted));
         expected.push(key('b'));
         let bytes = "a\x1b[200~one\r\t \x1bñ日\x1b[A\x1b[201~b".as_bytes();
         for split in 1..=bytes.len() {

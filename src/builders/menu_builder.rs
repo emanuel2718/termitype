@@ -1,12 +1,13 @@
 use crate::actions::Action;
 use crate::ascii;
-use crate::config::{Config, Setting};
+use crate::config::{Config, Mode, Setting};
 use crate::keymap::keymap;
-use crate::menu::{MenuContent, MenuContext, MenuItem, MenuVisualizer};
+use crate::menu::{MenuAction, MenuContent, MenuContext, MenuItem, MenuVisualizer};
 use crate::modal::ModalContext;
 use crate::quotes::QuoteLength;
 use crate::race::Opponent;
 use crate::theme;
+use crate::variants::ResultsVariant;
 
 pub struct MenuBuilder {
     title: String,
@@ -41,6 +42,19 @@ impl MenuBuilder {
             self.visualizer,
             self.is_informational,
         )
+    }
+
+    /// Starts at what is in use, so that enter changes nothing
+    fn build_at_current(self, config: &Config) -> MenuContent {
+        let mut menu = self.build();
+        let mut items = menu.items("").into_iter();
+        let current = items.position(
+            |item| matches!(&item.action, MenuAction::Action(action) if is_current(config, action)),
+        );
+        if let Some(idx) = current {
+            menu.set_current_index(idx);
+        }
+        menu
     }
 
     pub fn action<S: Into<String>>(mut self, label: S, action: Action) -> Self {
@@ -119,6 +133,29 @@ impl MenuBuilder {
     }
 }
 
+/// Whether this would change nothing
+pub fn is_current(config: &Config, action: &Action) -> bool {
+    let mode = config.current_mode();
+    let has_own_words = config.has_own_words();
+    // a length that is not in the menu
+    let is_custom = !has_own_words && !mode.is_usual();
+    match action {
+        Action::SetTime(secs) => mode == Mode::Time(usize::from(*secs)),
+        Action::SetWords(count) => !has_own_words && mode == Mode::Words(usize::from(*count)),
+        Action::SetQuote(length) => mode == Mode::Quote(*length),
+        Action::ModalOpen(ModalContext::CustomTime) => is_custom && mode.is_time_mode(),
+        Action::ModalOpen(ModalContext::CustomWordCount) => is_custom && mode.is_words_mode(),
+        Action::ModalOpen(ModalContext::OwnWords) => has_own_words,
+        Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
+        Action::SetLanguage(language) => config.current_language() == *language,
+        Action::SetLineCount(count) => config.current_line_count() == *count,
+        Action::SetCursorVariant(variant) => config.current_cursor_variant() == *variant,
+        Action::SetResultVariant(variant) => config.current_results_variant() == *variant,
+        Action::SetAsciiArt(art) => config.current_ascii_art() == *art,
+        _ => false,
+    }
+}
+
 pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent {
     match ctx {
         MenuContext::Root => build_root_menu(config),
@@ -130,8 +167,8 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::Language => build_language_menu(config),
         MenuContext::Cursor => build_cursor_menu(config),
         MenuContext::VisibleLines => build_visible_lines_menu(config),
+        MenuContext::Results => build_results_menu(config),
         MenuContext::Ascii => build_ascii_menu(config),
-        MenuContext::Leaderboard => build_leaderboard_menu(config),
         MenuContext::Race => build_race_menu(config),
         MenuContext::Keys => build_keys_menu(config),
         MenuContext::About => build_about_menu(config),
@@ -149,6 +186,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
         .submenu("Language", MenuContext::Language).shortcut('L').description("Select language")
         .submenu("Options", MenuContext::Options).shortcut('o').description("Configure typing preferences")
         .submenu("Theme", MenuContext::Themes).shortcut('T').description("Available Themes")
+        .submenu("Results", MenuContext::Results).shortcut('R').description("What the results look like")
         .submenu("Ascii Art", MenuContext::Ascii).shortcut('a').description("View ASCII Arts")
         .submenu("Lines", MenuContext::VisibleLines).shortcut('n').description("Visible Lines")
         .submenu("Cursor", MenuContext::Cursor).shortcut('c').description("Available Cursors")
@@ -172,6 +210,8 @@ fn build_options_menu(_config: &Config) -> MenuContent {
         .action("Show hostname (Neofetch results)", Action::Toggle(Setting::ShowHostname)).shortcut('h').description("Hostname (neofetch)").tag("option")
         .action("Save results", Action::Toggle(Setting::SaveResults)).shortcut('r').description("Save Results").tag("option")
         .action("Save replays", Action::Toggle(Setting::SaveReplays)).shortcut('R').description("Save Replays").tag("option")
+        .action("Delete all replays", Action::ModalOpen(ModalContext::DeleteReplays)).shortcut('d').description("Delete all replays").tag("data")
+        .action("Reset everything", Action::ModalOpen(ModalContext::Reset)).shortcut('x').description("Reset everything").tag("data")
         .build()
 }
 
@@ -196,6 +236,8 @@ fn build_cmd_palette_options_menu(_config: &Config) -> MenuContent {
         .action("Disable Result Saving", Action::Disable(Setting::SaveResults)).description("Disable Result Saving").tag("option")
         .action("Enable Replays", Action::Enable(Setting::SaveReplays)).description("Enable Replays").tag("option")
         .action("Disable Replays", Action::Disable(Setting::SaveReplays)).description("Disable Replays").tag("option")
+        .action("Delete all replays", Action::ModalOpen(ModalContext::DeleteReplays)).description("Delete all replays").tag("data")
+        .action("Reset everything", Action::ModalOpen(ModalContext::Reset)).description("Reset everything").tag("data")
         .build()
 }
 
@@ -221,28 +263,29 @@ fn build_themes_menu(_config: &Config) -> MenuContent {
 }
 
 #[rustfmt::skip]
-fn build_time_menu(_config: &Config) -> MenuContent {
+fn build_time_menu(config: &Config) -> MenuContent {
     MenuBuilder::new("Select Time", MenuContext::Time)
         .action("15", Action::SetTime(15)).description("15 seconds").tag("time").close_on_select()
         .action("30", Action::SetTime(30)).description("30 seconds").tag("time").close_on_select()
         .action("60", Action::SetTime(60)).description("60 seconds").tag("time").close_on_select()
         .action("120", Action::SetTime(120)).description("120 seconds").tag("time").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomTime)).shortcut('c').description("Custom time").tag("time")
-        .build()
+        .build_at_current(config)
 }
 
 #[rustfmt::skip]
-fn build_words_menu(_config: &Config) -> MenuContent {
+fn build_words_menu(config: &Config) -> MenuContent {
     MenuBuilder::new("Select Words", MenuContext::Words)
         .action("10", Action::SetWords(10)).description("10 words").tag("words").close_on_select()
         .action("25", Action::SetWords(25)).description("25 words").tag("words").close_on_select()
         .action("50", Action::SetWords(50)).description("50 words").tag("words").close_on_select()
         .action("100", Action::SetWords(100)).description("100 words").tag("words").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomWordCount)).shortcut('c').description("Custom word count").tag("words")
-        .build()
+        .action("Your own", Action::ModalOpen(ModalContext::OwnWords)).shortcut('o').description("Your own words").tag("words")
+        .build_at_current(config)
 }
 
-fn build_quote_menu(_config: &Config) -> MenuContent {
+fn build_quote_menu(config: &Config) -> MenuContent {
     let mut builder = MenuBuilder::new("Select Quote", MenuContext::Quote);
     for length in QuoteLength::ALL {
         builder = builder
@@ -254,7 +297,7 @@ fn build_quote_menu(_config: &Config) -> MenuContent {
             .tag("quote")
             .close_on_select();
     }
-    builder.build()
+    builder.build_at_current(config)
 }
 
 fn build_language_menu(config: &Config) -> MenuContent {
@@ -268,16 +311,7 @@ fn build_language_menu(config: &Config) -> MenuContent {
             .tag("language")
             .close_on_select();
     }
-    let mut menu = builder.build();
-
-    if let Some(idx) = languages
-        .iter()
-        .position(|lang| lang.clone() == config.current_language())
-    {
-        menu.set_current_index(idx);
-    }
-
-    menu
+    builder.build_at_current(config)
 }
 
 fn build_cursor_menu(config: &Config) -> MenuContent {
@@ -295,33 +329,32 @@ fn build_cursor_menu(config: &Config) -> MenuContent {
             .close_on_select();
     }
 
-    let mut menu = builder.build();
-
-    let current_variant = config.current_cursor_variant();
-    if let Some(idx) = variants.iter().position(|&v| v == current_variant) {
-        menu.set_current_index(idx);
-    }
-
-    menu
+    builder.build_at_current(config)
 }
 
 #[rustfmt::skip]
 fn build_visible_lines_menu(config: &Config) -> MenuContent {
     let builder = MenuBuilder::new("Select Line Count", MenuContext::VisibleLines)
-        .action("1", Action::SetLineCount(1)).shortcut('1').description("1 visible lines").tag("line count").close_on_select()
+        .action("1", Action::SetLineCount(1)).shortcut('1').description("1 visible line").tag("line count").close_on_select()
         .action("2", Action::SetLineCount(2)).shortcut('2').description("2 visible lines").tag("line count").close_on_select()
         .action("3", Action::SetLineCount(3)).shortcut('3').description("3 visible lines").tag("line count").close_on_select()
         .action("4", Action::SetLineCount(4)).shortcut('4').description("4 visible lines").tag("line count").close_on_select()
         .action("5", Action::SetLineCount(5)).shortcut('5').description("5 visible lines").tag("line count").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomLineCount)).shortcut('c').description("Custom line count").tag("line count");
 
-    let mut menu = builder.build();
-    let current_line_count = config.current_line_count();
-    if let Some(idx) = [1, 2, 3, 4, 5].iter().position(|count| *count == current_line_count) {
-        menu.set_current_index(idx);
+    builder.build_at_current(config)
+}
 
+fn build_results_menu(config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Select Results", MenuContext::Results);
+    for &variant in ResultsVariant::all() {
+        builder = builder
+            .action(variant.label(), Action::SetResultVariant(variant))
+            .description(format!("{} results", variant.label()))
+            .tag("results")
+            .close_on_select();
     }
-    menu
+    builder.build_at_current(config)
 }
 
 fn build_ascii_menu(config: &Config) -> MenuContent {
@@ -336,12 +369,7 @@ fn build_ascii_menu(config: &Config) -> MenuContent {
             .preivew()
             .close_on_select();
     }
-    let mut menu = builder.build();
-    let current_art = config.current_ascii_art();
-    if let Some(idx) = arts.iter().position(|art| *art == current_art) {
-        menu.set_current_index(idx);
-    }
-    menu
+    builder.build_at_current(config)
 }
 
 fn build_race_menu(config: &Config) -> MenuContent {
@@ -353,29 +381,23 @@ fn build_race_menu(config: &Config) -> MenuContent {
             .tag("race")
             .close_on_select();
     }
-    let mut menu = builder.build();
-    let current = config.current_opponent();
-    if let Some(idx) = Opponent::all().position(|opponent| opponent == current) {
-        menu.set_current_index(idx);
-    }
-    menu
+    builder.build_at_current(config)
 }
 
-fn build_stats_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Stats", MenuContext::Root)
-        .action("Stats", Action::StatsToggle)
-        .tag("stats")
-        .description("Open stats")
-        .close_on_select()
-        .build()
-}
-
-fn build_leaderboard_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Leaderboard", MenuContext::Leaderboard)
-        .action("Leaderboard", Action::LeaderboardOpen)
-        .shortcut('l')
-        .tag("leaderboard")
-        .description("Open leaderboard")
+/// What the command palette has besides the menus
+#[rustfmt::skip]
+fn build_commands(_config: &Config) -> MenuContent {
+    MenuBuilder::new("Commands", MenuContext::Root)
+        .action("Leaderboard", Action::LeaderboardOpen).description("Open leaderboard").tag("leaderboard")
+        .action("Stats", Action::StatsToggle).description("Open stats").tag("stats")
+        .action("Next test", Action::Restart).description("Next test").tag("test")
+        .action("Repeat", Action::Redo).description("Repeat the test").tag("test")
+        .action("Practice", Action::PracticeMissedWords).description("Practice missed words").tag("test")
+        .action("Copy", Action::CopyResult).description("Copy the result").tag("test")
+        .action("Random theme", Action::RandomizeTheme).description("Random theme").tag("theme")
+        .action("Keys", Action::MenuOpen(MenuContext::Keys)).description("All keys").tag("help")
+        .action("About", Action::MenuOpen(MenuContext::About)).description("About termitype").tag("help")
+        .action("Exit", Action::ModalOpen(ModalContext::ExitConfirmation)).description("Exit termitype").tag("exit")
         .build()
 }
 
@@ -418,12 +440,12 @@ fn build_cmd_palette(config: &Config) -> MenuContent {
         build_language_menu,
         build_cmd_palette_options_menu,
         build_themes_menu,
+        build_results_menu,
         build_ascii_menu,
         build_visible_lines_menu,
         build_cursor_menu,
-        build_leaderboard_menu,
-        build_stats_menu,
         build_race_menu,
+        build_commands,
     ];
 
     let mut builder = MenuBuilder::new("Command Palette", MenuContext::CommandPalette);
@@ -453,6 +475,59 @@ mod tests {
             content_from_ctx.current_index(),
             root_content.current_index()
         );
+    }
+
+    /// Whatever the menu can do, the palette has to find
+    #[test]
+    fn test_the_palette_has_everything() {
+        fn collect(menu: &MenuContent, config: &Config, actions: &mut Vec<Action>) {
+            for item in menu.items("") {
+                match &item.action {
+                    MenuAction::Action(Action::Toggle(setting)) => actions.extend([
+                        Action::Enable(setting.clone()),
+                        Action::Disable(setting.clone()),
+                    ]),
+                    MenuAction::Action(action) => actions.push(action.clone()),
+                    MenuAction::SubMenu(ctx) => {
+                        let menu = build_menu_from_context(ctx.clone(), config);
+                        if menu.is_informational {
+                            actions.push(Action::MenuOpen(ctx.clone()));
+                        }
+                        collect(&menu, config, actions);
+                    }
+                    MenuAction::Info(..) => {}
+                }
+            }
+        }
+        let config = Config::default();
+        let mut expected = Vec::new();
+        collect(&build_root_menu(&config), &config, &mut expected);
+        let mut found = Vec::new();
+        collect(&build_cmd_palette(&config), &config, &mut found);
+        assert!(expected.len() > 100);
+        for action in expected {
+            assert!(found.contains(&action), "{action:?}");
+        }
+    }
+
+    #[test]
+    fn test_menus_start_at_what_is_in_use() {
+        let mut config = Config::default();
+        let name = |ctx, config: &Config| {
+            let menu = build_menu_from_context(ctx, config);
+            menu.current_item().unwrap().name().to_string()
+        };
+        config.change_mode(Mode::with_time(60)).unwrap();
+        assert_eq!(name(MenuContext::Time, &config), "60");
+        config.change_mode(Mode::with_time(45)).unwrap();
+        assert_eq!(name(MenuContext::Time, &config), "Custom");
+        config.change_mode(Mode::Quote(QuoteLength::Short)).unwrap();
+        assert_eq!(name(MenuContext::Quote, &config), "short");
+        config.change_results_variant(ResultsVariant::Minimal);
+        assert_eq!(name(MenuContext::Results, &config), "Minimal");
+        // ten words of your own are something else than ten random ones
+        config.use_own_words("a b c d e f g h i j".to_string());
+        assert_eq!(name(MenuContext::Words, &config), "Your own");
     }
 
     /// Keys that move around in the menu come first, so such a shortcut would do nothing

@@ -49,6 +49,14 @@ fn name_for_speed(names: impl Iterator<Item = String>, wpm: f64) -> Option<Strin
     speeds.max().map(|(_, name)| name)
 }
 
+/// The name as it is in the list, no matter how it is written
+pub fn find_ascii(name: &str) -> Option<String> {
+    let names = list_ascii();
+    let is_similar = |other: &&String| other.to_lowercase() == name.to_lowercase();
+    let exact = names.iter().find(|other| *other == name);
+    exact.or_else(|| names.iter().find(is_similar)).cloned()
+}
+
 /// An art as it is in the menu, where there is no result. So for `BY_SPEED` this is the one to aim for
 pub fn get_preview(name: &str) -> Option<Picture<'static>> {
     art_for(name, f64::INFINITY)

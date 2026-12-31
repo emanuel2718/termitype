@@ -1,17 +1,22 @@
 use crate::{
+    cli::{Cli, Listing},
     config::Config,
     db::{delete_replays, reset_database},
+    keymap::KeyMap,
     persistence::reset_persistence,
     settings::{CONFIG_FILE, SettingsFile},
 };
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use crossterm::{
     cursor::{SetCursorStyle, Show},
     execute,
     style::{Print, ResetColor},
     terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
 };
-use std::io::{self, Write};
+use std::{
+    io::{self, IsTerminal, Write},
+    path::Path,
+};
 
 pub mod actions;
 pub mod app;
@@ -56,15 +61,34 @@ pub mod prelude {
 
 pub fn start() -> anyhow::Result<()> {
     // `--help` and `--version` end here and leave no files behind
-    let args = cli::Cli::parse();
+    let args = parse_args();
     args.validate().map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(listing) = args.list {
+        let keys = match listing {
+            Listing::Keys => SettingsFile::new().read(),
+            _ => None,
+        };
+        let keys = KeyMap::new(&keys.unwrap_or_default().keys);
+        let mut output = io::stdout().lock();
+        for line in listing.lines(&keys) {
+            // whoever reads it may have seen enough, `head` for example
+            if writeln!(output, "{line}").is_err() {
+                break;
+            }
+        }
+        return Ok(());
+    }
     logger::init()?;
 
     if args.reset {
-        reset_database()?;
+        if !args.yes && !confirm_reset()? {
+            println!("Nothing was deleted.");
+            return Ok(());
+        }
+        let count = reset_database()?;
         reset_persistence()?;
-        SettingsFile::new().retire()?;
-        println!("[ OK ] Successfully reset termitype back to default state.");
+        let backup = SettingsFile::new().retire()?;
+        println!("[ OK ] {}", describe_reset(count, backup.as_deref()));
         return Ok(());
     }
     if args.delete_replays {
@@ -91,9 +115,9 @@ pub fn start() -> anyhow::Result<()> {
     let guard = TerminalGuard::new(&config)?;
     let result = app::run(&mut terminal::output()?, &config);
     drop(guard);
-    let result = result.map(|unsaved| {
-        if let Some(reason) = unsaved {
-            eprintln!("Your settings were not saved to {CONFIG_FILE}: {reason}");
+    let result = result.map(|farewell| {
+        if let Some(text) = farewell {
+            eprintln!("{text}");
         }
     });
     if let Some(signal) = terminal::stopped_by() {
@@ -101,6 +125,38 @@ pub fn start() -> anyhow::Result<()> {
         std::process::exit(128 + signal);
     }
     result
+}
+
+fn parse_args() -> Cli {
+    let mut command = Cli::command();
+    if let Some(path) = SettingsFile::new().shown_path() {
+        command = command.after_help(format!("Your settings and keys are in {path}"));
+    }
+    Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|err| err.exit())
+}
+
+/// Nobody gets the results back, so this is not for those who only wanted other settings
+fn confirm_reset() -> anyhow::Result<bool> {
+    if !io::stdin().is_terminal() {
+        anyhow::bail!("`--reset` deletes all of your results. Add `--yes` if that is fine");
+    }
+    print!("This deletes all of your results, replays and settings. Go on? [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(["y", "yes"].contains(&answer.trim().to_lowercase().as_str()))
+}
+
+fn describe_reset(results: usize, backup: Option<&Path>) -> String {
+    let results = match results {
+        1 => "1 result".to_string(),
+        count => format!("{count} results"),
+    };
+    let mut text = format!("Deleted {results}, all replays and the settings.");
+    if let Some(path) = backup {
+        text.push_str(&format!(" The old settings are in {}", path.display()));
+    }
+    text
 }
 
 /// Asks for clicks and the wheel, which then do nothing. Most terminals send arrow keys for the wheel

@@ -231,7 +231,8 @@ impl Persistence {
     /// # Errors
     /// Returns an error if saving fails.
     pub fn flush(&mut self) -> AppResult<()> {
-        if self.dirty {
+        // without a path nothing is ever saved, which is what tests want
+        if self.dirty && !self.path.as_os_str().is_empty() {
             self.save()?;
         }
         Ok(())

@@ -4,6 +4,7 @@ use crate::{
     actions::Action,
     app::App,
     ascii,
+    builders::menu_builder::is_current,
     common::color::mix,
     config::{Config, Mode},
     input::InputContext,
@@ -320,6 +321,7 @@ fn current_value(config: &Config, ctx: &MenuContext) -> String {
             value.to_string()
         }
         (MenuContext::Quote, Mode::Quote(length)) => length.name().to_string(),
+        (MenuContext::Results, _) => config.current_results_variant().value().to_string(),
         (MenuContext::Race, _) => config.current_opponent().name().to_string(),
         (MenuContext::Language, _) => config.current_language().to_lowercase(),
         (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
@@ -327,20 +329,6 @@ fn current_value(config: &Config, ctx: &MenuContext) -> String {
         (MenuContext::VisibleLines, _) => config.current_line_count().to_string(),
         (MenuContext::Cursor, _) => config.current_cursor_variant().label().to_lowercase(),
         _ => String::new(),
-    }
-}
-
-fn is_current(config: &Config, action: &Action) -> bool {
-    match action {
-        Action::SetTime(secs) => config.current_mode() == Mode::Time(usize::from(*secs)),
-        Action::SetWords(count) => config.current_mode() == Mode::Words(usize::from(*count)),
-        Action::SetQuote(length) => config.current_mode() == Mode::Quote(*length),
-        Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
-        Action::SetLanguage(language) => config.current_language() == *language,
-        Action::SetLineCount(count) => config.current_line_count() == *count,
-        Action::SetCursorVariant(variant) => config.current_cursor_variant() == *variant,
-        Action::SetAsciiArt(art) => config.current_ascii_art() == *art,
-        _ => false,
     }
 }
 

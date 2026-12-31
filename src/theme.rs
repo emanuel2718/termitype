@@ -10,7 +10,7 @@ use crate::{
     error::AppError,
 };
 use anyhow::Result;
-use rand::{Rng, rng};
+use rand::{Rng, rng, seq::IteratorRandom};
 use ratatui::style::Color;
 use std::{
     collections::HashMap,
@@ -580,16 +580,13 @@ impl ThemeManager {
         self.color_support
     }
 
+    pub fn random_theme_name(&self) -> Option<String> {
+        self.available_themes().into_iter().choose(&mut rng())
+    }
+
     pub fn use_random_theme(&self) -> Result<(), AppError> {
-        let available = self.available_themes();
-        if available.is_empty() {
-            return Err(AppError::ThemesNotFound);
-        }
-        let mut rng = rng();
-        let idx = rng.random_range(0..available.len());
-        let name = &available[idx];
-        self.set_as_current_theme(name)?;
-        Ok(())
+        let name = self.random_theme_name().ok_or(AppError::ThemesNotFound)?;
+        self.set_as_current_theme(&name)
     }
 
     pub fn randomize_theme(&self) -> Result<()> {
@@ -655,6 +652,10 @@ pub fn available_themes() -> Vec<String> {
 
 pub fn reload_desktop_theme() {
     theme_manager().reload_desktop_theme()
+}
+
+pub fn random_theme_name() -> Option<String> {
+    theme_manager().random_theme_name()
 }
 
 pub fn use_random_theme() -> Result<(), AppError> {

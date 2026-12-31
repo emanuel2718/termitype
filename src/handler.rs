@@ -46,10 +46,14 @@ impl AppHandler {
     pub fn handle_toggle_setting(self, app: &mut App, setting: Setting) -> Result<(), AppError> {
         app.config.toggle(&setting)?;
         if setting.should_trigger_restart() {
-            app.restart()?;
+            if app.config.makes_up_text() {
+                app.restart()?;
+            } else {
+                Self::explain_text(app);
+            }
         }
         if setting == Setting::SaveReplays && !app.config.can_save_replays() {
-            notify_info!("no more replays, and `termitype --delete-replays` deletes the old ones");
+            notify_info!("no more replays, and the options can delete the old ones");
         }
         Ok(())
     }
@@ -86,7 +90,7 @@ impl AppHandler {
     pub fn handle_menu_open(self, app: &mut App, ctx: MenuContext) -> Result<(), AppError> {
         app.menu.open(ctx, &app.config)?;
         app.try_preview()?;
-        app.tracker.toggle_pause();
+        Self::update_pause(app);
         Ok(())
     }
 
@@ -94,7 +98,7 @@ impl AppHandler {
         // TODO: this clearing of preview should be done cleanly
         app.restore_cursor_style();
         app.menu.close()?;
-        app.tracker.toggle_pause();
+        Self::update_pause(app);
         Ok(())
     }
 
@@ -111,7 +115,7 @@ impl AppHandler {
         app.menu.back()?;
         if !app.menu.is_open() {
             app.restore_cursor_style();
-            app.tracker.toggle_pause();
+            Self::update_pause(app);
         }
         Ok(())
     }
@@ -139,7 +143,7 @@ impl AppHandler {
             if !app.menu.is_open() {
                 theme::cancel_theme_preview();
                 app.restore_cursor_style();
-                app.tracker.toggle_pause();
+                Self::update_pause(app);
             }
         }
         Ok(())
@@ -182,12 +186,14 @@ impl AppHandler {
     }
 
     pub fn handle_modal_open(self, app: &mut App, ctx: ModalContext) -> Result<(), AppError> {
-        app.modal = Some(Modal::new(ctx));
+        app.modal = Some(Modal::with_current(ctx, &app.config));
+        Self::update_pause(app);
         Ok(())
     }
 
     pub fn handle_modal_close(self, app: &mut App) -> Result<(), AppError> {
         app.modal = None;
+        Self::update_pause(app);
         Ok(())
     }
 
@@ -206,46 +212,51 @@ impl AppHandler {
     }
 
     pub fn handle_modal_confirm(self, app: &mut App) -> Result<(), AppError> {
-        if let Some(modal) = app.modal.as_mut() {
-            // NOTE(ema): this would've been so clean, but unfortunately we don't know wich context
-            // we currently at in `keymap_builder`. To what we would need to map `Action::ModalConfirm` to?
-            // Maybe in the future i've grinded enough intellect xp to be able to tackle this
-            // actions::handle_action(app, action);
-
-            match modal.ctx {
-                ModalContext::CustomTime => {
-                    // TODO: find a cleaner way of doing this. Maybe have get_value handle the parsing inside?
-                    if let Ok(val) = modal.get_value()
-                        && let Ok(secs) = val.parse::<usize>()
-                    {
-                        app.config.change_mode(Mode::with_time(secs))?;
-                        app.restart()?
-                    }
-                }
-                ModalContext::CustomWordCount => {
-                    // TODO: find a cleaner way of doing this. Maybe have get_value handle the parsing inside?
-                    if let Ok(val) = modal.get_value()
-                        && let Ok(count) = val.parse::<usize>()
-                    {
-                        app.config.change_mode(Mode::with_words(count))?;
-                        app.restart()?
-                    }
-                }
-                ModalContext::CustomLineCount => {
-                    // TODO: find a cleaner way of doing this. Maybe have get_value handle the parsing inside?
-                    if let Ok(val) = modal.get_value()
-                        && let Ok(count) = val.parse::<u8>()
-                    {
-                        app.config.change_visible_lines_count(count);
-                        app.restart()?
-                    }
-                }
-                ModalContext::ExitConfirmation => app.quit()?,
-            }
+        let Some(modal) = &app.modal else {
+            return Ok(());
+        };
+        if modal.is_unfinished() {
+            return Ok(());
         }
+        let ctx = modal.ctx.clone();
+        let text = modal.get_value().unwrap_or_default();
+        let number = text.parse::<usize>().ok();
         AppHandler.handle_modal_close(app)?;
-        AppHandler.handle_menu_close(app)?;
-        Ok(())
+        if app.menu.is_open() {
+            AppHandler.handle_menu_close(app)?;
+        }
+
+        match (ctx, number) {
+            (ModalContext::CustomTime, Some(secs)) => self.handle_set_time(app, secs),
+            (ModalContext::CustomWordCount, Some(count)) => self.handle_set_words(app, count),
+            (ModalContext::CustomLineCount, Some(count)) => {
+                app.config.change_visible_lines_count(count as u8);
+                app.restart()
+            }
+            (ModalContext::OwnWords, _) if !text.is_empty() => app.use_own_words(text),
+            (ModalContext::DeleteReplays, _) => {
+                app.delete_replays();
+                Ok(())
+            }
+            (ModalContext::Reset, _) => {
+                app.reset_everything();
+                Ok(())
+            }
+            (ModalContext::ExitConfirmation, _) => app.quit(),
+            // nothing was entered, so everything stays as it is
+            _ => Ok(()),
+        }
+    }
+
+    /// A test waits as long as something covers it
+    fn update_pause(app: &mut App) {
+        let is_covered = app.menu.is_open()
+            || app.modal.is_some()
+            || app.stats.is_some()
+            || app.leaderboard.is_some();
+        if is_covered != app.tracker.is_paused() {
+            app.tracker.toggle_pause();
+        }
     }
 
     /// There may be nothing to delete, or it may not be allowed. Either way there is nothing to do
@@ -309,6 +320,15 @@ impl AppHandler {
         }
     }
 
+    /// Some settings change nothing in a text that was not made up by us
+    fn explain_text(app: &App) {
+        if app.config.has_own_words() {
+            notify_info!("your words stay as they are, this is for other tests");
+        } else if !app.config.makes_up_text() {
+            notify_info!("quotes stay as they are, this is for other tests");
+        }
+    }
+
     pub fn handle_switch_mode(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
         if Self::has_own_words(app) {
             return Ok(());
@@ -344,6 +364,10 @@ impl AppHandler {
 
     pub fn handle_set_language(self, app: &mut App, lang: String) -> Result<(), AppError> {
         app.config.change_language(lang);
+        if app.config.has_own_words() {
+            Self::explain_text(app);
+            return Ok(());
+        }
         Self::explain_language(app);
         app.restart()?;
         Ok(())
@@ -378,6 +402,10 @@ impl AppHandler {
     }
 
     pub fn handle_copy_result(self, app: &mut App) -> Result<(), AppError> {
+        if !app.tracker.is_complete() {
+            notify_info!("no result to copy yet");
+            return Ok(());
+        }
         if copy_to_clipboard(&share::describe_result(app))? {
             notify_info!("result copied");
         } else {
@@ -397,7 +425,7 @@ impl AppHandler {
         match stats {
             Some(Ok(stats)) => {
                 app.stats = Some(stats);
-                app.tracker.pause();
+                Self::update_pause(app);
             }
             Some(Err(err)) => log_error!("DB: Failed to read the stats: {err}"),
             None => {}
@@ -440,9 +468,7 @@ impl AppHandler {
 
     pub fn handle_stats_close(self, app: &mut App) -> Result<(), AppError> {
         app.stats = None;
-        if !app.menu.is_open() {
-            app.tracker.unpause();
-        }
+        Self::update_pause(app);
         Ok(())
     }
 
@@ -479,6 +505,7 @@ impl AppHandler {
         let mut leaderboard = Leaderboard::new();
         leaderboard.open(db);
         app.leaderboard = Some(leaderboard);
+        Self::update_pause(app);
 
         Ok(())
     }
@@ -488,6 +515,7 @@ impl AppHandler {
             leaderboard.close();
             app.leaderboard = None;
         }
+        Self::update_pause(app);
         Ok(())
     }
 
@@ -500,15 +528,11 @@ impl AppHandler {
         app.stats = None;
 
         if app.leaderboard.take().is_some() {
-            app.tracker.unpause();
+            Self::update_pause(app);
             return Ok(());
         }
 
-        app.handler.handle_leaderboard_open(app)?;
-        if app.leaderboard.is_some() {
-            app.tracker.pause();
-        }
-        Ok(())
+        app.handler.handle_leaderboard_open(app)
     }
 
     pub fn handle_leaderboard_sort(self, app: &mut App, col: SortColumn) -> Result<(), AppError> {

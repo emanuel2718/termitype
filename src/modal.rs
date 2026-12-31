@@ -1,7 +1,13 @@
-use crate::constants::{
-    MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_TIME,
-    MIN_CUSTOM_WORD_COUNT,
+use crate::{
+    config::{Config, Mode},
+    constants::{
+        MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
+        MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
+    },
 };
+
+/// Even with the shortest words these are not too many for a test
+const MAX_OWN_WORDS_CHARS: usize = 2 * MAX_CUSTOM_WORD_COUNT;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Modal {
@@ -23,149 +29,182 @@ pub enum ModalContext {
     CustomTime,
     CustomWordCount,
     CustomLineCount,
+    OwnWords,
+    DeleteReplays,
+    Reset,
     ExitConfirmation,
 }
 
+/// Typing always goes on at the end
 #[derive(Debug, Clone, PartialEq)]
 pub struct InputBuffer {
     pub input: String,
-    pub cursor_pos: usize,
+    /// What counts as long as nothing is typed
+    pub placeholder: String,
     pub is_numeric: bool,
     pub error: Option<String>,
+    /// Limits of the number, or of how many characters there are
     pub min_val: u16,
     pub max_val: u16,
 }
 
+impl InputBuffer {
+    fn number(min: usize, max: usize) -> Self {
+        Self {
+            input: String::new(),
+            placeholder: String::new(),
+            is_numeric: true,
+            error: None,
+            min_val: min as u16,
+            max_val: max as u16,
+        }
+    }
+}
+
 impl Modal {
     pub fn new(ctx: ModalContext) -> Self {
-        match ctx {
-            ModalContext::CustomTime => Modal {
-                ctx,
-                kind: ModalKind::Input,
-                title: "Custom Time".to_string(),
-                description: "Enter desired test duration (seconds)".to_string(),
-                buffer: Some(InputBuffer {
-                    input: String::new(),
-                    cursor_pos: 0,
-                    is_numeric: true,
-                    error: None,
-                    min_val: MIN_CUSTOM_TIME as u16,
-                    max_val: MAX_CUSTOM_TIME as u16,
+        let (title, description, buffer) = match ctx {
+            ModalContext::CustomTime => (
+                "Custom Time",
+                "Enter desired test duration (seconds)",
+                Some(InputBuffer::number(MIN_CUSTOM_TIME, MAX_CUSTOM_TIME)),
+            ),
+            ModalContext::CustomWordCount => (
+                "Custom Word Count",
+                "Enter desired word count",
+                Some(InputBuffer::number(
+                    MIN_CUSTOM_WORD_COUNT,
+                    MAX_CUSTOM_WORD_COUNT,
+                )),
+            ),
+            ModalContext::CustomLineCount => (
+                "Custom Line Count",
+                "How many visible lines?",
+                Some(InputBuffer::number(
+                    MIN_CUSTOM_LINE_COUNT,
+                    MAX_CUSTOM_LINE_COUNT,
+                )),
+            ),
+            ModalContext::OwnWords => (
+                "Your Own Words",
+                "Type or paste the text of the test",
+                Some(InputBuffer {
+                    is_numeric: false,
+                    ..InputBuffer::number(1, MAX_OWN_WORDS_CHARS)
                 }),
-            },
-            ModalContext::CustomWordCount => Modal {
-                ctx,
-                kind: ModalKind::Input,
-                title: "Custom Word Count".to_string(),
-                description: "Enter desired word count".to_string(),
-                buffer: Some(InputBuffer {
-                    input: String::new(),
-                    cursor_pos: 0,
-                    is_numeric: true,
-                    error: None,
-                    min_val: MIN_CUSTOM_WORD_COUNT as u16,
-                    max_val: MAX_CUSTOM_WORD_COUNT as u16,
-                }),
-            },
-            ModalContext::CustomLineCount => Modal {
-                ctx,
-                kind: ModalKind::Input,
-                title: "Custom Line Count".to_string(),
-                description: "How many visible lines?".to_string(),
-                buffer: Some(InputBuffer {
-                    input: String::new(),
-                    cursor_pos: 0,
-                    is_numeric: true,
-                    error: None,
-                    min_val: 1,
-                    max_val: MAX_CUSTOM_LINE_COUNT as u16,
-                }),
-            },
-            ModalContext::ExitConfirmation => Modal {
-                ctx,
-                kind: ModalKind::Confirmation,
-                title: "Exit Termitype".to_string(),
-                description: "Are you sure you want to exit?".to_string(),
-                buffer: None,
-            },
+            ),
+            ModalContext::DeleteReplays => (
+                "Delete Replays",
+                "Delete all replays? The results stay",
+                None,
+            ),
+            ModalContext::Reset => (
+                "Reset Everything",
+                "Delete all results, replays and settings?",
+                None,
+            ),
+            ModalContext::ExitConfirmation => {
+                ("Exit Termitype", "Are you sure you want to exit?", None)
+            }
+        };
+        let kind = match buffer {
+            Some(_) => ModalKind::Input,
+            None => ModalKind::Confirmation,
+        };
+        Modal {
+            ctx,
+            kind,
+            title: title.to_string(),
+            description: description.to_string(),
+            buffer,
         }
     }
 
-    pub fn handle_input(&mut self, c: char) {
-        if let Some(buf) = self.buffer.as_mut() {
-            let is_valid_char = if buf.is_numeric {
-                c.is_ascii_digit()
-            } else {
-                c.is_alphabetic() || c.is_whitespace()
-            };
-
-            if is_valid_char {
-                buf.input.insert(buf.cursor_pos, c);
-                buf.cursor_pos += 1;
-                Self::validate_input(buf);
-                if buf.error.is_some() {
-                    buf.cursor_pos -= 1;
-                    buf.input.remove(buf.cursor_pos);
-                }
+    /// Shows what the setting is now
+    pub fn with_current(ctx: ModalContext, config: &Config) -> Self {
+        let mut modal = Self::new(ctx);
+        let Some(buffer) = &mut modal.buffer else {
+            return modal;
+        };
+        match (&modal.ctx, config.current_mode()) {
+            (ModalContext::CustomTime, Mode::Time(value))
+            | (ModalContext::CustomWordCount, Mode::Words(value)) => {
+                buffer.placeholder = value.to_string();
             }
+            (ModalContext::CustomLineCount, _) => {
+                buffer.placeholder = config.current_line_count().to_string();
+            }
+            // nobody wants to type all of it again because of one word
+            (ModalContext::OwnWords, _) => {
+                buffer.input = config.own_words().unwrap_or_default().to_string();
+            }
+            _ => {}
+        }
+        modal
+    }
+
+    pub fn handle_input(&mut self, c: char) {
+        let Some(buf) = self.buffer.as_mut() else {
+            return;
+        };
+        // a text that is pasted has line breaks
+        let c = if c.is_whitespace() { ' ' } else { c };
+        if c.is_control() || (buf.is_numeric && !c.is_ascii_digit()) {
+            return;
+        }
+        buf.input.push(c);
+        buf.error = Self::find_problem(buf);
+        // what is too much does not get in, and the message says why
+        if buf.error.is_some() {
+            buf.input.pop();
         }
     }
 
     pub fn handle_backspace(&mut self) {
-        if let Some(buf) = self.buffer.as_mut() {
-            buf.error = None;
-            if buf.cursor_pos > 0 {
-                buf.cursor_pos -= 1;
-                buf.input.remove(buf.cursor_pos);
-                Self::validate_input(buf);
-            }
+        if let Some(buf) = self.buffer.as_mut()
+            && buf.input.pop().is_some()
+        {
+            buf.error = Self::find_problem(buf);
         }
     }
 
+    /// What is in the field. A key that was refused is not in there, so it does not matter
     pub fn get_value(&self) -> Result<String, &str> {
         // TODO: add custom error
-        if let Some(buf) = &self.buffer {
-            if buf.error.is_some() || buf.input.is_empty() {
-                return Err("Invalid Input");
-            } else {
-                return Ok(buf.input.clone());
-            }
+        match &self.buffer {
+            Some(buf) if Self::find_problem(buf).is_some() => Err("Invalid Input"),
+            Some(buf) => Ok(buf.input.clone()),
+            None => Err("No buffer present, he went for milk...a while ago"),
         }
-        Err("No buffer present, he went for milk...a while ago")
+    }
+
+    /// Whether something has to be entered first. An empty field where nobody typed is fine, and changes
+    /// nothing
+    pub fn is_unfinished(&self) -> bool {
+        self.get_value().is_err() && self.buffer.as_ref().is_some_and(|buf| buf.error.is_some())
     }
 
     pub fn is_confirmation_modal(&self) -> bool {
         matches!(self.kind, ModalKind::Confirmation)
     }
 
-    fn validate_input(buf: &mut InputBuffer) {
-        if buf.input.is_empty() {
-            buf.error = Some("Input field cannot be empty".to_string());
-            return;
+    fn find_problem(buf: &InputBuffer) -> Option<String> {
+        if buf.input.trim().is_empty() {
+            return Some("Input field cannot be empty".to_string());
         }
-
-        if buf.is_numeric {
-            match buf.input.parse::<u64>() {
-                Ok(val) => {
-                    if val < buf.min_val as u64 {
-                        buf.error = Some(format!("Value must be at least {}", buf.min_val))
-                    } else if val > buf.max_val as u64 {
-                        buf.error = Some(format!("Value must not exceed {}", buf.max_val))
-                    } else {
-                        buf.error = None
-                    }
-                }
-                Err(_) => buf.error = Some("Invalid number format".to_string()),
+        if !buf.is_numeric {
+            let is_too_long = buf.input.chars().count() > usize::from(buf.max_val);
+            return is_too_long.then(|| format!("Input must not exceed {} chars", buf.max_val));
+        }
+        match buf.input.parse::<u64>() {
+            Ok(val) if val < u64::from(buf.min_val) => {
+                Some(format!("Value must be at least {}", buf.min_val))
             }
-        } else {
-            let len = buf.input.len();
-            if len < buf.min_val as usize {
-                buf.error = Some(format!("Input must be at least {} chars", buf.min_val))
-            } else if len > buf.max_val as usize {
-                buf.error = Some(format!("Input must not exceed {} chars", buf.max_val))
-            } else {
-                buf.error = None
+            Ok(val) if val > u64::from(buf.max_val) => {
+                Some(format!("Value must not exceed {}", buf.max_val))
             }
+            Ok(_) => None,
+            Err(_) => Some("Invalid number format".to_string()),
         }
     }
 }
@@ -241,7 +280,7 @@ mod tests {
             modal.handle_input(c);
         }
         modal.handle_input('1'); // should add nothing, because we are at the limit currently
-        assert_eq!(modal.get_value(), Err("Invalid Input"));
+        assert_eq!(modal.get_value(), Ok("5000".to_string()));
         modal.handle_backspace();
         assert_eq!(modal.get_value(), Ok("500".to_string()));
         modal.handle_backspace();
@@ -267,7 +306,9 @@ mod tests {
             modal.buffer.as_ref().unwrap().error,
             Some("Value must not exceed 300".to_string())
         );
-        assert_eq!(modal.get_value(), Err("Invalid Input"));
+        // what is still in the field counts
+        assert_eq!(modal.get_value(), Ok("30".to_string()));
+        assert!(!modal.is_unfinished());
     }
 
     #[test]
@@ -281,5 +322,41 @@ mod tests {
             Some("Input field cannot be empty".to_string())
         );
         assert_eq!(modal.get_value(), Err("Invalid Input"));
+    }
+
+    #[test]
+    fn test_own_words() {
+        let mut modal = Modal::new(ModalContext::OwnWords);
+        assert!(!modal.is_unfinished());
+        for c in "¡olé!\n漢字 x2\u{7}".chars() {
+            modal.handle_input(c);
+        }
+        assert_eq!(modal.get_value(), Ok("¡olé! 漢字 x2".to_string()));
+        for _ in 0..4 {
+            modal.handle_backspace();
+        }
+        assert_eq!(modal.get_value(), Ok("¡olé! 漢".to_string()));
+
+        for _ in 0..2 * MAX_OWN_WORDS_CHARS {
+            modal.handle_input('a');
+        }
+        let words = modal.get_value().unwrap();
+        assert_eq!(words.chars().count(), MAX_OWN_WORDS_CHARS);
+    }
+
+    #[test]
+    fn test_shows_what_is_set() {
+        let mut config = Config::default();
+        config.change_mode(Mode::with_time(45)).unwrap();
+        let placeholder = |ctx, config: &Config| {
+            let buffer = Modal::with_current(ctx, config).buffer.unwrap();
+            assert!(buffer.input.is_empty());
+            buffer.placeholder
+        };
+        assert_eq!(placeholder(ModalContext::CustomTime, &config), "45");
+        assert_eq!(placeholder(ModalContext::CustomWordCount, &config), "");
+        config.use_own_words("a b c".to_string());
+        let modal = Modal::with_current(ModalContext::OwnWords, &config);
+        assert_eq!(modal.get_value(), Ok("a b c".to_string()));
     }
 }

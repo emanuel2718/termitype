@@ -577,6 +577,12 @@ impl Db {
         Ok(count)
     }
 
+    #[cfg(test)]
+    pub fn replay_count(&self) -> usize {
+        let count = "SELECT COUNT(*) FROM replays";
+        self.conn.query_row(count, [], |row| row.get(0)).unwrap()
+    }
+
     /// Without this, what is deleted stays in the file until something else takes its place
     fn forget_deleted(&self) -> AppResult<()> {
         Ok(self.conn.execute_batch("PRAGMA secure_delete = ON")?)
@@ -897,9 +903,9 @@ impl Db {
     }
 }
 
-pub fn reset_database() -> anyhow::Result<()> {
-    delete("results", Db::reset)?;
-    Ok(())
+/// Returns how many results there were
+pub fn reset_database() -> anyhow::Result<usize> {
+    delete("results", Db::reset)
 }
 
 pub fn delete_replays() -> anyhow::Result<usize> {

@@ -19,7 +19,7 @@ pub enum MenuContext {
     Cursor,
     Ascii,
     VisibleLines,
-    Leaderboard,
+    Results,
     Race,
     Keys,
     About,
@@ -444,7 +444,11 @@ impl Menu {
         self.stack.last_mut()
     }
 
+    /// None if nothing was found
     pub fn current_item(&self) -> Option<&MenuItem> {
+        if self.has_search_query() && self.matches.is_empty() {
+            return None;
+        }
         self.current_menu()?.current_item()
     }
 
@@ -1162,7 +1166,7 @@ mod tests {
         MenuContext::Cursor,
         MenuContext::Ascii,
         MenuContext::VisibleLines,
-        MenuContext::Leaderboard,
+        MenuContext::Results,
         MenuContext::Race,
         MenuContext::About,
         MenuContext::CommandPalette,

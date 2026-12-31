@@ -959,7 +959,7 @@ fn everything_fits_on_every_screen() {
         variants::ResultsVariant,
     };
     let _theme = use_theme();
-    let screens: [&[Action]; 11] = [
+    let screens: [&[Action]; 14] = [
         &[],
         &[Action::MenuOpen(MenuContext::Root)],
         &[Action::MenuOpen(MenuContext::Themes)],
@@ -971,6 +971,13 @@ fn everything_fits_on_every_screen() {
         &[
             Action::CommandPaletteOpen,
             Action::MenuUpdateSearch("a search that is longer than the box is wide".repeat(2)),
+        ],
+        &[Action::MenuOpen(MenuContext::Results)],
+        &[Action::ModalOpen(ModalContext::Reset)],
+        &[
+            Action::ModalOpen(ModalContext::OwnWords),
+            Action::ModalInput('漢'),
+            Action::ModalInput('é'),
         ],
         &[Action::ModalOpen(ModalContext::CustomTime)],
         &[Action::ModalOpen(ModalContext::ExitConfirmation)],

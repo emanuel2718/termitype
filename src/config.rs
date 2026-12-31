@@ -19,7 +19,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt, str::FromStr, time::Duration};
+use std::{collections::BTreeSet, fmt, path::PathBuf, str::FromStr, time::Duration};
 
 /// General settings that are toggleable
 #[derive(Debug, Clone, PartialEq)]
@@ -169,13 +169,22 @@ impl Mode {
         }
     }
 
-    /// The usual ones of the same kind, and this one if it is not one of them
-    pub fn choices(self) -> Vec<Self> {
-        let mut choices: Vec<Self> = match self {
+    fn usual_ones(self) -> Vec<Self> {
+        match self {
             Mode::Time(_) => [15, 30, 60, 120].map(Mode::Time).into(),
             Mode::Words(_) => [10, 25, 50, 100].map(Mode::Words).into(),
             Mode::Quote(_) => QuoteLength::ALL.map(Mode::Quote).into(),
-        };
+        }
+    }
+
+    /// Whether this is one of those in the menu
+    pub fn is_usual(self) -> bool {
+        self.usual_ones().contains(&self)
+    }
+
+    /// The usual ones of the same kind, and this one if it is not one of them
+    pub fn choices(self) -> Vec<Self> {
+        let mut choices = self.usual_ones();
         if !choices.contains(&self) {
             choices.push(self);
         }
@@ -362,6 +371,9 @@ fn default_theme() -> &'static str {
         DEFAULT_THEME
     }
 }
+
+/// What `--theme` takes besides names
+pub const RANDOM_THEME: &str = "random";
 
 /// The theme with this name. The names of themes come from many places and look like it, so
 /// `rose-pine-dawn` finds `Rose Pine Dawn` too.
@@ -553,78 +565,69 @@ impl Config {
             self.state.set_mode(Mode::Quote(length));
         }
 
-        self.own_words_mode = cli
-            .words
-            .as_ref()
-            .map(|words| Mode::with_words(words.split_whitespace().count()));
+        if let Some(words) = &cli.words {
+            self.use_own_words(words.clone());
+        }
 
-        if let Some(theme_str) = &cli.theme {
-            if let Some(name) = find_theme(theme_str) {
-                self.state.theme = Some(name)
-            } else if !self.state.hide_notifications && !cli.hide_notifications {
-                crate::notify_warning!(format!(
-                    "theme '{}' not found, keeping '{}'",
-                    theme_str,
-                    self.current_theme()
-                        .unwrap_or_else(|| DEFAULT_THEME.to_string())
-                ));
+        // these were checked already, see `Cli::validate`
+        if let Some(name) = &cli.theme {
+            self.state.theme = if name == RANDOM_THEME {
+                crate::theme::random_theme_name()
+            } else {
+                find_theme(name)
             }
+            .or(self.state.theme.take());
         }
-
-        if let Some(ascii_str) = &cli.ascii
-            && ascii_str.parse::<ascii::Ascii>().is_ok()
-        {
-            self.state.ascii = Some(ascii_str.clone())
+        if let Some(name) = &cli.ascii {
+            self.state.ascii = ascii::find_ascii(name).or(self.state.ascii.take());
         }
-
-        if let Some(cursor_str) = &cli.cursor
-            && let Ok(variant) = cursor_str.parse::<CursorVariant>()
-        {
+        if let Some(name) = &cli.language {
+            let language = LexiconBuilder::find_language(name).map(str::to_string);
+            self.state.language = language.or(self.state.language.take());
+        }
+        if let Some(Ok(variant)) = cli.cursor.as_ref().map(|name| name.parse()) {
             self.state.cursor_variant = variant;
         }
-
-        if let Some(picker_str) = &cli.picker
-            && let Ok(variant) = picker_str.parse::<PickerVariant>()
-        {
+        if let Some(Ok(variant)) = cli.picker.as_ref().map(|name| name.parse()) {
             self.state.picker_variant = variant;
         }
-
-        if let Some(results_str) = &cli.results
-            && let Ok(variant) = results_str.parse::<ResultsVariant>()
-        {
+        if let Some(Ok(variant)) = cli.results.as_ref().map(|name| name.parse()) {
             self.state.results_variant = variant;
         }
-
-        if cli.use_symbols {
-            self.state.symbols = true;
-        }
-
-        if cli.use_numbers {
-            self.state.numbers = true;
-        }
-
-        if cli.use_punctuation {
-            self.state.punctuation = true;
-        }
-
-        if cli.hide_live_wpm {
-            self.state.hide_live_wpm = true;
-        }
-
-        if cli.hide_notifications {
-            self.state.hide_notifications = true;
-        }
-
-        if cli.hide_hostname {
-            self.state.hide_hostname = true;
-        }
-
         if let Some(lines) = cli.visible_lines {
             self.state.lines = lines;
         }
 
-        if let Some(lang) = &cli.language {
-            self.state.language = Some(lang.clone());
+        // neither of the two means that it stays as it is in the file
+        let state = &mut self.state;
+        for (value, is_true, is_false) in [
+            (&mut state.symbols, cli.use_symbols, cli.no_symbols),
+            (&mut state.numbers, cli.use_numbers, cli.no_numbers),
+            (
+                &mut state.punctuation,
+                cli.use_punctuation,
+                cli.no_punctuation,
+            ),
+            (
+                &mut state.hide_live_wpm,
+                cli.hide_live_wpm,
+                cli.show_live_wpm,
+            ),
+            (
+                &mut state.hide_notifications,
+                cli.hide_notifications,
+                cli.show_notifications,
+            ),
+            (
+                &mut state.hide_hostname,
+                cli.hide_hostname,
+                cli.show_hostname,
+            ),
+            (&mut state.hide_animations, false, cli.animations),
+            (&mut state.no_save, false, cli.save),
+            (&mut state.no_replays, false, cli.replays),
+        ] {
+            *value = (*value || is_true) && !is_false;
         }
 
         #[cfg(debug_assertions)]
@@ -642,9 +645,29 @@ impl Config {
         self.own_words_mode.unwrap_or(self.state.mode())
     }
 
-    /// Whether the text of the test is from `--words`
+    /// Whether the text of the test is from the user
     pub const fn has_own_words(&self) -> bool {
         self.cli.words.is_some()
+    }
+
+    pub fn own_words(&self) -> Option<&str> {
+        self.cli.words.as_deref()
+    }
+
+    /// They are the text of all tests until another kind of test is chosen, and never saved
+    pub fn use_own_words(&mut self, words: String) {
+        self.own_words_mode = Some(Mode::with_words(words.split_whitespace().count()));
+        self.cli.words = Some(words);
+    }
+
+    /// Goes back to the settings of a new user. Returns where the ones from before are now
+    pub fn reset(&mut self) -> Result<Option<PathBuf>> {
+        self.persistence.clear();
+        self.persistence.flush()?;
+        let backup = self.file.retire()?;
+        self.changed.clear();
+        self.state = ConfigState::default();
+        Ok(backup)
     }
 
     pub fn current_language(&self) -> String {

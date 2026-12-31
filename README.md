@@ -126,30 +126,36 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 
 <br />
 
-| Option                       | Description                                                                                     |
-| :--------------------------- | :---------------------------------------------------------------------------------------------- |
-| `-t`, `--time <SECONDS>`     | Test duration in seconds. Enforces Time mode                                                    |
-| `-w`, `--words <"WORD1 ..">` | Custom words for the test. Enforces Word mode                                                   |
-| `-c`, `--count <COUNT>`      | Number (count) of words to type                                                                 |
-| `-q`, `--quote [<LENGTH>]`   | A passage from a book: any, short, medium or long                                               |
-| `-n`, `--numbers`            | Include numbers in the test word pool                                                           |
-| `-s`, `--symbols`            | Include symbols in the test word pool                                                           |
-| `-p`, `--punctuation`        | Include punctuation in the test word pool                                                       |
-| `-l`, `--language <LANG>`    | Language dictionary the test will use                                                           |
-| `--theme <THEME>`            | The theme of the application                                                                    |
-| `--ascii <ASCII>`            | The ASCII art used in the `Neofetch` results                                                    |
-| `--cursor <STYLE>`           | Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline |
-| `--results <STYLE>`          | Results style variant: minimal, neofetch, graph                                                 |
-| `--race <OPPONENT>`          | Who to race against, see `--help` for the list                                                  |
-| `--lines <COUNT>`            | Number of visible text lines, 1 to 10                                                           |
-| `--hide-live-wpm`            | Hide live WPM counter                                                                           |
-| `--hide-notifications`       | Hide notifications                                                                              |
-| `--hide-hostname`            | Hide hostname on Neofetch results variant                                                       |
-| `--no-save`                  | Do not save tests results this time                                                             |
-| `--no-replays`               | Save results without a replay this time, see [Replays](#replays)                                |
-| `--delete-replays`           | Deletes all replays, but keeps the results                                                      |
-| `--no-animations`            | Turn off animations this time, such as the moving caret in Ghostty and kitty                    |
-| `--reset`                    | Resets everything back to default state                                                         |
+These only count for one session. To keep a setting, change it in the menu or in the
+[config file](docs/config.md). Everything here is in the menu as well.
+
+| Option                                         | Description                                                                                |
+| :--------------------------------------------- | :----------------------------------------------------------------------------------------- |
+| `-t`, `--time <SECONDS>`                       | Test duration in seconds                                                                   |
+| `-c`, `--count <COUNT>`                        | Number of words to type                                                                    |
+| `-q`, `--quote [<LENGTH>]`                     | A passage from a book: any, short, medium or long                                          |
+| `-w`, `--words <"WORD1 ..">`                   | Your own words                                                                             |
+| `-n`, `--numbers`, `--no-numbers`              | Include numbers                                                                            |
+| `-s`, `--symbols`, `--no-symbols`              | Include symbols                                                                            |
+| `-p`, `--punctuation`, `--no-punctuation`      | Include punctuation                                                                        |
+| `-l`, `--language <LANG>`                      | Language of the test                                                                       |
+| `--race <OPPONENT>`                            | Who to race against, see `--help` for the list                                             |
+| `--theme <THEME>`                              | The theme, or `random`                                                                     |
+| `--ascii <ASCII>`                              | The ASCII art of the `Neofetch` results. [`Speed`](#ascii-art) depends on how fast you are |
+| `--cursor <STYLE>`                             | beam, block, underline, blinking-beam, blinking-block or blinking-underline                |
+| `--results <STYLE>`                            | graph, neofetch or minimal                                                                 |
+| `--lines <COUNT>`                              | Number of visible text lines, 1 to 10                                                      |
+| `--hide-live-wpm`, `--show-live-wpm`           | Whether to show your speed during the test                                                 |
+| `--hide-notifications`, `--show-notifications` | Whether to show notifications                                                              |
+| `--hide-hostname`, `--show-hostname`           | Whether the `Neofetch` results show the name of your computer                              |
+| `--no-animations`, `--animations`              | Animations, such as the moving caret in Ghostty and kitty                                  |
+| `--no-save`, `--save`                          | Whether to save results                                                                    |
+| `--no-replays`, `--replays`                    | Whether results come with a [replay](#replays)                                             |
+| `--stats`                                      | Start with the stats                                                                       |
+| `--leaderboard`                                | Start with the leaderboard                                                                 |
+| `--list <WHAT>`                                | Print all languages, themes, ascii (arts) or keys                                          |
+| `--delete-replays`                             | Delete all replays, but keep the results                                                   |
+| `--reset`                                      | Delete all results, replays and settings. Asks first, unless there is a `-y` or `--yes`    |
 
 </details>
 
@@ -244,7 +250,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 - [ ] Your own themes
 - [x] Your own ASCII art
 - [ ] Better word lists
-- [ ] More languages, such as [Chinese](https://github.com/emanuel2718/termitype/issues/91)
+- [x] More languages, such as [Chinese](https://github.com/emanuel2718/termitype/issues/91)
 - [x] Quotes
 - [ ] A daily test with the same words for everyone
 - [ ] An option to stop on mistakes

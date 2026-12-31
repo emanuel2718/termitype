@@ -5,7 +5,7 @@ use crate::{
     config::{Config, Mode},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
-    desktop,
+    describe_reset, desktop,
     error::{AppError, AppResult},
     handler::AppHandler,
     input::{Input, InputContext},
@@ -16,6 +16,7 @@ use crate::{
     notifications, notify_error, notify_info,
     race::{Goal, History, Race},
     replay::Recording,
+    settings::CONFIG_FILE,
     stats::Stats,
     terminal::{Event, Events, first_of, is_terminal_app, stopped_by},
     theme,
@@ -57,12 +58,17 @@ const MAX_PRACTICE_WORDS: usize = 50;
 /// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
 /// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
 ///
-/// Returns why the settings could not be saved, if that is what happened.
+/// Returns what there is to say once it is gone.
 pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
     theme::init_from_config(config)?;
 
     let mut input = Input::new();
     let mut app = App::new(config);
+    if config.cli.stats {
+        app.handler.handle_stats_toggle(&mut app)?;
+    } else if config.cli.leaderboard {
+        app.handler.handle_leaderboard_toggle(&mut app)?;
+    }
     // it asks the settings before anything moves, as they may change at any time
     let mut renderer = Renderer::new(true);
     let mut desktop = desktop::Watch::new();
@@ -160,7 +166,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
             ]))?;
         }
     }
-    Ok(app.unsaved)
+    Ok(app.farewell)
 }
 
 /// Asks whether the terminal can show a caret that glides. The answer comes along with the keys, and
@@ -210,7 +216,11 @@ fn handle_key_event(
 /// test least of all
 fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<bool, AppError> {
     match app.resolve_input_context() {
-        InputContext::Modal | InputContext::Menu { searching: true } => {
+        // a new line separates words there
+        InputContext::Modal if chr.is_whitespace() => {
+            handle_key_event(input, app, KeyCode::Char(' ').into())
+        }
+        InputContext::Modal | InputContext::Menu { searching: true } if !chr.is_control() => {
             handle_key_event(input, app, KeyCode::Char(chr).into())
         }
         _ => Ok(false),
@@ -255,8 +265,8 @@ pub struct App {
     pub typing_view: TypingView,
     pub track_view: TrackView,
     should_quit: bool,
-    /// Why the settings were not saved at the end. There is nobody to tell before the app is gone
-    unsaved: Option<String>,
+    /// Something about the end, when there is no other place left for it
+    farewell: Option<String>,
     /// The current test is not the first one with this text
     is_repeated: bool,
     /// How the last result compares to the ones before it. None if it does not count
@@ -303,7 +313,7 @@ impl App {
             typing_view: TypingView::default(),
             track_view: TrackView::default(),
             should_quit: false,
-            unsaved: None,
+            farewell: None,
             is_repeated: false,
             record: None,
             is_practice: false,
@@ -322,10 +332,46 @@ impl App {
     pub fn quit(&mut self) -> Result<(), AppError> {
         if let Err(err) = self.config.save() {
             log_error!("Could not save the settings: {err}");
-            self.unsaved = Some(err.to_string());
+            self.farewell = Some(format!(
+                "Your settings were not saved to {CONFIG_FILE}: {err}"
+            ));
         }
         self.should_quit = true;
         Ok(())
+    }
+
+    pub fn delete_replays(&mut self) {
+        let Some(db) = self.open_db() else {
+            return;
+        };
+        match db.delete_replays() {
+            Ok(count) => notify_info!(format!("deleted {count} replays")),
+            Err(err) => {
+                log_error!("DB: Could not delete the replays: {err}");
+                notify_error!("could not delete the replays");
+            }
+        }
+        // those that are gone are no opponents any more
+        self.history = None;
+    }
+
+    /// Deletes everything and quits, as a new user starts from the beginning
+    pub fn reset_everything(&mut self) {
+        let Some(db) = self.open_db() else {
+            return;
+        };
+        let results = db.reset().map_err(anyhow::Error::from);
+        match results.and_then(|count| self.config.reset().map(|backup| (count, backup))) {
+            Ok((count, backup)) => {
+                self.pending_results.clear();
+                self.farewell = Some(describe_reset(count, backup.as_deref()));
+                self.should_quit = true;
+            }
+            Err(err) => {
+                log_error!("Could not reset everything: {err}");
+                notify_error!("could not reset everything");
+            }
+        }
     }
 
     /// Opens the database with the results. Most sessions end before it is needed, so nobody has
@@ -537,6 +583,17 @@ impl App {
                 Err(err) => log_error!("Failed to add words to the test: {err}"),
             }
         }
+    }
+
+    pub fn use_own_words(&mut self, words: String) -> Result<(), AppError> {
+        let is_new = self.config.own_words() != Some(&words);
+        self.config.use_own_words(words);
+        self.restart()?;
+        if is_new {
+            // the text before this one says nothing about it
+            self.is_repeated = false;
+        }
+        Ok(())
     }
 
     pub fn redo(&mut self) -> Result<(), AppError> {
@@ -891,6 +948,89 @@ mod tests {
         // it takes a choice in the menu
         app.handler.handle_set_words(&mut app, 25).unwrap();
         assert_eq!(app.tracker.words.len(), 25);
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        let event = KeyEvent::new(code, KeyModifiers::NONE);
+        handle_key_event(&mut Input::new(), app, event).unwrap();
+    }
+
+    fn run_command(app: &mut App, name: &str) {
+        app.handler.handle_command_palette_open(app).unwrap();
+        for chr in name.chars() {
+            press(app, KeyCode::Char(chr));
+        }
+        press(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn test_enter_does_nothing_if_nothing_was_found() {
+        let mut app = app_with_db("one two");
+        run_command(&mut app, "klingon");
+        assert!(app.menu.is_open());
+        assert_eq!(app.lexicon.words, "one two");
+    }
+
+    #[test]
+    fn test_own_words_at_runtime() {
+        let mut app = app_with_db("one two");
+        app.config.change_mode(Mode::with_time(30)).unwrap();
+        app.restart().unwrap();
+        app.type_char('x');
+        run_command(&mut app, "your own words");
+        assert!(app.modal.is_some() && app.tracker.is_paused());
+        for chr in "zebra\nyak ñu".chars() {
+            handle_pasted_char(&mut Input::new(), &mut app, chr).unwrap();
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none());
+        assert_eq!(app.lexicon.words, "zebra yak ñu");
+        assert!(!app.is_repeated);
+
+        // the settings that change nothing do not throw away what is typed
+        app.type_char('z');
+        for setting in [Setting::Numbers, Setting::Symbols] {
+            app.handler
+                .handle_toggle_setting(&mut app, setting)
+                .unwrap();
+        }
+        let spanish = "spanish".to_string();
+        app.handler.handle_set_language(&mut app, spanish).unwrap();
+        assert!(app.tracker.is_typing());
+
+        // nothing entered, nothing changed
+        run_command(&mut app, "custom time");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none() && app.config.has_own_words());
+        assert!(!app.tracker.is_paused());
+    }
+
+    #[test]
+    fn test_deleting_and_resetting_need_a_yes() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        let replays = |app: &App| app.db.as_ref().unwrap().replay_count();
+        let results = |app: &App| app.db.as_ref().unwrap().stats().unwrap().tests.len();
+        assert_eq!((results(&app), replays(&app)), (1, 1));
+        app.last_ignored_key = None;
+        app.tracker.reset("a".to_string(), Mode::with_words(1));
+
+        run_command(&mut app, "delete all replays");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(replays(&app), 1);
+        run_command(&mut app, "delete all replays");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((results(&app), replays(&app)), (1, 0));
+
+        run_command(&mut app, "reset everything");
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.should_quit && results(&app) == 1);
+        run_command(&mut app, "reset everything");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(results(&app), 0);
+        assert!(app.should_quit && app.farewell.unwrap().starts_with("Deleted 1 result,"));
     }
 
     fn app_with_db(words: &str) -> App {

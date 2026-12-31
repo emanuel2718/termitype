@@ -19,7 +19,7 @@ They are stored in the `replays` and `mistakes` tables of a SQLite database next
 
 Turn off `Save replays` in the options of the menu, or use `--no-replays` for a single session.
 
-To delete the replays you already have, run:
+To delete the replays you already have, choose `Delete all replays` in the options, or run:
 
 ```sh
 termitype --delete-replays
