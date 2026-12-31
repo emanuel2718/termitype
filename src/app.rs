@@ -674,8 +674,7 @@ impl App {
             && self.config.introduce_replays()
         {
             notifications::explain(
-                "This test was saved with a replay of your mistakes, only on this computer. \
-                 To turn that off: menu, options, save replays",
+                "saved with a replay, only on this computer. options can turn that off",
             );
         }
         self.pending_results.push(PendingResult {
@@ -1259,7 +1258,7 @@ mod tests {
             app.is_repeated = false;
             finish(app, words);
             let all = notifications::get_active_notifications();
-            all.iter().any(|one| one.message.contains("save replays"))
+            all.iter().any(|one| one.message.contains("with a replay"))
         };
         let mut app = app_with_db(words);
         app.config.toggle(&Setting::SaveReplays).unwrap();
