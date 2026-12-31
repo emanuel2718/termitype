@@ -290,7 +290,7 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
         (Some(layout.hints), None)
     } else {
         let test = render_test_screen(frame, app, screen_theme, view, !has_overlay);
-        (test.hints, Some(test))
+        (Some(test.hints), Some(test))
     };
 
     if let Some(modal) = &app.modal {
@@ -335,16 +335,16 @@ fn render_test_screen(
         app.config.current_line_count(),
         layout::stage(frame.area()).width,
     );
-    let layout = create_main_layout(frame.area(), lines);
+    // The race can arrive one frame later, after the history lookup.
+    let has_track = !app.is_practice() && app.config.current_opponent().has_track();
+    let layout = create_main_layout(frame.area(), lines, has_track);
     if view.surroundings > 0.0 {
         let theme = theme.faded(1.0 - view.surroundings);
         title::render(frame, app, &theme, layout.title);
         if let Some(area) = layout.mode_bar {
             mode_bar::render(frame, app, &theme, area);
         }
-        if let Some(area) = layout.hints {
-            footer::render(frame, app, &theme, area);
-        }
+        footer::render(frame, app, &theme, layout.hints);
     }
 
     let theme = theme.faded(1.0 - view.text);

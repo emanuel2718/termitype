@@ -27,6 +27,7 @@ fn modifiers(space: u16) -> Option<([&'static str; 3], u16, u16)> {
         (["punct", "nums", "syms"], GAP),
         (["punct", "nums", "syms"], 1),
         ([".,", "123", "@#"], GAP),
+        ([".,", "123", "@#"], 1),
         ([",", "1", "@"], GAP),
         ([",", "1", "@"], 1),
     ];
@@ -37,15 +38,19 @@ fn modifiers(space: u16) -> Option<([&'static str; 3], u16, u16)> {
     })
 }
 
+/// Practice temporarily replaces the test, leaving the user's settings intact.
+pub(super) fn selected_mode(app: &App) -> Mode {
+    if app.is_practice() {
+        app.tracker.mode
+    } else {
+        app.config.current_mode()
+    }
+}
+
 /// The settings of the test. What does not fit is left out, so that this always is a single line
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let config = &app.config;
-    // Practice temporarily replaces the test, leaving the user's settings intact.
-    let mode = if app.is_practice() {
-        app.tracker.mode
-    } else {
-        config.current_mode()
-    };
+    let mode = selected_mode(app);
     let modes = [
         ("time", ModeKind::Time),
         ("words", ModeKind::Words),
@@ -53,21 +58,20 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     ]
     .map(|(label, kind)| (label.to_string(), mode.kind() == kind));
     let modes_width = group_width(&modes, GAP);
-    // In the compact bar each group needs one cell at the outside edge.
-    let room = area.width.saturating_sub(1 + modes_width + LINE_WIDTH + 1);
-    let (lengths, length_gap) = fitting_lengths(mode, room);
-    let lengths_width = group_width(&lengths, length_gap);
-    let longest_lengths =
-        group_width(&names(Mode::Quote(QuoteLength::Any)), GAP).max(lengths_width);
-    // Reserve the same space on the right for the longest set of lengths.
-    // The dividers move one cell at a time as the terminal grows, even when
-    // there is enough room for longer names on the left.
+    // Balance the side groups, keeping enough room for the longest set of
+    // lengths. Tighten the quote gaps on narrow screens before abbreviating
+    // the modifiers further. Both dividers stay fixed when switching modes.
+    let quote = names(Mode::Quote(QuoteLength::Any));
+    let sides = area.width.saturating_sub(modes_width + LINE_WIDTH + 1);
+    let length_slot = (sides / 2).clamp(group_width(&quote, 1) + 2, group_width(&quote, GAP) + 2);
     let second_line = area
         .width
-        .saturating_sub(longest_lengths + 3)
+        .saturating_sub(length_slot + 1)
         .max(modes_width + 2);
     let first_line = second_line.saturating_sub(modes_width + LINE_WIDTH);
     let right = second_line + 1;
+    let (lengths, length_gap) = fitting_lengths(mode, area.width - right - 2);
+    let lengths_width = group_width(&lengths, length_gap);
     let lengths_at = right + (area.width - right - lengths_width) / 2;
 
     let has_box = area.height == 3;
@@ -149,7 +153,9 @@ mod tests {
     fn bar_at(app: &App, width: u16) -> (String, String) {
         let theme = Theme::fallback();
         let mut screen = Screen::new(width, 24);
-        let bar = create_main_layout(screen.area(), 3).mode_bar.unwrap();
+        let bar = create_main_layout(screen.area(), 3, false)
+            .mode_bar
+            .unwrap();
         screen.draw(|frame| render(frame, app, &theme, bar));
         let row = bar.y + bar.height / 2;
         let cells = (0..width).map(|x| &screen.buffer()[(x, row)]);
@@ -174,6 +180,9 @@ mod tests {
             let (text, selected) = bar_at(&app, width);
             let (extras, _) = text.split_once('│').unwrap();
             assert_eq!(extras.split_whitespace().count(), 3, "{width}: {text}");
+            if width == 62 {
+                assert_eq!(extras.trim(), "., 123 @#");
+            }
             if width == 80 {
                 assert_eq!(extras.trim(), "punct  numbers  symbols");
             }

@@ -25,7 +25,7 @@ pub struct AppLayout {
     /// Where everybody in a race is. As high as there is space for
     pub track: Rect,
     /// What keys there are
-    pub hints: Option<Rect>,
+    pub hints: Rect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,9 +53,8 @@ pub(super) fn stage(area: Rect) -> Rect {
     stage
 }
 
-/// Keep the same heading on both screens. On short terminals give up the
-/// top margin so the controls still fit above three centered lines of text.
-fn title_and_first_row(stage: Rect) -> (Rect, u16) {
+/// The title, first available row and shortcuts stay put across tests and results.
+fn anchors(stage: Rect) -> (Rect, u16, Rect) {
     let title = Rect {
         y: stage.y + u16::from(stage.height >= 17),
         height: 1,
@@ -63,7 +62,12 @@ fn title_and_first_row(stage: Rect) -> (Rect, u16) {
     };
     // At eight rows the title, six rows of content and shortcuts fit exactly.
     let first = title.bottom() + u16::from(stage.height > 8);
-    (title, first)
+    let hints = Rect {
+        y: stage.bottom() - 1 - hints_margin(stage.height),
+        height: 1,
+        ..stage
+    };
+    (title, first, hints)
 }
 
 /// Empty rows below the shortcuts
@@ -75,33 +79,37 @@ const fn hints_margin(stage_height: u16) -> u16 {
     }
 }
 
-pub fn create_main_layout(area: Rect, line_count: u8) -> AppLayout {
+pub fn create_main_layout(area: Rect, line_count: u8, has_track: bool) -> AppLayout {
     let stage = stage(area);
-    let (title, first) = title_and_first_row(stage);
-    let content = (u16::from(line_count) + HEADER_HEIGHT).min(stage.bottom() - first);
+    let (title, first, hints) = anchors(stage);
+    // --lines is a maximum. Scroll the text before it can displace the shortcuts.
+    let content = (u16::from(line_count) + HEADER_HEIGHT).min(hints.y - 1 - first);
+    let centered = (stage.y + top_padding(content, stage.height)).max(first);
+    // On short screens let the language and words form one block. Leave a line
+    // on both sides of the controls, without taking a lane from a visible race.
+    let last = hints.y - 1 - content;
+    let preferred = if has_track {
+        last.saturating_sub(3) // two lanes and a gap
+    } else {
+        last
+    };
     let text = Rect {
-        y: (stage.y + top_padding(content, stage.height)).max(first),
+        y: centered.max((title.bottom() + 3).min(preferred)),
         height: content,
         ..stage
     };
-    // Divide the space between the title and the language. Give an odd row to the
-    // gap below the controls so the language stays grouped with the words.
+    // Give an odd row to the gap below the controls so the language stays
+    // grouped with the words. A race can use a tighter row above its opponents.
     let room = text.y - title.bottom();
     let height = if room >= 6 { 3 } else { 1 };
-    let mode_bar = (room >= 2).then(|| Rect {
-        y: title.bottom() + (room - height) / 2,
+    let mode_bar = (room >= 3 || has_track && room == 2).then(|| Rect {
+        y: title.bottom() + ((room - height) / 2).max(1),
         height,
         ..stage
     });
-    let padding = hints_margin(stage.height);
-    let hints = (stage.bottom() - text.bottom() >= padding + 2).then(|| Rect {
-        y: stage.bottom() - 1 - padding,
-        height: 1,
-        ..stage
-    });
     // Keep a blank row on each side of the race before spending spare rows on wider gaps.
-    let start = (text.bottom() + 1).min(stage.bottom());
-    let end = hints.map_or(stage.bottom(), |hints| hints.y - 1);
+    let start = text.bottom() + 1;
+    let end = hints.y - 1;
     let lanes = 1 + MAX_RACERS as u16;
     let spare = end.saturating_sub(start + lanes);
     let end = end - u16::from(spare >= 1);
@@ -134,21 +142,18 @@ pub fn top_padding(content_height: u16, height: u16) -> u16 {
 /// Title and hints are where they are before the test, so that they do not jump
 pub fn create_results_layout(area: Rect) -> ResultsLayout {
     let stage = stage(area);
-    let (title, top) = title_and_first_row(stage);
-    let margin = hints_margin(stage.height);
-    let gap = hints_margin(stage.height + 1);
+    let (title, top, hints) = anchors(stage);
+    // Six rows are enough for the smallest results. Spend the next row on
+    // separating the last statistic from the shortcuts before adding detail.
+    let gap = (hints.y - top - 6).min(if stage.height >= 23 { 2 } else { 1 });
     ResultsLayout {
         title,
         results: Rect {
             y: top,
-            height: stage.bottom() - top - gap - 1 - margin,
+            height: hints.y - top - gap,
             ..stage
         },
-        hints: Rect {
-            y: stage.bottom() - 1 - margin,
-            height: 1,
-            ..stage
-        },
+        hints,
     }
 }
 
@@ -189,72 +194,77 @@ mod tests {
     }
 
     #[test]
-    fn test_nothing_overlaps_the_text() {
+    fn test_layout_preserves_gaps_and_anchors() {
         for area in all_sizes() {
+            let results = create_results_layout(area);
             for lines in 1..=10 {
-                let layout = create_main_layout(area, lines);
-                assert_eq!(layout.text.intersection(area), layout.text);
-                let top = layout.text.y;
-                let bottom = layout.text.bottom();
-                let title = layout.title;
-                assert!(title.bottom() <= top, "{lines} lines in {area}");
-                assert!(title.bottom() < top || area.height == 8);
-                if let Some(mode_bar) = layout.mode_bar {
-                    assert!(mode_bar.bottom() < top, "{lines} lines in {area}");
-                    assert!(title.bottom() <= mode_bar.y, "{lines} lines in {area}");
-                    let above = mode_bar.y - title.bottom();
-                    let below = top - mode_bar.bottom();
-                    assert!(above >= 1 || top - title.bottom() == 2);
+                for has_track in [false, true] {
+                    let AppLayout {
+                        title,
+                        text,
+                        hints,
+                        mode_bar,
+                        track,
+                    } = create_main_layout(area, lines, has_track);
+                    assert_eq!(title, results.title);
+                    assert_eq!(text.width, results.results.width);
+                    assert_eq!(hints, results.hints);
+                    assert_eq!(text.intersection(area), text);
+                    assert!(title.bottom() <= text.y);
+                    assert!(title.bottom() < text.y || area.height == 8);
+                    assert!(hints.y > text.bottom(), "{lines} lines in {area}");
                     assert!(
-                        (above..=above + 1).contains(&below),
-                        "{lines} lines in {area}"
+                        track.is_empty() || track.y > text.bottom() && track.bottom() < hints.y
+                    );
+                    if let Some(bar) = mode_bar {
+                        let above = bar.y - title.bottom();
+                        let below = text.y - bar.bottom();
+                        assert!(above >= 1);
+                        assert!(below >= 1 || has_track && text.y - title.bottom() == 2);
+                        assert!(above.abs_diff(below) <= 1);
+                    }
+                    for block in [Some(title), mode_bar, Some(hints), Some(track)]
+                        .into_iter()
+                        .flatten()
+                    {
+                        assert_eq!((block.x, block.width), (text.x, text.width));
+                    }
+                    let first = title.bottom() + u16::from(area.height > 8);
+                    assert_eq!(
+                        text.height,
+                        (u16::from(lines) + HEADER_HEIGHT).min(hints.y - 1 - first)
                     );
                 }
-                if let Some(hints) = layout.hints {
-                    assert!(hints.y > bottom && hints.bottom() <= area.bottom());
-                    assert!(layout.track.is_empty() || layout.track.bottom() < hints.y);
-                }
-                let track = layout.track;
-                assert!(track.is_empty() || track.y > bottom && track.bottom() <= area.bottom());
             }
         }
     }
 
     #[test]
-    fn typing_lines_are_centered_to_the_nearest_cell() {
+    fn center_the_words_unless_the_controls_need_space() {
         for area in all_sizes() {
             for lines in 1..=10 {
-                let layout = create_main_layout(area, lines);
-                let text = layout.text;
-                let first = layout.title.bottom() + u16::from(area.height > 8);
-                assert_eq!(
-                    text.height,
-                    (u16::from(lines) + HEADER_HEIGHT).min(area.bottom() - first)
-                );
-                let left = text.x - area.x;
-                let right = area.right() - text.right();
-                assert!(left.abs_diff(right) <= 1);
-                let above = text.y + HEADER_HEIGHT - area.y;
-                let below = area.bottom() - text.bottom();
-                // Center the words unless they'd run into the title.
-                assert!(
-                    above.abs_diff(below) <= 1 || text.y == first && below < above,
-                    "{lines} lines in {area}: {text}"
-                );
-                for block in [
-                    Some(layout.title),
-                    layout.mode_bar,
-                    layout.hints,
-                    Some(layout.track),
-                ]
-                .into_iter()
-                .flatten()
-                {
-                    assert_eq!((block.x, block.width), (text.x, text.width));
-                }
-                if let Some(hints) = layout.hints {
+                for has_track in [false, true] {
+                    let layout = create_main_layout(area, lines, has_track);
+                    let text = layout.text;
+                    let left = text.x - area.x;
+                    let right = area.right() - text.right();
+                    assert!(left.abs_diff(right) <= 1);
+                    let above = text.y + HEADER_HEIGHT - area.y;
+                    let below = area.bottom() - text.bottom();
+                    if above.abs_diff(below) > 1 {
+                        assert!(
+                            above > below && text.y <= layout.title.bottom() + 3,
+                            "{lines} lines in {area}: {text}"
+                        );
+                        assert!(
+                            text.bottom() + 1 == layout.hints.y
+                                || has_track
+                                || layout.mode_bar.is_some()
+                        );
+                    }
                     assert!(
-                        (layout.title.y - area.y).abs_diff(area.bottom() - hints.bottom()) <= 1
+                        (layout.title.y - area.y).abs_diff(area.bottom() - layout.hints.bottom())
+                            <= 1
                     );
                 }
             }
@@ -275,7 +285,7 @@ mod tests {
             );
             for lines in 1..=10 {
                 let lanes = |area| {
-                    create_main_layout(area, lines)
+                    create_main_layout(area, lines, true)
                         .track
                         .height
                         .min(MAX_RACERS as u16 + 1)
@@ -291,7 +301,7 @@ mod tests {
             let layout = create_results_layout(area);
             assert_eq!(layout.results.intersection(area), layout.results);
             assert!(layout.results.height >= 6, "{area}");
-            assert!(layout.hints.y >= layout.results.bottom());
+            assert!(layout.hints.y >= layout.results.bottom() + u16::from(area.height >= 10));
             assert!(layout.hints.bottom() <= area.bottom());
             assert_eq!(layout.title.intersection(area), layout.title);
             assert_eq!(layout.title.height, 1);
@@ -303,30 +313,19 @@ mod tests {
     }
 
     #[test]
-    fn test_nothing_jumps_between_screens() {
-        for area in all_sizes() {
-            let test = create_main_layout(area, 3);
-            let results = create_results_layout(area);
-            assert_eq!(test.text.width, results.results.width);
-            for lines in 1..=10 {
-                assert_eq!(
-                    create_main_layout(area, lines).title,
-                    results.title,
-                    "{area}"
-                );
-            }
-            assert_eq!(test.hints, Some(results.hints), "{area}");
-        }
-        let area = Rect::new(0, 0, 94, 48);
-        let top = |height| overlay_area(54, height, area).y;
-        assert_eq!(top(9), top(24));
-        // a whole race fits on the most common size
-        assert!(create_main_layout(Rect::new(0, 0, 80, 24), 3).track.height >= 5);
+    fn a_whole_race_fits_on_a_standard_terminal() {
+        assert!(
+            create_main_layout(Rect::new(0, 0, 80, 24), 3, true)
+                .track
+                .height
+                >= 5
+        );
     }
 
     #[test]
     fn test_overlay_stays_on_the_screen() {
         for area in all_sizes() {
+            assert_eq!(overlay_area(54, 9, area).y, overlay_area(54, 24, area).y);
             let overlay = overlay_area(90, 30, area);
             assert_eq!(overlay.intersection(area), overlay);
             for height in [7, 10, 11] {

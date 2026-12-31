@@ -325,9 +325,17 @@ fn the_standing_includes_racers_who_do_not_fit() {
     );
     race.summary = (0, 4);
     let mut terminal = Terminal::new(Some("hello world"), Mode::Words(2), (80, 15));
+    terminal.app.config.change_opponent(Opponent::Colony);
+    terminal.screen.resize(80, 13);
+    terminal.emulator.screen_mut().set_size(13, 80);
+    terminal.render();
+    let before = terminal.screen.cursor();
     terminal.app.race = Some(race);
+    terminal.render();
+    assert_eq!(terminal.screen.cursor(), before);
+    assert!(find(&terminal, "you").is_some());
     terminal.type_str("h");
-    for h in [15, 24, 8] {
+    for h in [12, 13, 14, 15, 24, 8] {
         terminal.screen.resize(80, h);
         terminal.emulator.screen_mut().set_size(h, 80);
         terminal.render();
@@ -1057,7 +1065,7 @@ fn settings_of_the_test_stay_where_they_are() {
                 .filter(|(_, cell)| cell.symbol() == "│")
                 .map(|(x, _)| x)
                 .collect();
-            let area = termitype::tui::layout::create_main_layout(terminal.screen.area(), 3)
+            let area = termitype::tui::layout::create_main_layout(terminal.screen.area(), 3, false)
                 .mode_bar
                 .unwrap();
             let mut start = usize::from(area.x);
@@ -1190,6 +1198,35 @@ fn tiny_splits_show_the_size_needed_in_columns_then_rows() {
         if h > 1 {
             assert!(find(&terminal, &format!("now {w}×{h}")).is_some());
         }
+    }
+}
+
+#[test]
+fn short_splits_still_show_which_test_the_arrows_selected() {
+    use termitype::actions::{Action, handle_action};
+    let _theme = use_theme();
+    for size in [(35, 8), (62, 9), (160, 10)] {
+        let mut test = Terminal::new(None, Mode::Time(60), size);
+        test.render();
+        let cursor = test.screen.cursor().unwrap();
+        assert!(find(&test, "time 60").is_some());
+        handle_action(&mut test.app, Action::CycleNextLength).unwrap();
+        test.render();
+        assert!(find(&test, "time 120").is_some());
+        test.app
+            .config
+            .change_mode(Mode::Quote(QuoteLength::Medium))
+            .unwrap();
+        test.app.restart().unwrap();
+        test.app.lexicon.source = Some("Pride and Prejudice, Jane Austen");
+        test.render();
+        let row = find(&test, "from ").unwrap().1;
+        assert_eq!(find(&test, "quote medium").unwrap().1, row);
+        assert_eq!(test.screen.cursor(), Some(cursor));
+        test.type_str("a");
+        test.render();
+        assert!(find(&test, "quote medium").is_none());
+        test.assert_is_up_to_date("first key replaces the compact selection");
     }
 }
 
@@ -1338,7 +1375,16 @@ fn the_text_starts_at_the_same_place_in_every_test() {
 fn compact_screens_keep_the_header_on_idle_and_results() {
     use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
     let _theme = use_theme();
-    for size in [(35, 8), (36, 13), (36, 15), (36, 16), (50, 17), (80, 19)] {
+    for size in [
+        (35, 8),
+        (36, 11),
+        (62, 13),
+        (36, 14),
+        (36, 15),
+        (36, 16),
+        (50, 17),
+        (80, 19),
+    ] {
         let mut test = Terminal::new(None, Mode::with_time(15), size);
         test.render();
         let header = |terminal: &Terminal| {
@@ -1350,14 +1396,16 @@ fn compact_screens_keep_the_header_on_idle_and_results() {
         let cursor = test.screen.cursor().unwrap();
         assert_eq!(usize::from(cursor.x), before.0);
         assert!(find(&test, "tab next").is_some());
-        if size.1 >= 13 {
+        if size.1 >= 11 {
             let controls = find(&test, "time  words  quote").unwrap().1;
             let language = find(&test, "english").unwrap().1;
-            assert!(before.1 < controls && controls + 1 < language);
-            assert_eq!(cursor.y + 1, (size.1 - 1) / 2);
+            assert!(before.1 + 1 < controls && controls + 1 < language);
+            assert_eq!(usize::from(cursor.y), language + 2);
+            assert_eq!(cursor.y + 1, ((size.1 - 1) / 2).max(7));
         }
         test.type_str("a");
         test.render();
+        assert_eq!(test.screen.cursor().unwrap().y, cursor.y);
         assert!(find(&test, "termitype").is_none());
         for variant in [Graph, Minimal, Neofetch] {
             let results = show_results("hello", size, |app| {
@@ -1373,7 +1421,17 @@ fn the_middle_typing_line_stays_at_the_center_when_resizing() {
     let _theme = use_theme();
     let words = "first ".repeat(100);
     let mut terminal = Terminal::new(Some(words.trim()), Mode::Words(100), (80, 24));
-    for (width, height) in [(80, 24), (81, 25), (96, 30), (97, 31), (97, 33), (120, 60)] {
+    for (width, height) in [
+        (80, 24),
+        (81, 25),
+        (96, 30),
+        (97, 31),
+        (97, 33),
+        (120, 60),
+        (35, 90),
+        (320, 17),
+        (510, 140),
+    ] {
         terminal.screen.resize(width, height);
         terminal.emulator.screen_mut().set_size(height, width);
         terminal.render();
@@ -1669,9 +1727,8 @@ fn the_footer_keeps_navigation_and_prioritizes_practice() {
         let anchors = ["tab next", "esc menu", palette];
         let idle = anchors.map(|label| find(&terminal, label).unwrap());
         let (x, y) = idle[0];
-        let area = termitype::tui::layout::create_main_layout(terminal.screen.area(), 3)
-            .hints
-            .unwrap();
+        let area =
+            termitype::tui::layout::create_main_layout(terminal.screen.area(), 3, false).hints;
         assert_eq!(x, usize::from(area.x));
         assert_eq!(idle[2].0 + palette.len(), usize::from(area.right()));
         let hints = &rows(&terminal)[y];

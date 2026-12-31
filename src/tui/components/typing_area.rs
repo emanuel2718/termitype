@@ -3,7 +3,7 @@
 //! Only the visible lines are ever looked at. Where lines break is remembered from one key press to
 //! the next, because it only changes if letters are added to a word that do not belong there.
 
-use super::race_track;
+use super::{mode_bar, race_track};
 use crate::{
     app::App,
     common::color::mix,
@@ -286,13 +286,12 @@ pub fn render_changes(
         }
         shown = None;
     }
-    let header_area = Rect::new(area.x, top, area.width, 1).intersection(area);
     let progress = Progress::of(app, layout.track.height);
     let header_end = match shown {
         Some(shown) if progress.is_some() && shown.progress == progress => shown.header_end,
         _ => {
             let shown_until = shown.map_or(area.x, |shown| shown.header_end);
-            render_header(canvas, app, theme, header_area, progress, shown_until)
+            render_header(canvas, app, theme, layout, progress, shown_until)
         }
     };
 
@@ -477,15 +476,29 @@ fn render_header(
     canvas: &mut impl Canvas,
     app: &App,
     theme: &Theme,
-    area: Rect,
+    layout: AppLayout,
     progress: Option<Progress>,
     shown_until: u16,
 ) -> u16 {
+    let area = layout.text;
     if area.is_empty() {
         return shown_until;
     }
     let end = match progress {
         Some(progress) => render_progress(canvas, app, theme, area, progress),
+        // On the shortest screens the arrows still change the test. Keep
+        // their selection visible beside the language or quote source.
+        None if layout.mode_bar.is_none() => {
+            let mode = mode_bar::selected_mode(app);
+            let label = mode.kind().describe(mode.value());
+            let x = area.right() - label.width() as u16;
+            let caption = Rect {
+                width: x - area.x - 2,
+                ..area
+            };
+            render_announcement(canvas, app, theme, caption);
+            put_str(canvas, x, area, &label, Ink::new(theme.main()).bold())
+        }
         None => render_announcement(canvas, app, theme, area),
     };
     clear(canvas, end..shown_until, area.y);

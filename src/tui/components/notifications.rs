@@ -103,7 +103,7 @@ mod tests {
                     place(MAX_TEXT_WIDTH, 1, area.bottom(), area, Some(results.hints)).unwrap();
                 assert_eq!(toast.intersection(area), toast);
                 assert!(!toast.intersects(results.results), "{area}");
-                let test = create_main_layout(area, 3);
+                let test = create_main_layout(area, 3, true);
                 assert!(!toast.intersects(test.track), "{area}");
                 assert!(!toast.intersects(results.hints), "{area}");
                 let last = Rect::new(0, area.bottom() - 1, width, 1);
