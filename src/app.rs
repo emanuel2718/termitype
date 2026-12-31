@@ -14,7 +14,7 @@ use crate::{
     menu::{Menu, MenuAction},
     modal::Modal,
     notifications, notify_error, notify_info,
-    race::{Goal, History, Race},
+    race::{Goal, History, Opponent, Race},
     replay::Recording,
     settings::CONFIG_FILE,
     stats::Stats,
@@ -477,6 +477,15 @@ impl App {
         true
     }
 
+    /// Whether the race is against an earlier run and there is none with these settings
+    pub fn has_nobody_to_race(&self) -> bool {
+        let opponent = self.config.current_opponent();
+        self.race.is_none()
+            && !self.needs_race
+            && !self.is_practice
+            && matches!(opponent, Opponent::Best | Opponent::Last)
+    }
+
     fn look_up_history(&mut self, settings: &TestSettings) -> History {
         // there is no reason to create a database just to find out that it is empty
         if self.db.is_none() && !Db::exists(db_file()) {
@@ -846,7 +855,7 @@ mod tests {
     use crate::{
         config::{Config, ModeKind, Setting},
         quotes::QuoteLength,
-        race::{Caste, Opponent},
+        race::Caste,
         tracker::TypingStatus,
     };
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -1059,8 +1068,10 @@ mod tests {
             !app.prepare_race(false),
             "it must not wait for the database"
         );
+        assert!(!app.has_nobody_to_race(), "nobody knows yet");
         assert!(app.prepare_race(true));
         assert!(app.race.is_none(), "there is nobody yet");
+        assert!(app.has_nobody_to_race());
         assert!(!app.prepare_race(true));
 
         finish(&mut app, words);
@@ -1072,6 +1083,7 @@ mod tests {
         app.restart().unwrap();
         // now it is known already
         assert!(app.prepare_race(false));
+        assert!(!app.has_nobody_to_race());
         let race = app.race.as_ref().unwrap();
         assert_eq!(race.racers.len(), 1);
         assert!(race.racers[0].is_ghost && !race.has_track);

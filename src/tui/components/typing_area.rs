@@ -460,13 +460,14 @@ fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area:
     };
     let about = app.quote_source().unwrap_or(&language);
     let end = put_str(canvas, area.x, area, about, ink);
-    let Some(race) = &app.race else {
-        return end;
-    };
-    let opponent = app.config.current_opponent();
-    let name = match race.racers.as_slice() {
-        [racer] => format!("{} {}", opponent.full_name(), racer.wpm),
-        _ => opponent.full_name().to_string(),
+    let opponent = app.config.current_opponent().full_name();
+    let name = match &app.race {
+        Some(race) => match race.racers.as_slice() {
+            [racer] => format!("{opponent} {}", racer.wpm),
+            _ => opponent.to_string(),
+        },
+        None if app.has_nobody_to_race() => format!("{opponent} (none yet)"),
+        None => return end,
     };
     let label = "against ";
     let total = (label.width() + name.width()) as u16;
