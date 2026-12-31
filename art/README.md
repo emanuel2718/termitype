@@ -21,6 +21,6 @@ What is in `assets/ascii` but not in `logos.txt` was made by hand.
 - `Omarchy` is the [official icon](https://github.com/omacom/omarchy/blob/quattro/icon.png), square by
   square.
 - These were drawn for termitype: Amazon, Among Us, Aperture, Black Mesa, CentOS, Docker, Half Life,
-  OpenBSD, Pac-Man, Space Invader, those of `Speed`, Triforce, Windows 11 and Windows7.
+  OpenBSD, Pac-Man, Space Invader, Triforce, Windows 11 and Windows7.
 
 The logos and names are trademarks of their owners, who have nothing to do with termitype.

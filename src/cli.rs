@@ -77,7 +77,7 @@ pub struct Cli {
     #[arg(long = "theme")]
     pub theme: Option<String>,
 
-    /// The ASCII art used in the `Neofetch` results. `Speed` depends on how fast you are
+    /// Use Neofetch art, including Launch, Slipstream or Tiers. --results takes precedence
     #[arg(long = "ascii")]
     pub ascii: Option<String>,
 

@@ -1500,9 +1500,7 @@ fn pictures_have_the_colors_of_the_theme() {
 fn every_picture_is_another_one() {
     let _theme = use_theme();
     for size in [(80, 24), (110, 32)] {
-        // this one is always one of the others
         let arts = termitype::ascii::list_ascii().into_iter();
-        let arts = arts.filter(|art| art != termitype::ascii::BY_SPEED);
         let screens = arts.map(|art| {
             let terminal = show_art(&art, size);
             // the uptime and the memory may change at any time
@@ -1690,4 +1688,50 @@ fn footer_keys_stand_out_and_unavailable_practice_stays_dimmed() {
             to_vt100(if missed { theme.sub() } else { theme.faint() })
         );
     }
+}
+
+#[test]
+fn the_speed_arts_are_selectable_and_the_tier_survives_a_resize() {
+    use termitype::actions::{Action, handle_action};
+    use termitype::variants::ResultsVariant;
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(None, Mode::Time(30), (80, 24));
+    let app = &mut terminal.app;
+    handle_action(app, Action::SetAsciiArt("Launch".into())).unwrap();
+    assert_eq!(
+        app.config.current_results_variant(),
+        ResultsVariant::Neofetch
+    );
+    for art in ["Slipstream", "Tiers"] {
+        handle_action(app, Action::CycleNextArt).unwrap();
+        assert_eq!(app.config.current_ascii_art(), art);
+    }
+    handle_action(app, Action::CyclePreviousArt).unwrap();
+    assert_eq!(app.config.current_ascii_art(), "Slipstream");
+    for view in [ResultsVariant::Graph, ResultsVariant::Minimal] {
+        app.config.change_results_variant(view);
+        handle_action(app, Action::CycleNextArt).unwrap();
+        assert_eq!(app.config.current_ascii_art(), "Slipstream");
+    }
+    handle_action(app, Action::SetAsciiArt("Tiers".into())).unwrap();
+    handle_action(app, Action::MenuOpen(MenuContext::Ascii)).unwrap();
+    terminal.render();
+    assert!(find(&terminal, "sample 81 wpm").is_some());
+    handle_action(&mut terminal.app, Action::MenuClose).unwrap();
+    let text = "type ".repeat(59) + "words";
+    let tracker = &mut terminal.app.tracker;
+    tracker.reset(text.clone(), Mode::Time(30));
+    for c in text.chars() {
+        tracker.type_char(c).unwrap();
+    }
+    tracker.start_time = Some(Instant::now() - Duration::from_secs(30));
+    tracker.complete();
+    assert_eq!(tracker.wpm(), 120.);
+    terminal.render();
+    assert!(find(&terminal, "next A at 165 wpm").is_some());
+    terminal.screen.resize(36, 15);
+    terminal.emulator.screen_mut().set_size(15, 36);
+    terminal.render();
+    assert!(find(&terminal, "Tier: B · A at 165 wpm").is_some());
+    assert!(find(&terminal, "termitype").is_some());
 }

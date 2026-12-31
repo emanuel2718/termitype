@@ -530,26 +530,21 @@ impl AppHandler {
         Ok(())
     }
 
-    // TODO: refactor this two `handle_cycle` functions into a single one that receives
-    // either `Direction::Next` or `Direction::Prev`
-    pub fn handle_cycle_next_art(self, app: &mut App) -> Result<(), AppError> {
-        let current = app.config.current_ascii_art();
-        let list = ascii::list_ascii();
-        if let Some(idx) = list.iter().position(|a| a == &current) {
-            let next_idx = (idx + 1) % list.len();
-            let next_art = list[next_idx].clone();
-            app.config.change_ascii_art(next_art);
+    pub fn handle_cycle_art(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
+        if app.config.current_results_variant() != ResultsVariant::Neofetch {
+            return Ok(());
         }
-        Ok(())
-    }
-
-    pub fn handle_cycle_prev_art(self, app: &mut App) -> Result<(), AppError> {
         let current = app.config.current_ascii_art();
         let list = ascii::list_ascii();
         if let Some(idx) = list.iter().position(|a| a == &current) {
-            let prev_idx = if idx == 0 { list.len() - 1 } else { idx - 1 };
-            let prev_art = list[prev_idx].clone();
-            app.config.change_ascii_art(prev_art);
+            let next = if is_forward {
+                (idx + 1) % list.len()
+            } else if idx == 0 {
+                list.len() - 1
+            } else {
+                idx - 1
+            };
+            app.config.change_ascii_art(list[next].clone());
         }
         Ok(())
     }

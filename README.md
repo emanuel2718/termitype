@@ -149,7 +149,7 @@ These only count for one session. To keep a setting, change it in the menu or in
 | `-l`, `--language <LANG>`                      | Language of the test                                                                       |
 | `--race <OPPONENT>`                            | Who to race against, see `--help` for the list                                             |
 | `--theme <THEME>`                              | The theme, or `random`                                                                     |
-| `--ascii <ASCII>`                              | The ASCII art of the `Neofetch` results. [`Speed`](#ascii-art) depends on how fast you are |
+| `--ascii <ASCII>`                              | Show [ASCII art](#ascii-art) in Neofetch. Try `Launch`, `Slipstream` or `Tiers` |
 | `--cursor <STYLE>`                             | beam, block, underline, blinking-beam, blinking-block or blinking-underline                |
 | `--results <STYLE>`                            | graph, neofetch or minimal                                                                 |
 | `--lines <COUNT>`                              | Maximum visible lines of text, 1 to 10                                                     |
@@ -219,8 +219,14 @@ On [Omarchy](https://omarchy.org), termitype uses your desktop theme by default 
 
 ### ASCII art
 
-The `Neofetch` results include over 60 logos and pictures. With `Speed`, the picture depends on how fast you were.
-To add your own, see [docs/ascii-art.md](docs/ascii-art.md).
+Choose **ASCII art** in the menu, search for a name in the command palette, or use `--ascii` to open Neofetch.
+Use ↑ and ↓ on the results to switch pictures.
+
+- `termitype --ascii Launch` sends a little terminal from its desk into orbit. Your rhythm shapes its exhaust.
+- `termitype --ascii Slipstream` draws your WPM in racing numerals.
+- `termitype --ascii Tiers -t 60` gives you a grade from F to S and the next target. At 60 seconds, A takes 150 WPM and S takes 200.
+
+See [how the tiers work](docs/ascii-art.md#tiers) or [add your own art](docs/ascii-art.md#adding-your-own).
 
 ## Development
 

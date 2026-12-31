@@ -392,11 +392,33 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         }
         Some(MenuVisualizer::AsciiVisualizer) => {
             let name = app.menu.current_item().map(|item| item.name());
-            let picture = name.and_then(ascii::get_preview);
-            let art = picture.and_then(|it| ascii::fitting(&it, inner.width, inner.height));
-            if let Some(art) = art {
-                let area = centered_rect(ascii::width(&art), ascii::height(&art), inner);
-                put_art(frame, area, &art, theme);
+            if let Some(picture) =
+                name.and_then(|n| ascii::Artwork::for_test(n, &app.tracker, true))
+            {
+                let sample = matches!(picture, ascii::Artwork::Generated(_))
+                    && !app.tracker.is_complete()
+                    && inner.height >= 9;
+                let bounds = Rect {
+                    height: inner.height - if sample { 2 } else { 0 },
+                    ..inner
+                };
+                if let Some(art) = picture.fit(bounds.width, bounds.height, theme) {
+                    let (width, height) = art.size();
+                    let area = centered_rect(width, height, bounds);
+                    put_art(frame, area, &art, theme);
+                    if sample {
+                        let label = format!("sample {} wpm", ascii::SAMPLE_WPM);
+                        let x = inner.x + (inner.width - label.len() as u16) / 2;
+                        put(
+                            frame,
+                            x,
+                            inner.bottom() - 1,
+                            inner.right(),
+                            &label,
+                            theme.sub(),
+                        );
+                    }
+                }
             }
         }
         None => {}

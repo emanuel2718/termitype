@@ -168,10 +168,11 @@ const ENTRIES: &[Entry] = &[
         read: |state, value| {
             let name = text(value)?;
             // looking for those of the user takes longer, and most of the time it is a bundled one
-            if assets::get_ascii(name).is_none() && !ascii::has_ascii(name) {
-                return Err(format!("there is no '{name}'"));
-            }
-            state.ascii = Some(name.to_string());
+            state.ascii = Some(if assets::get_ascii(name).is_some() {
+                name.to_string()
+            } else {
+                ascii::find_ascii(name).ok_or_else(|| format!("there is no '{name}'"))?
+            });
             Ok(())
         },
         write: |state| state.ascii.as_deref().unwrap_or_default().into(),

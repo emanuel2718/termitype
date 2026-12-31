@@ -584,8 +584,11 @@ impl Config {
             }
             .or(self.state.theme.take());
         }
-        if let Some(name) = &cli.ascii {
-            self.state.ascii = ascii::find_ascii(name).or(self.state.ascii.take());
+        if let Some(name) = &cli.ascii
+            && let Some(art) = ascii::find_ascii(name)
+        {
+            self.state.ascii = Some(art);
+            self.state.results_variant = ResultsVariant::Neofetch;
         }
         if let Some(name) = &cli.language {
             let language = LexiconBuilder::find_language(name).map(str::to_string);
@@ -1003,6 +1006,29 @@ mod tests {
         config.toggle(&Setting::Numbers).unwrap();
         config.save().unwrap();
         assert_eq!(content(), "language = \"spanish\"\nnumbers = false\n");
+    }
+
+    #[test]
+    fn selecting_art_on_the_command_line_opens_neofetch_unless_overridden() {
+        let mut config = Config::default();
+        for (input, expected) in [
+            ("speed", "Launch"),
+            ("SLIPSTREAM", "Slipstream"),
+            ("tier", "Tiers"),
+        ] {
+            config.apply_cli_args(Cli {
+                ascii: Some(input.into()),
+                ..Default::default()
+            });
+            assert_eq!(config.current_ascii_art(), expected);
+            assert_eq!(config.current_results_variant(), ResultsVariant::Neofetch);
+        }
+        config.apply_cli_args(Cli {
+            ascii: Some("Launch".into()),
+            results: Some("graph".into()),
+            ..Default::default()
+        });
+        assert_eq!(config.current_results_variant(), ResultsVariant::Graph);
     }
 
     #[test]

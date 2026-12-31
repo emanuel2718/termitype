@@ -9,7 +9,7 @@ use super::graph::{describe_race, describe_test, render_record};
 use crate::{
     app::App,
     ascii,
-    common::art::{Art, ArtColor, Picture, Shade},
+    common::art::{ArtColor, Shade},
     constants::APP_NAME,
     system,
     theme::Theme,
@@ -51,9 +51,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width: screen.width.saturating_sub(2 * margin),
         ..area
     };
-    let picture = ascii::art_for(&app.config.current_ascii_art(), app.tracker.summary().wpm);
-    let accent = picture.map_or(Shade::new(ArtColor::Main), |it| it.accent());
-    let lines = fitting_lines(describe(app, theme), area.height);
+    let picture = ascii::Artwork::for_test(&app.config.current_ascii_art(), &app.tracker, false);
+    let fitting = |width, height| picture.as_ref()?.fit(width, height, theme);
+    let accent = picture
+        .as_ref()
+        .map_or(Shade::new(ArtColor::Main), ascii::Artwork::accent);
+    let mut lines = fitting_lines(describe(app, theme), area.height);
 
     // it is the same for every picture, so the text stays where it is
     let text_width = info_width(app, &lines, area.height).min(MAX_INFO_WIDTH);
@@ -62,22 +65,26 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .saturating_sub(GAP + text_width)
         .min(MAX_ART_WIDTH)
         .min(area.height * 2 + 8);
-    if art_width >= MIN_ART_WIDTH {
-        let both = centered_rect(art_width + GAP + text_width, area.height, area);
+    if art_width >= MIN_ART_WIDTH
+        && let Some(art) = fitting(art_width, area.height)
+    {
+        // Center the picture in the space left by the text in one step. Centering
+        // it inside the already centered pair can lose a column to rounding twice.
+        let (width, height) = art.size();
+        let bounds = centered_rect(width + GAP + text_width, height, screen);
         let art_area = Rect {
-            width: art_width,
+            width,
+            ..bounds.clamp(area)
+        };
+        put_art(frame, art_area, &art, theme);
+        let both = centered_rect(art_width + GAP + text_width, area.height, area);
+        let info_area = Rect {
+            x: both.right() - text_width,
+            width: text_width,
             ..both
         };
-        if let Some(art) = fitting(picture, art_area) {
-            put_centered_art(frame, art_area, &art, theme);
-            let info_area = Rect {
-                x: both.right() - text_width,
-                width: text_width,
-                ..both
-            };
-            render_info(frame, app, theme, info_area, accent, lines);
-            return;
-        }
+        render_info(frame, app, theme, info_area, accent, lines);
+        return;
     }
 
     let art_height = area
@@ -90,11 +97,24 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let mut info_area = area;
     if art_width < MIN_ART_WIDTH
         && art_height >= MIN_ART_HEIGHT
-        && let Some(art) = fitting(picture, art_area)
+        && let Some(art) = fitting(art_area.width, art_area.height)
     {
-        put_centered_art(frame, art_area, &art, theme);
+        let (width, height) = art.size();
+        let bounds = centered_rect(width, height, art_area);
+        put_art(frame, bounds, &art, theme);
         info_area.y = art_area.bottom() + 1;
         info_area.height = area.bottom() - info_area.y;
+    } else if let Some(value) = picture.as_ref().and_then(ascii::Artwork::compact_tier)
+        && let Some(wpm) = lines.iter().position(|line| line.rank == 0)
+    {
+        lines.insert(
+            wpm + 1,
+            Line {
+                label: "Tier",
+                value,
+                rank: 1,
+            },
+        );
     }
     // with nothing next to it, it is the text that has to be in the middle
     let lines = fitting_lines(lines, info_area.height);
@@ -104,15 +124,6 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         info_area,
     );
     render_info(frame, app, theme, info_area, accent, lines);
-}
-
-fn fitting(picture: Option<Picture<'static>>, area: Rect) -> Option<Art<'static>> {
-    ascii::fitting(&picture?, area.width, area.height)
-}
-
-fn put_centered_art(frame: &mut Frame, area: Rect, art: &Art, theme: &Theme) {
-    let area = centered_rect(ascii::width(art), ascii::height(art), area);
-    put_art(frame, area, art, theme);
 }
 
 struct Line {

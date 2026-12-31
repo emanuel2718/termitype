@@ -837,6 +837,10 @@ impl Tracker {
         self.metrics.wpm
     }
 
+    pub(crate) fn raw_speeds(&self) -> &WpmSnapshots {
+        &self.wpm_snapshots
+    }
+
     /// Returns the current WPS (Words Per Second)
     pub fn wps(&self) -> f64 {
         self.wpm() / 60.0

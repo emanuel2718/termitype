@@ -44,6 +44,7 @@ const VISIBLE_ON_BLANK: Modifier = Modifier::UNDERLINED
 
 /// What widgets draw on. Has the same interface as `ratatui::Frame`.
 pub struct Frame<'a> {
+    pub(crate) has_colors: bool,
     buffer: &'a mut Buffer,
     cursor: Option<Position>,
 }
@@ -330,6 +331,7 @@ impl Screen {
     /// Draws a complete frame
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) {
         let mut frame = Frame {
+            has_colors: self.encoder.has_colors,
             buffer: &mut self.back,
             cursor: None,
         };

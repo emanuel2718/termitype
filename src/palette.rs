@@ -731,6 +731,15 @@ fn to_entry(item: &MenuItem, ctx: &MenuContext) -> Option<Entry> {
         ),
         // others chose these names
         Action::SetTheme(_) => Entry::new(Kind::Run(action.clone()), name, ""),
+        Action::SetAsciiArt(art) => {
+            let keywords = match art.as_str() {
+                "Launch" => "speed rocket terminal",
+                "Slipstream" => "speed wpm digits",
+                "Tiers" => "speed tierlist rank grade",
+                _ => "",
+            };
+            Entry::new(Kind::Run(action.clone()), name.to_lowercase(), keywords)
+        }
         Action::SetOpponent(opponent) => {
             let mut entry = Entry::new(Kind::Run(action.clone()), name, "");
             entry.about = opponent.description();
@@ -829,6 +838,10 @@ mod tests {
             ("spanish", "language spanish"),
             ("typescript", "language code_typescript"),
             ("neofetch", "results neofetch"),
+            ("launch", "ascii art launch"),
+            ("slipstream", "ascii art slipstream"),
+            ("tiers", "ascii art tiers"),
+            ("tierlist", "ascii art tiers"),
             // values
             ("60", "time 60 seconds"),
             ("60s", "time 60 seconds"),

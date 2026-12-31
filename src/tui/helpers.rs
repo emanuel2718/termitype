@@ -1,6 +1,6 @@
 use crate::{
     actions::Action,
-    common::art::Art,
+    ascii::Fitted,
     input::InputContext,
     keymap::keymap,
     terminal::is_terminal_app,
@@ -34,7 +34,14 @@ pub fn put(
 }
 
 /// Draws a picture from the top left of the area, with the colors of the theme
-pub fn put_art(frame: &mut Frame, area: Rect, art: &Art, theme: &Theme) {
+pub(crate) fn put_art(frame: &mut Frame, area: Rect, art: &Fitted, theme: &Theme) {
+    let art = match art {
+        Fitted::File(art) => art,
+        Fitted::Generated(canvas) => {
+            let colors = frame.has_colors;
+            return canvas.paint(frame.buffer_mut(), area, colors);
+        }
+    };
     let (mut x, mut last_row) = (area.x, 0);
     let last = art.height().saturating_sub(1).max(1) as f64;
     art.for_each_piece(|row, text, shade| {
