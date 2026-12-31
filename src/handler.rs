@@ -418,9 +418,11 @@ impl AppHandler {
         if app.stats.is_some() {
             return self.handle_stats_close(app);
         }
-        if app.modal.is_some() || app.leaderboard.is_some() {
+        if app.modal.is_some() {
             return Ok(());
         }
+        // the leaderboard leads to the stats, as they do to the leaderboard
+        app.leaderboard = None;
         let stats = app.open_db().map(|db| db.stats());
         match stats {
             Some(Ok(stats)) => {

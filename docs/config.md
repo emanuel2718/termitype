@@ -127,8 +127,10 @@ all of them.
 | `[keys.leaderboard]` | `close`         | `esc` `q`                                          | Close                         |
 |                      | `up`            | `up` `k`                                           | Previous result               |
 |                      | `down`          | `down` `j`                                         | Next result                   |
-|                      | `first`         | `g`                                                | First result                  |
-|                      | `last`          | `G`                                                | Last result                   |
+|                      | `page_up`       | `pageup`                                           | Page up                       |
+|                      | `page_down`     | `pagedown`                                         | Page down                     |
+|                      | `first`         | `g` `home`                                         | First result                  |
+|                      | `last`          | `G` `end`                                          | Last result                   |
 | `[keys.menu]`        | `up`            | `up` `k` `ctrl+p`                                  | Previous item                 |
 |                      | `down`          | `down` `j` `ctrl+n`                                | Next item                     |
 |                      | `page_up`       | `pageup`                                           | Page up                       |

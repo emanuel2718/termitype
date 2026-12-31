@@ -190,7 +190,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
         .submenu("Ascii Art", MenuContext::Ascii).shortcut('a').description("View ASCII Arts")
         .submenu("Lines", MenuContext::VisibleLines).shortcut('n').description("Visible Lines")
         .submenu("Cursor", MenuContext::Cursor).shortcut('c').description("Available Cursors")
-        .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard")
+        .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard").close_on_select()
         .action("Stats", Action::StatsToggle).shortcut('s').description("Open stats").tag("stats").close_on_select()
         .submenu("Keys", MenuContext::Keys).shortcut('K').description("All keys")
         .submenu("About", MenuContext::About).shortcut('A').description("About termitype")

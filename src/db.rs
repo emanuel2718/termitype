@@ -216,7 +216,7 @@ impl Default for LeaderboardQuery {
         Self {
             limit: DEFAULT_LEADERBOARD_LIMIT,
             offset: 0,
-            sort_by: LeaderboardColumn::CreatedAt,
+            sort_by: LeaderboardColumn::Wpm,
             sort_order: SortOrder::Descending,
         }
     }

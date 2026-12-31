@@ -284,8 +284,10 @@ static SECTIONS: [Section; 6] = [
         binding("close", "esc q", "Close", &[(&[Leaderboard], Action::LeaderboardClose)]),
         binding("up", "up k", "Previous result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Up))]),
         binding("down", "down j", "Next result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Down))]),
-        binding("first", "g", "First result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Home))]),
-        binding("last", "G", "Last result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::End))]),
+        binding("page_up", "pageup", "Page up", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::PageUp))]),
+        binding("page_down", "pagedown", "Page down", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::PageDown))]),
+        binding("first", "g home", "First result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::Home))]),
+        binding("last", "G end", "Last result", &[(&[Leaderboard], Action::LeaderboardNav(LeaderboardMotion::End))]),
     ]},
     Section { name: "menu", title: "Menu", is_for_typing: false, bindings: &[
         binding("up", "up k ctrl+p", "Previous item", &[(LISTS, Action::MenuNav(MenuMotion::Up))]),

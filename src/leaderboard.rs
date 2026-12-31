@@ -64,8 +64,8 @@ impl SortColumn {
 pub enum LeaderboardMotion {
     Up,
     Down,
-    // PageUp,
-    // PageDown,
+    PageUp,
+    PageDown,
     Home,
     End,
 }
@@ -96,7 +96,12 @@ pub struct Leaderboard {
     ids_ahead: IntoIter<i64>,
     pub state: Option<LeaderboardState>,
     pub table: TableState,
+    /// How many results there is space for
+    pub visible_rows: usize,
 }
+
+/// How many results it reads at once on the way to the last one
+const MAX_ROWS_AT_ONCE: usize = 10_000;
 
 impl Leaderboard {
     pub fn new() -> Self {
@@ -203,28 +208,39 @@ impl Leaderboard {
     }
 
     pub fn navigate(&mut self, db: &Db, motion: LeaderboardMotion) {
-        let data_len = self.data().len();
-        if data_len == 0 {
+        if self.data().is_empty() {
             return;
         }
-
+        // the last one is still there after a page, to see where it goes on
+        let page = self.visible_rows.saturating_sub(1).max(1);
         let current = self.table.selected().unwrap_or(0);
-        let new_idx = match motion {
+        let wanted = match motion {
             LeaderboardMotion::Up => current.saturating_sub(1),
-            LeaderboardMotion::Down => {
-                let next = current + 1;
-                if next >= data_len && self.has_more() {
-                    self.load(db, LoadType::More);
-                    next.min(self.data().len().saturating_sub(1))
-                } else {
-                    next.min(data_len.saturating_sub(1))
-                }
-            }
+            LeaderboardMotion::Down => current + 1,
+            LeaderboardMotion::PageUp => current.saturating_sub(page),
+            LeaderboardMotion::PageDown => current + page,
             LeaderboardMotion::Home => 0,
-            LeaderboardMotion::End => data_len.saturating_sub(1),
+            LeaderboardMotion::End => usize::MAX,
         };
+        self.load_up_to(db, wanted);
+        self.table
+            .select(Some(wanted.min(self.data().len().saturating_sub(1))));
+    }
 
-        self.table.select(Some(new_idx));
+    fn load_up_to(&mut self, db: &Db, idx: usize) {
+        let usual_limit = self.query.limit;
+        if idx == usize::MAX {
+            self.query.limit = MAX_ROWS_AT_ONCE;
+        }
+        while self.data().len() <= idx && self.has_more() {
+            let count = self.data().len();
+            self.load(db, LoadType::More);
+            // something went wrong, or somebody else deleted the rest
+            if self.data().len() == count {
+                break;
+            }
+        }
+        self.query.limit = usual_limit;
     }
 
     pub fn sort(&mut self, col: SortColumn, db: &Db) {
@@ -437,13 +453,56 @@ mod tests {
                         expected.data.extend(page.data);
                         expected.has_more = page.has_more;
 
-                        leaderboard.navigate(&db, LeaderboardMotion::End);
+                        leaderboard.table.select(Some(query.offset - 1));
                         leaderboard.navigate(&db, LeaderboardMotion::Down);
                         assert_eq!(leaderboard.table.selected(), Some(query.offset));
                     }
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_moving_by_pages_and_to_the_ends() {
+        // more ids than are looked up at once
+        let mut db = create_test_db();
+        insert_random_results(&mut db, 1200);
+        for column in SortColumn::all() {
+            let mut leaderboard = Leaderboard::new();
+            leaderboard.open(&db);
+            leaderboard.sort(column, &db);
+            let count = leaderboard.state.as_ref().unwrap().count;
+            leaderboard.visible_rows = 21;
+            let mut go = |motion| {
+                leaderboard.navigate(&db, motion);
+                let selected = leaderboard.table.selected().unwrap();
+                assert!(selected < leaderboard.data().len());
+                selected
+            };
+            assert_eq!(go(LeaderboardMotion::PageUp), 0);
+            assert_eq!(go(LeaderboardMotion::PageDown), 20);
+            assert_eq!(go(LeaderboardMotion::PageDown), 40);
+            assert_eq!(go(LeaderboardMotion::PageUp), 20);
+            assert_eq!(go(LeaderboardMotion::End), count - 1);
+            assert_eq!(go(LeaderboardMotion::PageDown), count - 1);
+            assert_eq!(go(LeaderboardMotion::Home), 0);
+
+            let mut query = leaderboard.query.clone();
+            assert_eq!(query.limit, 25);
+            (query.offset, query.limit) = (0, count);
+            assert_same(leaderboard.data(), &db.query_data(&query).unwrap().data);
+        }
+    }
+
+    #[test]
+    fn test_the_best_result_is_first() {
+        let mut db = create_test_db();
+        for wpm in [70, 90, 80] {
+            db.insert_test_result("Time", 60, "english", wpm, 95);
+        }
+        let mut leaderboard = Leaderboard::new();
+        leaderboard.open(&db);
+        assert_eq!(leaderboard.data()[0].wpm, 90);
     }
 
     #[test]

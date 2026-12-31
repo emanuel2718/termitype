@@ -25,6 +25,8 @@ fn hints() -> [Hint; 4] {
     let hint = |actions: &[Action], label| Hint::new(InputContext::Leaderboard, actions, label);
     let nav = |motions: [LeaderboardMotion; 2]| motions.map(Action::LeaderboardNav);
     [
+        // the last ones are left out if there is no space
+        hint(&[Action::LeaderboardClose], "close"),
         hint(
             &nav([LeaderboardMotion::Up, LeaderboardMotion::Down]),
             "move",
@@ -34,7 +36,6 @@ fn hints() -> [Hint; 4] {
             "first and last",
         ),
         Hint::text("letter", "sort"),
-        hint(&[Action::LeaderboardClose], "close"),
     ]
 }
 
@@ -48,7 +49,7 @@ struct Column {
 }
 
 /// The most important ones first, as those on the right are left out if there is no space.
-/// The date is always there and goes to the end.
+/// The date goes to the end.
 const COLUMNS: [Column; 8] = [
     Column {
         label: "wpm",
@@ -165,9 +166,9 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         return;
     }
 
-    let (columns, with_bar) = visible_columns(table.width);
     let sort = leaderboard.current_sort();
     let sort = (sort.0.to_value(), sort.1.clone());
+    let (columns, with_bar) = visible_columns(table.width, sort.0);
     render_header(frame, theme, table, &columns, with_bar, &sort);
 
     let rows = Rect {
@@ -176,6 +177,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
         ..table
     };
     let height = usize::from(rows.height);
+    leaderboard.visible_rows = height;
     let lowest = (selected + 1).saturating_sub(height);
     let offset = leaderboard.table.offset().clamp(lowest, selected);
     *leaderboard.table.offset_mut() = offset;
@@ -218,23 +220,27 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     }
 }
 
-/// Which columns there is space for, and whether there is some left for a bar
-fn visible_columns(width: u16) -> (Vec<&'static Column>, bool) {
+/// Which columns there is space for, and whether there is some left for a bar. The one that they are
+/// sorted by is always there, or the order would look random.
+fn visible_columns(width: u16, sort_by: &str) -> (Vec<&'static Column>, bool) {
+    let is_sorted_by = |column: &Column| column.sort_by.to_value() == sort_by;
     let mut left = width + GAP;
-    let mut columns: Vec<&Column> = COLUMNS
-        .iter()
-        .take_while(|column| {
-            let fits = left >= column.width + GAP;
-            left = left.saturating_sub(column.width + GAP);
+    let mut by_importance: Vec<usize> = (0..COLUMNS.len()).collect();
+    // after the speed
+    by_importance[1..].sort_by_key(|idx| !is_sorted_by(&COLUMNS[*idx]));
+    let mut visible: Vec<usize> = by_importance
+        .into_iter()
+        .take_while(|idx| {
+            let needed = COLUMNS[*idx].width + GAP;
+            let fits = left >= needed;
+            left = left.saturating_sub(needed);
             fits
         })
         .collect();
-    let with_bar = columns.len() == COLUMNS.len() && left >= BAR_WIDTH + GAP;
-    if columns.len() > 1 {
-        let date = columns.remove(1);
-        columns.push(date);
-    }
-    (columns, with_bar)
+    let with_bar = visible.len() == COLUMNS.len() && left >= BAR_WIDTH + GAP;
+    let is_date = |idx: &usize| matches!(COLUMNS[*idx].sort_by, LeaderboardColumn::CreatedAt);
+    visible.sort_by_key(|idx| (is_date(idx), *idx));
+    (visible.iter().map(|idx| &COLUMNS[*idx]).collect(), with_bar)
 }
 
 fn render_header(
@@ -281,4 +287,29 @@ fn render_bar(frame: &mut Frame, x: u16, y: u16, share: f64, style: Style) {
     let end = x + BAR_WIDTH;
     let x = put(frame, x, y, end, &"█".repeat(eighths / 8), style);
     put(frame, x, y, end, PARTS[eighths % 8], style);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_the_sorted_column_is_visible() {
+        let labels = |width, sort_by: &LeaderboardColumn| -> Vec<&str> {
+            let (columns, _) = visible_columns(width, sort_by.to_value());
+            columns.iter().map(|column| column.label).collect()
+        };
+        // from the narrowest terminal there can be
+        for width in 29..=MAX_WIDTH {
+            for column in &COLUMNS {
+                let shown = labels(width, &column.sort_by);
+                assert!(shown.contains(&column.label), "{} in {width}", column.label);
+                assert_eq!(shown[0], "wpm");
+            }
+        }
+        let by_wpm = labels(50, &LeaderboardColumn::Wpm);
+        assert_eq!(by_wpm, ["wpm", "accuracy", "raw", "date"]);
+        let by_language = labels(50, &LeaderboardColumn::Language);
+        assert_eq!(by_language, ["wpm", "language", "date"]);
+    }
 }

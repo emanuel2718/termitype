@@ -854,6 +854,7 @@ mod tests {
     use super::*;
     use crate::{
         config::{Config, ModeKind, Setting},
+        menu::MenuContext,
         quotes::QuoteLength,
         race::Caste,
         tracker::TypingStatus,
@@ -913,6 +914,22 @@ mod tests {
         assert!(app.stats.is_none() && app.leaderboard.is_some());
         app.handler.handle_leaderboard_toggle(&mut app).unwrap();
         assert!(app.stats.is_none() && app.leaderboard.is_none());
+        // and the other way around
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        assert!(app.stats.is_some() && app.leaderboard.is_none());
+    }
+
+    #[test]
+    fn test_the_leaderboard_closes_the_menu() {
+        let mut app = app_with_db("hello");
+        app.handler
+            .handle_menu_open(&mut app, MenuContext::Root)
+            .unwrap();
+        app.handler.handle_menu_shortcut(&mut app, 'l').unwrap();
+        assert!(app.leaderboard.is_some() && !app.menu.is_open());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(!app.is_anything_open());
     }
 
     #[test]
