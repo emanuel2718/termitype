@@ -2,9 +2,12 @@
 //! gone while somebody types.
 
 use crate::{
+    actions::Action,
     app::App,
     common::color::mix,
     constants::APP_VERSION,
+    input::InputContext,
+    menu::MenuContext,
     theme::Theme,
     tui::{
         helpers::{Hint, put_right},
@@ -25,7 +28,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 
     let gap = if area.width >= 80 { 3 } else { 2 };
     let mut x = area.x;
-    for hint in hints(app) {
+    for hint in hints(app).iter().filter(|hint| !hint.key.is_empty()) {
         if x + hint.width() > end {
             break;
         }
@@ -38,25 +41,30 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
 /// move the others.
 fn hints(app: &App) -> Vec<Hint> {
     if !app.tracker.is_complete() {
+        let hint = |actions: &[Action], label| Hint::new(InputContext::Idle, actions, label);
+        let lengths = [Action::CyclePreviousLength, Action::CycleNextLength];
         return vec![
-            Hint::new("esc", "menu"),
-            Hint::new("tab", "restart"),
-            Hint::new("←→", "length"),
-            Hint::new("↑↓", "mode"),
+            hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
+            hint(&[Action::Restart], "restart"),
+            hint(&lengths, "length"),
+            hint(&[Action::SwitchMode], "mode"),
         ];
     }
+    let hint = |actions: &[Action], label| Hint::new(InputContext::Completed, actions, label);
+    let views = [Action::CyclePreviousResult, Action::CycleNextResult];
     let mut hints = vec![
-        Hint::new("esc", "menu"),
-        Hint::new("tab", "next"),
-        Hint::new("r", "repeat"),
-        Hint::new("c", "copy"),
-        Hint::new("←→", "view"),
+        hint(&[Action::MenuOpen(MenuContext::Root)], "menu"),
+        hint(&[Action::Restart], "next"),
+        hint(&[Action::Redo], "repeat"),
+        hint(&[Action::CopyResult], "copy"),
+        hint(&views, "view"),
     ];
     if app.config.current_results_variant() == ResultsVariant::Neofetch {
-        hints.push(Hint::new("↑↓", "art"));
+        let arts = [Action::CycleNextArt, Action::CyclePreviousArt];
+        hints.push(hint(&arts, "art"));
     }
     if app.missed_words().next().is_some() {
-        hints.push(Hint::new("p", "practice"));
+        hints.push(hint(&[Action::PracticeMissedWords], "practice"));
     }
     hints
 }

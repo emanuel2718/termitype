@@ -14,6 +14,7 @@ use crate::{
         MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
     },
     desktop,
+    keymap::UserKeys,
     persistence::write_atomically,
     variants::{CursorVariant, ResultsVariant},
 };
@@ -32,6 +33,15 @@ const INTRODUCTION: &str = "\
 # The settings of termitype. What you change in the menu is saved here too, and your comments stay.
 # Options on the command line only count for one session.
 # https://github.com/emanuel2718/termitype/blob/main/docs/config.md
+";
+
+const KEYS_EXAMPLE: &str = "
+# Your own keys. The menu has a list of all keys, and the link above their names in here
+# [keys]
+# random_theme = \"f2\"
+#
+# [keys.results]
+# copy = [\"c\", \"y\"]
 ";
 
 /// One setting: how it is called, what a new file says about it, and how it gets in and out
@@ -172,6 +182,7 @@ const ENTRIES: &[Entry] = &[
 #[derive(Debug, Default)]
 pub struct Settings {
     pub state: ConfigState,
+    pub keys: UserKeys,
     /// What is wrong, one line for each
     pub problems: Vec<String>,
 }
@@ -273,6 +284,10 @@ fn parse(text: &str) -> Result<Settings, String> {
     let document: DocumentMut = text.parse().map_err(|err| describe(&err, text))?;
     let mut settings = Settings::default();
     for (key, item) in document.iter() {
+        if key == "keys" {
+            read_keys(&mut settings, item);
+            continue;
+        }
         let Some(entry) = ENTRIES.iter().find(|entry| entry.key == key) else {
             settings
                 .problems
@@ -288,6 +303,47 @@ fn parse(text: &str) -> Result<Settings, String> {
         }
     }
     Ok(settings)
+}
+
+/// `[keys]` has some keys, and sections with more of them
+fn read_keys(settings: &mut Settings, item: &Item) {
+    let Some(table) = item.as_table_like() else {
+        settings
+            .problems
+            .push("keys: this has to be a section".to_string());
+        return;
+    };
+    for (name, item) in table.iter() {
+        match item.as_table_like() {
+            Some(section) if UserKeys::is_section(name) => {
+                for (binding, item) in section.iter() {
+                    read_binding(settings, name, binding, item);
+                }
+            }
+            Some(_) => {
+                let problem = format!("keys: there is no section '{name}'");
+                settings.problems.push(problem);
+            }
+            None => read_binding(settings, "", name, item),
+        }
+    }
+}
+
+fn read_binding(settings: &mut Settings, section: &str, name: &str, item: &Item) {
+    let keys: Option<Vec<&str>> = match item.as_value() {
+        Some(Value::String(key)) => Some(vec![key.value()]),
+        Some(Value::Array(keys)) => keys.iter().map(Value::as_str).collect(),
+        _ => None,
+    };
+    let problems = match keys {
+        Some(keys) => settings.keys.set(section, name, &keys),
+        None => vec![format!("{name}: this has to be a key in quotes, or a list")],
+    };
+    let dot = if section.is_empty() { "" } else { "." };
+    let problems = problems.into_iter();
+    settings
+        .problems
+        .extend(problems.map(|problem| format!("keys{dot}{section}: {problem}")));
 }
 
 fn describe(err: &toml_edit::TomlError, text: &str) -> String {
@@ -323,6 +379,7 @@ fn new_file(state: &ConfigState) -> String {
         }
         text.push_str(&format!("{} = {}\n", entry.key, (entry.write)(state)));
     }
+    text.push_str(KEYS_EXAMPLE);
     text
 }
 
@@ -481,6 +538,46 @@ mod tests {
             settings.problems[0],
             "lines: this has to be a number from 1 to 10, not 99"
         );
+    }
+
+    #[test]
+    fn test_your_own_keys() {
+        let text = "[keys]\nrandom_theme = 'f2'\nstats = 5\n[keys.results]\ncopy = ['y', 'ctrl+i']
+            [keys.menu]\nclose = []\n[keys.moon]\n";
+        let settings = parse(text).unwrap();
+        let mut expected = UserKeys::default();
+        expected.set("", "random_theme", &["f2"]);
+        expected.set("results", "copy", &["y"]);
+        expected.set("menu", "close", &[]);
+        assert_eq!(settings.keys, expected);
+        assert_eq!(
+            settings.problems,
+            [
+                "keys: stats: this has to be a key in quotes, or a list",
+                "keys.results: copy: a terminal can not tell ctrl+i from tab",
+                "keys: there is no section 'moon'",
+            ]
+        );
+
+        // the example in a new file is one that works
+        let example: String = KEYS_EXAMPLE
+            .lines()
+            .skip(2)
+            .map(|line| line.trim_start_matches('#').to_string() + "\n")
+            .collect();
+        let settings = parse(&example).unwrap();
+        assert!(settings.problems.is_empty());
+        assert_ne!(settings.keys, UserKeys::default());
+    }
+
+    /// A setting that is new in the file does not end up in the section for keys
+    #[test]
+    fn test_settings_go_before_the_keys() {
+        let dir = TempDir::new().unwrap();
+        let file = file(&dir, "time = 60\n\n# mine\n[keys]\nstats = \"f3\"\n");
+        file.save(&ConfigState::default(), &["lines"]).unwrap();
+        let expected = "time = 60\nlines = 3\n\n# mine\n[keys]\nstats = \"f3\"\n";
+        assert_eq!(content(&file), expected);
     }
 
     #[test]

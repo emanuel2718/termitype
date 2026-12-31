@@ -10,9 +10,11 @@ mod table;
 mod words;
 
 use crate::{
+    actions::Action,
     common::color::mix,
     config::ModeKind,
-    stats::{Day, Length, Page, Stats},
+    input::InputContext,
+    stats::{Day, FilterPart, Length, Page, Stats},
     theme::Theme,
     tui::{
         helpers::{Hint, put, put_centered, put_right, put_shortened, width, wrap_text},
@@ -32,21 +34,25 @@ const MAX_HEIGHT: u16 = 44;
 /// It takes this many columns for two parts next to each other
 const MIN_WIDTH_FOR_TWO: u16 = 72;
 
-const CLOSE: Hint = Hint::new("esc", "close");
-const PAGE: Hint = Hint::new("←→", "page");
-const KEY: Hint = Hint::new("↑↓", "key");
-const TIME: Hint = Hint::new("r", "time");
-const TESTS: Hint = Hint::new("m", "tests");
-const LANGUAGE: Hint = Hint::new("l", "language");
-const ORDER: Hint = Hint::new("s", "sort");
-const RESULTS: Hint = Hint::new("ctrl+l", "all results");
-
-const fn hints(page: Page) -> &'static [Hint] {
-    match page {
-        Page::Overview | Page::Habits => &[CLOSE, PAGE, TIME, TESTS, LANGUAGE, RESULTS],
-        Page::Keys => &[CLOSE, PAGE, KEY, TIME, TESTS, LANGUAGE, ORDER, RESULTS],
-        Page::Words => &[CLOSE, PAGE, TIME, TESTS, LANGUAGE, ORDER, RESULTS],
+fn hints(page: Page) -> Vec<Hint> {
+    let hint = |actions: &[Action], label| Hint::new(InputContext::Stats, actions, label);
+    let filter = |part, label| hint(&[Action::StatsFilter(part, true)], label);
+    let mut hints = vec![
+        hint(&[Action::StatsClose], "close"),
+        hint(&[Action::StatsPage(false), Action::StatsPage(true)], "page"),
+    ];
+    if page == Page::Keys {
+        let keys = [Action::StatsKey(false), Action::StatsKey(true)];
+        hints.push(hint(&keys, "key"));
     }
+    hints.push(filter(FilterPart::Range, "time"));
+    hints.push(filter(FilterPart::Length, "tests"));
+    hints.push(filter(FilterPart::Language, "language"));
+    if matches!(page, Page::Keys | Page::Words) {
+        hints.push(hint(&[Action::StatsOrder], "sort"));
+    }
+    hints.push(hint(&[Action::LeaderboardToggle], "all results"));
+    hints
 }
 
 pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
@@ -75,7 +81,7 @@ pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     let has_hints = height >= 10;
     if has_hints {
         let hints_row = Rect::new(stage.x, stage.bottom() - 1, stage.width, 1);
-        render_hints(frame, theme, hints_row, hints(stats.page));
+        render_hints(frame, theme, hints_row, &hints(stats.page));
     }
     let content = below(stage, gap);
     let content = Rect {

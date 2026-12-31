@@ -27,6 +27,7 @@ pub mod desktop;
 pub mod error;
 pub mod handler;
 pub mod input;
+pub mod keymap;
 pub mod leaderboard;
 pub mod logger;
 pub mod menu;
@@ -71,7 +72,8 @@ pub fn start() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    let (config, problems) = Config::new(args)?;
+    let (config, keys, problems) = Config::new(args)?;
+    keymap::init(&keys);
     // it stays there after the app is gone
     for problem in &problems {
         log_warn!("{CONFIG_FILE}: {problem}");

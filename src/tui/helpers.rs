@@ -1,5 +1,8 @@
 use crate::{
+    actions::Action,
     common::art::Art,
+    input::InputContext,
+    keymap::keymap,
     terminal::is_terminal_app,
     theme::Theme,
     tui::screen::{Canvas, Frame, Ink},
@@ -124,25 +127,35 @@ pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
 }
 
 /// What a key does
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Hint {
     /// Keys that go together, such as `←→`, are a single one
-    pub key: &'static str,
+    pub key: String,
     pub label: &'static str,
 }
 
 impl Hint {
-    pub const fn new(key: &'static str, label: &'static str) -> Self {
+    /// The keys for these actions, which may be different ones for everybody
+    pub fn new(ctx: InputContext, actions: &[Action], label: &'static str) -> Self {
+        Self {
+            key: keymap().hint(ctx, actions),
+            label,
+        }
+    }
+
+    /// For what is not about a single key
+    pub fn text(key: &str, label: &'static str) -> Self {
+        let key = key.to_string();
         Self { key, label }
     }
 
     pub fn width(&self) -> u16 {
-        width(self.key) + 1 + width(self.label)
+        width(&self.key) + 1 + width(self.label)
     }
 
     pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: Color, label: Color) {
         let end = x + self.width();
-        let x = put(frame, x, y, end, self.key, key) + 1;
+        let x = put(frame, x, y, end, &self.key, key) + 1;
         put(frame, x, y, end, self.label, label);
     }
 }
@@ -153,7 +166,9 @@ pub fn render_hints(frame: &mut Frame, area: Rect, key: Color, label: Color, hin
     const MIN_GAP: u16 = 2;
     let mut total = 0;
     let mut count = 0;
-    for hint in hints {
+    // there may be nothing that does it
+    let hints = hints.iter().filter(|hint| !hint.key.is_empty());
+    for hint in hints.clone() {
         let gaps = MIN_GAP * count;
         if total + gaps + hint.width() > area.width {
             break;

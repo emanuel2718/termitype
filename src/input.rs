@@ -1,11 +1,8 @@
 use crate::{
     actions::Action,
-    builders::keymap_builder::{
-        global_keymap, idle_keymap, leaderboard_keymap, menu_base_keymap, menu_search_keymap,
-        modal_keymap, results_keymap, stats_keymap, typing_keymap,
-    },
+    keymap::{Key, KeyMap, keymap},
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent};
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,9 +16,18 @@ pub enum InputContext {
     Stats,
 }
 
-#[derive(Default)]
 pub struct Input {
+    keymap: &'static KeyMap,
     last_esc_time: Option<Instant>,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self {
+            keymap: keymap(),
+            last_esc_time: None,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -51,93 +57,27 @@ impl Input {
             self.last_esc_time = Some(now);
         }
 
-        if let Some(action) = global_keymap().get_action_from(&event) {
-            // nobody types this by accident after the end of a test
-            let is_quit = action == Action::Quit;
-            return Self::wrap_input_result(action, is_quit);
+        let key = Key::from(&event);
+        if let Some(action) = self.keymap.get(key, ctx) {
+            // nobody types this by accident after the end of a test, unless it is a letter. Those who
+            // are used to press enter after a restart can go on doing so, as it does nothing then
+            let skip_debounce = matches!(action, Action::Quit | Action::Restart) && !key.is_text();
+            return Self::wrap_input_result(action.clone(), skip_debounce);
         }
 
-        if Self::is_restart(&event, &ctx) {
-            return Self::wrap_input_result(Action::Restart, true);
-        }
-
-        if self.is_typing_input(event, &ctx)
-            && let Some(c) = event.code.as_char()
-        {
-            return Self::wrap_input_result(Action::Input(c), false);
-        }
-
-        let keymap = match ctx {
-            InputContext::Idle => idle_keymap(),
-            InputContext::Typing => typing_keymap(),
-            InputContext::Completed => results_keymap(),
-            InputContext::Modal => modal_keymap(),
-            InputContext::Menu { searching: false } => menu_base_keymap(),
-            InputContext::Menu { searching: true } => menu_search_keymap(),
-            InputContext::Leaderboard => leaderboard_keymap(),
-            InputContext::Stats => stats_keymap(),
+        let action = match (event.code, ctx) {
+            (KeyCode::Char(chr), _) if key.is_text() => match ctx {
+                InputContext::Idle | InputContext::Typing => Action::Input(chr),
+                InputContext::Menu { searching: false } => Action::MenuShortcut(chr),
+                InputContext::Menu { searching: true } => Action::MenuUpdateSearch(chr.to_string()),
+                InputContext::Modal => Action::ModalInput(chr),
+                InputContext::Completed | InputContext::Leaderboard | InputContext::Stats => {
+                    Action::NoOp
+                }
+            },
+            _ => Action::NoOp,
         };
-
-        if let Some(action) = keymap.get_action_from(&event) {
-            return Self::wrap_input_result(action, false);
-        }
-
-        // try handling menu shortcuts key inputs
-        if self.is_menu_shortcut_input(event, &ctx)
-            && let Some(c) = event.code.as_char()
-        {
-            return Self::wrap_input_result(Action::MenuShortcut(c), false);
-        }
-
-        // handle menu search query input
-        if self.is_menu_search_input(event, &ctx)
-            && let Some(c) = event.code.as_char()
-        {
-            let action = Action::MenuUpdateSearch(c.to_string());
-            return Self::wrap_input_result(action, false);
-        }
-
-        // handle modal inputs
-        if self.is_modal_input(event, &ctx)
-            && let Some(c) = event.code.as_char()
-        {
-            return Self::wrap_input_result(Action::ModalInput(c), false);
-        }
-
-        Self::wrap_input_result(Action::NoOp, false)
-    }
-
-    /// The same as the quick restart of Monkeytype. Those who are used to press enter after it can
-    /// go on doing so, as enter does nothing at that point.
-    fn is_restart(event: &KeyEvent, ctx: &InputContext) -> bool {
-        event.code == KeyCode::Tab
-            && matches!(
-                ctx,
-                InputContext::Idle | InputContext::Typing | InputContext::Completed
-            )
-    }
-
-    fn is_typing_input(&self, event: KeyEvent, ctx: &InputContext) -> bool {
-        matches!(event.code, KeyCode::Char(_))
-            && !event
-                .modifiers
-                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-            && matches!(ctx, InputContext::Idle | InputContext::Typing)
-            && !matches!(ctx, InputContext::Menu { .. })
-    }
-
-    fn is_modal_input(&self, event: KeyEvent, ctx: &InputContext) -> bool {
-        matches!(event.code, KeyCode::Char(_)) && matches!(ctx, InputContext::Modal)
-    }
-
-    fn is_menu_shortcut_input(&self, event: KeyEvent, ctx: &InputContext) -> bool {
-        matches!(event.code, KeyCode::Char(_))
-            && matches!(ctx, InputContext::Menu { searching: false })
-    }
-
-    fn is_menu_search_input(&self, event: KeyEvent, ctx: &InputContext) -> bool {
-        matches!(event.code, KeyCode::Char(_))
-            && matches!(ctx, InputContext::Menu { searching: true })
+        Self::wrap_input_result(action, false)
     }
 
     /// Creates an InputResult with the given action and debounce skip flag.
@@ -202,8 +142,10 @@ mod tests {
         let mut input = Input::new();
 
         let typing_event = create_event(KeyModifiers::NONE, KeyCode::Char('c'));
-        assert!(input.is_typing_input(typing_event, &InputContext::Idle));
-        assert!(input.is_typing_input(typing_event, &InputContext::Typing));
+        for ctx in [InputContext::Idle, InputContext::Typing] {
+            let result = input.handle(typing_event, ctx);
+            assert_eq!(result.action, Action::Input('c'));
+        }
 
         // should be a quit sequence
         let non_typing_event = create_event(KeyModifiers::CONTROL, KeyCode::Char('c'));
@@ -247,6 +189,23 @@ mod tests {
         let event = create_event(KeyModifiers::NONE, KeyCode::Char('s'));
         let result = input.handle(event, InputContext::Menu { searching: false });
         assert_eq!(result.action, Action::MenuShortcut('s'));
+    }
+
+    /// Somebody who presses ctrl+o in a menu does not mean the entry with an o
+    #[test]
+    fn test_letters_with_ctrl_or_alt_are_not_letters() {
+        let mut input = Input::new();
+        for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let event = create_event(modifier, KeyCode::Char('o'));
+            for ctx in [
+                InputContext::Typing,
+                InputContext::Modal,
+                InputContext::Menu { searching: false },
+                InputContext::Menu { searching: true },
+            ] {
+                assert_eq!(input.handle(event, ctx).action, Action::NoOp, "{ctx:?}");
+            }
+        }
     }
 
     #[test]

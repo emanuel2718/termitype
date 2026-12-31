@@ -20,6 +20,7 @@ pub enum MenuContext {
     VisibleLines,
     Leaderboard,
     Race,
+    Keys,
     About,
     CommandPalette,
 }

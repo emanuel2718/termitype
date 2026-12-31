@@ -1,6 +1,7 @@
 use crate::actions::Action;
 use crate::ascii;
 use crate::config::{Config, Setting};
+use crate::keymap::keymap;
 use crate::menu::{MenuContent, MenuContext, MenuItem, MenuVisualizer};
 use crate::modal::ModalContext;
 use crate::race::Opponent;
@@ -130,6 +131,7 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::Ascii => build_ascii_menu(config),
         MenuContext::Leaderboard => build_leaderboard_menu(config),
         MenuContext::Race => build_race_menu(config),
+        MenuContext::Keys => build_keys_menu(config),
         MenuContext::About => build_about_menu(config),
         MenuContext::CommandPalette => build_cmd_palette(config),
     }
@@ -149,6 +151,7 @@ fn build_root_menu(_config: &Config) -> MenuContent {
         .submenu("Cursor", MenuContext::Cursor).shortcut('c').description("Available Cursors")
         .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard")
         .action("Stats", Action::StatsToggle).shortcut('s').description("Open stats").tag("stats").close_on_select()
+        .submenu("Keys", MenuContext::Keys).shortcut('K').description("All keys")
         .submenu("About", MenuContext::About).shortcut('A').description("About termitype")
         .action("Exit", Action::ModalOpen(ModalContext::ExitConfirmation)).description("Exit termitype").tag("exit").shortcut('Q')
         .build()
@@ -358,6 +361,21 @@ fn build_leaderboard_menu(_config: &Config) -> MenuContent {
         .build()
 }
 
+fn build_keys_menu(_config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Keys", MenuContext::Keys).informational();
+    for (idx, (title, keys)) in keymap().sections().enumerate() {
+        if idx > 0 {
+            builder = builder.info("", "");
+        }
+        builder = builder.info("", title);
+        for (about, keys) in keys {
+            let keys = if keys.is_empty() { "none" } else { &keys };
+            builder = builder.info(about, keys);
+        }
+    }
+    builder.build()
+}
+
 fn build_about_menu(config: &Config) -> MenuContent {
     let settings = config.settings_file().shown_path().unwrap_or_default();
     MenuBuilder::new("About", MenuContext::About)
@@ -416,6 +434,29 @@ mod tests {
             content_from_ctx.current_index(),
             root_content.current_index()
         );
+    }
+
+    /// Keys that move around in the menu come first, so such a shortcut would do nothing
+    #[test]
+    fn test_shortcuts_are_unique() {
+        let config = Config::default();
+        for ctx in [
+            MenuContext::Root,
+            MenuContext::Options,
+            MenuContext::Time,
+            MenuContext::Words,
+            MenuContext::VisibleLines,
+        ] {
+            let menu = build_menu_from_context(ctx.clone(), &config);
+            let mut used = Vec::new();
+            for shortcut in menu.items("").iter().filter_map(|item| item.shortcut) {
+                let key = shortcut.to_string().parse().unwrap();
+                let place = crate::input::InputContext::Menu { searching: false };
+                assert_eq!(keymap().get(key, place), None, "{ctx:?} {shortcut}");
+                assert!(!used.contains(&shortcut), "{ctx:?} {shortcut}");
+                used.push(shortcut);
+            }
+        }
     }
 
     #[test]

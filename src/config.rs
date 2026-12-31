@@ -8,6 +8,7 @@ use crate::{
     },
     desktop,
     error::AppError,
+    keymap::UserKeys,
     log_warn,
     persistence::Persistence,
     race::Opponent,
@@ -432,8 +433,9 @@ const OLD_SETTINGS: &str = "config";
 const KNOWS_REPLAYS: &str = "knows_replays";
 
 impl Config {
-    /// Also returns what is wrong with the settings file. That is no reason not to start
-    pub fn new(cli: Cli) -> Result<(Self, Vec<String>)> {
+    /// Also returns the keys of the user, and what is wrong with the settings file. That is no reason
+    /// not to start
+    pub fn new(cli: Cli) -> Result<(Self, UserKeys, Vec<String>)> {
         let mut persistence = Persistence::new()?;
         let file = SettingsFile::new();
         let settings = file.read().unwrap_or_else(|| {
@@ -449,7 +451,11 @@ impl Config {
                 }
                 Err(err) => problems.push(format!("could not be written: {err}")),
             }
-            Settings { state, problems }
+            Settings {
+                state,
+                problems,
+                ..Settings::default()
+            }
         });
         if let Err(err) = persistence.flush() {
             log_warn!("Could not save the state: {err}");
@@ -464,7 +470,7 @@ impl Config {
         };
         config.state.knows_replays |= config.persistence.get(KNOWS_REPLAYS) == Some("true");
         config.apply_cli_args(cli);
-        Ok((config, settings.problems))
+        Ok((config, settings.keys, settings.problems))
     }
 
     /// Saves what was changed, and nothing else

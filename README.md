@@ -113,6 +113,8 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `esc`                                         | Go back                                 |
 |                  | `q`                                           | Close                                   |
 
+You can [change most of them](docs/config.md#keys), and `Keys` in the menu shows the ones that you have now.
+
 The mouse does nothing. To select text with it, hold `shift` (some terminals use `alt` or `fn`).
 
 </details>
@@ -220,7 +222,7 @@ See [docs/performance.md](docs/performance.md) for notes on performance, and
 - [ ] Racing vroom vroom
 - [ ] Multiplayer
 - [x] A [config file](docs/config.md) that you can edit
-- [ ] Your own key mappings
+- [x] Your own [key mappings](docs/config.md#keys)
 - [ ] Your own themes
 - [x] Your own ASCII art
 - [ ] Better word lists

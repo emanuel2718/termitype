@@ -1,7 +1,10 @@
 use crate::{
+    actions::Action,
     app::App,
     common::{color::mix, strings::truncate_to_width},
     db::{LeaderboardColumn, LeaderboardResult, SortOrder},
+    input::InputContext,
+    leaderboard::LeaderboardMotion,
     theme::Theme,
     tui::{
         helpers::{Hint, draw_box, fill, put, put_centered, put_right, render_hints, width},
@@ -17,12 +20,22 @@ const PADDING: u16 = 3;
 const GAP: u16 = 3;
 const BAR_WIDTH: u16 = 12;
 
-const HINTS: [Hint; 4] = [
-    Hint::new("↑↓", "move"),
-    Hint::new("g G", "first and last"),
-    Hint::new("letter", "sort"),
-    Hint::new("esc", "close"),
-];
+fn hints() -> [Hint; 4] {
+    let hint = |actions: &[Action], label| Hint::new(InputContext::Leaderboard, actions, label);
+    let nav = |motions: [LeaderboardMotion; 2]| motions.map(Action::LeaderboardNav);
+    [
+        hint(
+            &nav([LeaderboardMotion::Up, LeaderboardMotion::Down]),
+            "move",
+        ),
+        hint(
+            &nav([LeaderboardMotion::Home, LeaderboardMotion::End]),
+            "first and last",
+        ),
+        Hint::text("letter", "sort"),
+        hint(&[Action::LeaderboardClose], "close"),
+    ]
+}
 
 struct Column {
     /// Its first letter is the key to sort by it
@@ -126,7 +139,7 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let has_hints = inner.height >= 10;
     if has_hints {
         let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-        render_hints(frame, row, theme.fg(), theme.sub(), &HINTS);
+        render_hints(frame, row, theme.fg(), theme.sub(), &hints());
     }
     let table = Rect {
         y: inner.y + 2,

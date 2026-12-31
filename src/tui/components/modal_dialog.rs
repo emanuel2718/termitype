@@ -1,4 +1,6 @@
 use crate::{
+    actions::Action,
+    input::InputContext,
     modal::{Modal, ModalContext, ModalKind},
     theme::Theme,
     tui::{
@@ -49,7 +51,11 @@ pub fn render(frame: &mut Frame, modal: &Modal, theme: &Theme, area: Rect) {
         ModalKind::Input => "ok",
         ModalKind::Confirmation => "yes",
     };
-    let hints = [Hint::new("enter", confirm), Hint::new("esc", "cancel")];
+    let hint = |action, label| Hint::new(InputContext::Modal, &[action], label);
+    let hints = [
+        hint(Action::ModalConfirm, confirm),
+        hint(Action::ModalClose, "cancel"),
+    ];
     render_hints(frame, row(last), theme.fg(), theme.sub(), &hints);
 }
 

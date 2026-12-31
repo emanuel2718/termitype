@@ -6,7 +6,8 @@ use crate::{
     ascii,
     common::color::mix,
     config::{Config, Mode},
-    menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuVisualizer},
+    input::InputContext,
+    menu::{Menu, MenuAction, MenuContent, MenuContext, MenuItem, MenuMotion, MenuVisualizer},
     theme::{self, Theme},
     tui::{
         components::theme_preview,
@@ -21,7 +22,7 @@ use ratatui::{layout::Rect, style::Style};
 
 const LIST_WIDTH: u16 = 54;
 /// For texts that must not be cut off, such as links and paths
-const LONG_LIST_WIDTH: u16 = 74;
+const LONG_LIST_WIDTH: u16 = 78;
 const LIST_WIDTH_WITH_PREVIEW: u16 = 34;
 const PREVIEW_WIDTH: u16 = 46;
 const MAX_LIST_HEIGHT: u16 = 16;
@@ -29,16 +30,27 @@ const PREVIEW_LIST_HEIGHT: u16 = 18;
 /// Space between the edge of the box and what is in it
 const PADDING: u16 = 3;
 
-const HINTS: [Hint; 3] = [
-    Hint::new("enter", "select"),
-    Hint::new("/", "search"),
-    Hint::new("esc", "back"),
-];
-const SEARCH_HINTS: [Hint; 3] = [
-    Hint::new("enter", "select"),
-    Hint::new("↑↓", "move"),
-    Hint::new("esc", "back"),
-];
+fn hints(menu: &Menu) -> Vec<Hint> {
+    let searching = menu.is_searching();
+    let hint =
+        |actions: &[Action], label| Hint::new(InputContext::Menu { searching }, actions, label);
+    let up_and_down = [MenuMotion::Up, MenuMotion::Down].map(Action::MenuNav);
+    let is_list = menu
+        .current_menu()
+        .is_some_and(|content| content.is_informational);
+    let mut hints = Vec::new();
+    if !is_list {
+        hints.push(hint(&[Action::MenuSelect], "select"));
+    }
+    if searching {
+        hints.push(hint(&up_and_down, "move"));
+        hints.push(hint(&[Action::MenuExitSearch], "back"));
+    } else {
+        hints.push(hint(&[Action::MenuInitSearch], "search"));
+        hints.push(hint(&[Action::MenuGoBack], "back"));
+    }
+    hints
+}
 
 pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     let Some(content) = app.menu.current_menu() else {
@@ -84,13 +96,9 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     render_header(frame, &app.menu, theme, Rect { height: 1, ..inner });
     let has_hints = inner.height >= 9;
     if has_hints {
-        let hints = if app.menu.is_searching() {
-            &SEARCH_HINTS
-        } else {
-            &HINTS
-        };
+        let hints = hints(&app.menu);
         let row = Rect::new(inner.x, inner.bottom() - 1, inner.width, 1);
-        render_hints(frame, row, theme.fg(), theme.sub(), hints);
+        render_hints(frame, row, theme.fg(), theme.sub(), &hints);
     }
     let list = Rect {
         y: inner.y + 2,
@@ -184,14 +192,13 @@ fn render_item(
     area: Rect,
 ) {
     let (y, end) = (area.y, area.right());
-    if let MenuAction::Info(key, value) = &item.action {
-        put(frame, area.x, y, end, &key.to_lowercase(), theme.sub());
-        put(frame, area.x + 13, y, end, value, theme.fg());
-        return;
-    }
-
+    let info = match &item.action {
+        MenuAction::Info(key, value) => Some((key, value)),
+        _ => None,
+    };
     let mut bg = theme.surface();
-    if is_selected {
+    // there is nothing to select in a text, but if it is long then it matters where one is
+    if is_selected && (info.is_none() || content.len() > usize::from(MAX_LIST_HEIGHT)) {
         // the highlight goes on into the padding, so that the text stays where it is
         bg = mix(bg, theme.main(), 0.16);
         let bar = Rect::new(area.x - 2, y, area.width + 4, 1);
@@ -206,6 +213,26 @@ fn render_item(
         );
     }
     let style = |color| Style::new().fg(color).bg(bg);
+
+    if let Some((key, value)) = info {
+        if key.is_empty() {
+            let title = style(theme.main()).bold();
+            put(frame, area.x, y, end, &value.to_lowercase(), title);
+            return;
+        }
+        put(
+            frame,
+            area.x,
+            y,
+            end,
+            &key.to_lowercase(),
+            style(theme.sub()),
+        );
+        let is_keys = content.ctx == MenuContext::Keys;
+        let column = if is_keys { 27 } else { 13 };
+        put(frame, area.x + column, y, end, value, style(theme.fg()));
+        return;
+    }
 
     // from right to left: key, value, name
     let mut end = end;
