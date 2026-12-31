@@ -8,8 +8,8 @@ All settings are in `config.toml`:
 | macOS   | `~/Library/Application Support/termitype/config.toml` |
 | Windows | `%APPDATA%\termitype\config.toml`                     |
 
-If `$XDG_CONFIG_HOME` is set, it is `$XDG_CONFIG_HOME/termitype/config.toml` everywhere. `About` in the menu
-shows where it is on your computer.
+On Linux and macOS, setting `$XDG_CONFIG_HOME` moves the file to `$XDG_CONFIG_HOME/termitype/config.toml`.
+`About` in the menu shows the path on your computer.
 
 termitype writes the file with all settings the first time that it starts. If you had an older version, your
 settings are taken over. The file is read once, at the start.
@@ -19,7 +19,8 @@ settings are taken over. The file is read once, at the start.
 - Options on the command line only count for one session and are never saved.
 - Settings that are missing have their default value.
 - If a value is wrong, termitype says so and uses the default. The others still count.
-- If the file is no valid TOML, termitype starts with the defaults and does not touch the file.
+- If the file contains invalid TOML, termitype leaves it untouched and uses the defaults. These save results and
+  replays. Use `--no-save` to skip both or `--no-replays` to save only results while you fix the file.
 - The file can be a link, for example to a folder with your dotfiles.
 
 ## Settings
@@ -58,6 +59,8 @@ none:
 ```toml
 [keys]
 random_theme = "f2"
+toggle_stats = "f3"
+toggle_leaderboard = "f4"
 
 [keys.test]
 next_test = ["tab", "ctrl+n"]
@@ -65,7 +68,16 @@ next_test = ["tab", "ctrl+n"]
 [keys.results]
 copy = "y"
 quit = []
+
+[keys.stats]
+next_page = "n"
+
+[keys.leaderboard]
+close = "x"
 ```
+
+The older names `stats` and `leaderboard` still work in `[keys]`. TOML reserves these names when you use
+`[keys.stats]` or `[keys.leaderboard]`, so use `toggle_stats` and `toggle_leaderboard` as shown above.
 
 - A key is a single character such as `x`, `X` or `/`, or one of `enter`, `tab`, `esc`, `space`, `backspace`,
   `delete`, `insert`, `home`, `end`, `pageup`, `pagedown`, `left`, `right`, `up`, `down` and `f1` to `f12`.
@@ -89,8 +101,8 @@ and `bksp` for Backspace. An ellipsis means there are more bindings. Run `termit
 | -------------------- | --------------- | -------------------------------------------------- | ----------------------------- |
 | `[keys]`             | `quit`          | `ctrl+c` `ctrl+z`                                  | Quit                          |
 |                      | `toggle_menu`   | `ctrl+space`                                       | Open or close menu            |
-|                      | `stats`         | `ctrl+s`                                           | Open or close stats           |
-|                      | `leaderboard`   | `ctrl+l`                                           | Open or close leaderboard     |
+|                      | `toggle_stats`  | `ctrl+s`                                           | Open or close stats           |
+|                      | `toggle_leaderboard` | `ctrl+l`                                      | Open or close leaderboard     |
 |                      | `random_theme`  | `ctrl+t`                                           | Random theme                  |
 | `[keys.test]`        | `next_test`     | `tab`                                              | Next test                     |
 |                      | `menu`          | `esc`                                              | Open the menu                 |

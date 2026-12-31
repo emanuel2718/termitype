@@ -241,8 +241,8 @@ static SECTIONS: [Section; 7] = [
     Section { name: "", title: "Anywhere", is_for_typing: true, bindings: &[
         binding("quit", "ctrl+c ctrl+z", "Quit", &[(&CONTEXTS, Action::Quit)]),
         binding("toggle_menu", "ctrl+space", "Open or close menu", &[(&CONTEXTS, Action::MenuToggle)]).compact("Toggle menu"),
-        binding("stats", "ctrl+s", "Open or close stats", &[(&CONTEXTS, Action::StatsToggle)]).compact("Toggle stats"),
-        binding("leaderboard", "ctrl+l", "Open or close leaderboard", &[(&CONTEXTS, Action::LeaderboardToggle)]).compact("Leaderboard"),
+        binding("toggle_stats", "ctrl+s", "Open or close stats", &[(&CONTEXTS, Action::StatsToggle)]).compact("Toggle stats"),
+        binding("toggle_leaderboard", "ctrl+l", "Open or close leaderboard", &[(&CONTEXTS, Action::LeaderboardToggle)]).compact("Leaderboard"),
         binding("random_theme", "ctrl+t", "Random theme", &[(&CONTEXTS, Action::RandomizeTheme)]),
     ]},
     Section { name: "test", title: "Test", is_for_typing: true, bindings: &[
@@ -361,10 +361,25 @@ impl UserKeys {
         let Some((section_idx, section)) = found else {
             return vec![format!("there is no section '{section_name}'")];
         };
+        // Older files use the names of the sections as keys, which TOML only allows without the section.
+        let binding_name = match (section_name, name) {
+            ("", "stats") => "toggle_stats",
+            ("", "leaderboard") => "toggle_leaderboard",
+            _ => name,
+        };
         let mut bindings = section.bindings.iter();
-        let Some(idx) = bindings.position(|binding| binding.name == name) else {
+        let Some(idx) = bindings.position(|binding| binding.name == binding_name) else {
             return vec![format!("there is no '{name}'")];
         };
+        if self
+            .bindings
+            .iter()
+            .any(|(s, i, _)| (*s, *i) == (section_idx, idx))
+        {
+            return vec![format!(
+                "{binding_name} is set twice, keeping the first binding"
+            )];
+        }
         let mut problems = Vec::new();
         let mut accepted = Vec::new();
         for text in keys {
@@ -627,6 +642,9 @@ mod tests {
             names.dedup();
             assert_eq!(names.len(), section.bindings.len());
             for binding in section.bindings {
+                if section.name.is_empty() {
+                    assert!(!UserKeys::is_section(binding.name), "{}", binding.name);
+                }
                 let expected: Vec<Key> = binding.keys.split(' ').map(key).collect();
                 assert_eq!(kept.next().unwrap().1, expected, "{}", binding.name);
                 if section.is_for_typing {

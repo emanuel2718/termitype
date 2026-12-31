@@ -229,7 +229,9 @@ impl SettingsFile {
         let path = self.path.as_ref()?;
         match fs::read_to_string(path) {
             Ok(text) => Some(parse(&text).unwrap_or_else(|problem| Settings {
-                problems: vec![format!("{problem}. Until that is fixed, nothing is saved")],
+                problems: vec![format!(
+                    "{problem}. Using defaults. Changes to settings won't be saved"
+                )],
                 ..Settings::default()
             })),
             Err(err) if err.kind() == io::ErrorKind::NotFound => None,
@@ -578,6 +580,43 @@ mod tests {
         assert_ne!(settings.keys, UserKeys::default());
     }
 
+    #[test]
+    fn test_global_shortcuts_and_their_sections_can_share_a_file() {
+        use crate::{actions::Action, input::InputContext, keymap::KeyMap};
+
+        let settings = parse(
+            "[keys]\ntoggle_stats = 'f3'\ntoggle_leaderboard = 'f4'\n\
+             [keys.stats]\nnext_page = 'n'\n\
+             [keys.leaderboard]\nclose = 'x'\n",
+        )
+        .unwrap();
+        assert!(settings.problems.is_empty(), "{:?}", settings.problems);
+        let map = KeyMap::new(&settings.keys);
+        for (key, context, action) in [
+            ("f3", InputContext::Idle, Action::StatsToggle),
+            ("f4", InputContext::Stats, Action::LeaderboardToggle),
+            ("n", InputContext::Stats, Action::StatsPage(true)),
+            ("x", InputContext::Leaderboard, Action::LeaderboardClose),
+        ] {
+            assert_eq!(map.get(key.parse().unwrap(), context), Some(&action));
+        }
+    }
+
+    #[test]
+    fn test_older_global_shortcuts_use_the_same_bindings() {
+        let old = parse("[keys]\nstats = 'f3'\nleaderboard = ['f4']").unwrap();
+        let new = parse("[keys]\ntoggle_stats = 'f3'\ntoggle_leaderboard = ['f4']").unwrap();
+        assert!(old.problems.is_empty() && new.problems.is_empty());
+        assert_eq!(old.keys, new.keys);
+
+        let both = parse("[keys]\nstats = 'f3'\ntoggle_stats = 'f4'").unwrap();
+        assert_eq!(
+            both.problems,
+            ["keys: toggle_stats is set twice, keeping the first binding"]
+        );
+        assert_eq!(both.keys, parse("[keys]\nstats = 'f3'").unwrap().keys);
+    }
+
     /// A setting that is new in the file does not end up in the section for keys
     #[test]
     fn test_settings_go_before_the_keys() {
@@ -596,6 +635,7 @@ mod tests {
         let settings = file.read().unwrap();
         assert_eq!(settings.state, ConfigState::default());
         assert!(settings.problems[0].starts_with("line 2: "));
+        assert!(settings.problems[0].contains("Changes to settings won't be saved"));
         let error = file.save(&settings.state, &["lines"]).unwrap_err();
         assert!(error.to_string().starts_with("line 2: "));
         assert_eq!(content(&file), broken);
