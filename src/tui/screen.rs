@@ -235,11 +235,18 @@ struct Echo {
 
 impl Screen {
     pub fn new(width: u16, height: u16) -> Self {
+        // https://no-color.org
+        let colors = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        Self::with_colors(width, height, colors)
+    }
+
+    /// Use the capabilities of a specific terminal, independent of the process environment.
+    pub fn with_colors(width: u16, height: u16, has_colors: bool) -> Self {
         let area = Rect::new(0, 0, width, height);
         let mut screen = Self {
             front: Buffer::empty(area),
             back: Buffer::empty(area),
-            encoder: Encoder::new(),
+            encoder: Encoder::new(has_colors),
             cursor: None,
             is_cursor_shown: false,
             caret: None,
@@ -581,13 +588,12 @@ impl Pen {
 const UNDERLINE_COLOR: u8 = 58;
 
 impl Encoder {
-    fn new() -> Self {
+    fn new(has_colors: bool) -> Self {
         Self {
             out: Vec::with_capacity(16 * 1024),
             at: None,
             pen: Pen::DEFAULT,
-            // https://no-color.org
-            has_colors: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            has_colors,
             is_terminal_app: false,
             window: None,
             width: 0,

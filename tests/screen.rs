@@ -42,7 +42,7 @@ impl Terminal {
         Self {
             app: App::new(&config),
             renderer: Renderer::default(),
-            screen: Screen::new(width, height),
+            screen: Screen::with_colors(width, height, true),
             emulator: vt100::Parser::new(height, width, 0),
             update: Vec::new(),
             is_terminal_app: false,
@@ -118,7 +118,7 @@ impl Terminal {
     /// Compares what the emulator shows to a frame that is drawn from scratch
     fn assert_is_up_to_date(&mut self, context: &str) {
         let area = self.screen.area();
-        let mut expected = Screen::new(area.width, area.height);
+        let mut expected = Screen::with_colors(area.width, area.height, true);
         Renderer::default().render(&mut expected, &mut self.app);
 
         let differences = expected.buffer().diff(self.screen.buffer());
@@ -455,7 +455,7 @@ fn a_box_that_is_almost_gone_has_the_color_of_the_window() {
 #[test]
 fn the_window_and_a_box_can_trade_colors() {
     let colors = [Color::Rgb(10, 20, 30), Color::Rgb(40, 50, 60)];
-    let mut screen = Screen::new(2, 1);
+    let mut screen = Screen::with_colors(2, 1, true);
     screen.adapt_to_terminal_app();
     let mut emulator = vt100::Parser::new(1, 2, 0);
     for window in [0, 1, 0] {
@@ -1734,4 +1734,30 @@ fn the_speed_arts_are_selectable_and_the_tier_survives_a_resize() {
     terminal.render();
     assert!(find(&terminal, "Tier: B · A at 165 wpm").is_some());
     assert!(find(&terminal, "termitype").is_some());
+}
+
+#[test]
+fn generated_art_survives_a_monochrome_terminal() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(None, Mode::Time(60), (80, 24));
+    terminal.screen = Screen::with_colors(80, 24, false);
+    terminal
+        .app
+        .config
+        .change_results_variant(termitype::variants::ResultsVariant::Neofetch);
+    terminal.app.config.change_ascii_art("Tiers".into());
+    terminal.type_str("hello");
+    terminal.app.tracker.start_time = Some(Instant::now() - Duration::from_secs(60));
+    terminal.app.tracker.complete();
+    terminal.render();
+    assert!(find(&terminal, "next E at 30 wpm").is_some());
+    assert!(find(&terminal, "██").is_some());
+    let screen = terminal.emulator.screen();
+    for y in 0..24 {
+        for x in 0..80 {
+            let cell = screen.cell(y, x).unwrap();
+            assert_eq!(cell.fgcolor(), vt100::Color::Default);
+            assert_eq!(cell.bgcolor(), vt100::Color::Default);
+        }
+    }
 }
