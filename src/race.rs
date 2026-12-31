@@ -248,6 +248,8 @@ pub struct Racer {
     pub is_ghost: bool,
     /// Seconds for each letter
     pace: f64,
+    /// Keys for each letter, see `common::script`
+    strokes: f64,
     driver: Driver,
     next: Option<Step>,
     /// When it got to where it is
@@ -257,7 +259,7 @@ pub struct Racer {
 }
 
 impl Racer {
-    fn new(contender: &Contender, goal: Goal, rng: &mut impl Rng) -> Self {
+    fn new(contender: &Contender, goal: Goal, strokes: f64, rng: &mut impl Rng) -> Self {
         let mut wpm = f64::from(contender.wpm.max(1));
         let driver = match &contender.kind {
             Kind::Ghost(Some(replay)) if !replay.is_empty() => Driver::Replay {
@@ -282,7 +284,8 @@ impl Racer {
             position: 0,
             place: None,
             is_ghost: matches!(contender.kind, Kind::Ghost(_)),
-            pace: 12.0 / wpm,
+            pace: 12.0 * strokes / wpm,
+            strokes,
             driver,
             next: None,
             arrived_at: Duration::ZERO,
@@ -355,7 +358,7 @@ impl Racer {
             Goal::Time(limit) => (self.position, limit),
         };
         if !time.is_zero() {
-            let speed = letters as f64 * 12.0 / time.as_secs_f64();
+            let speed = letters as f64 * self.strokes * 12.0 / time.as_secs_f64();
             self.wpm = speed.round() as u16;
             self.speed = Some(speed);
         }
@@ -402,11 +405,18 @@ pub struct Race {
 }
 
 impl Race {
-    pub fn new(contenders: &[Contender], has_track: bool, goal: Goal, rng: &mut impl Rng) -> Self {
+    /// `strokes` is how many keys there are for each letter of the text
+    pub fn new(
+        contenders: &[Contender],
+        has_track: bool,
+        goal: Goal,
+        strokes: f64,
+        rng: &mut impl Rng,
+    ) -> Self {
         Self {
             racers: contenders
                 .iter()
-                .map(|contender| Racer::new(contender, goal, rng))
+                .map(|contender| Racer::new(contender, goal, strokes, rng))
                 .collect(),
             has_track,
             position: 0,
@@ -554,7 +564,7 @@ mod tests {
     fn race(opponent: Opponent, history: &History, goal: Goal) -> Race {
         let contenders = opponent.contenders(history);
         let mut rng = StdRng::seed_from_u64(7);
-        Race::new(&contenders, opponent.has_track(), goal, &mut rng)
+        Race::new(&contenders, opponent.has_track(), goal, 1.0, &mut rng)
     }
 
     impl Race {

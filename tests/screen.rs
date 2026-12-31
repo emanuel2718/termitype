@@ -308,7 +308,7 @@ fn races_add_up_to_a_full_redraw() {
         let opponent = [Opponent::Colony, Opponent::Best, Opponent::Rival][session % 3];
         let goal = Goal::Letters(terminal.app.tracker.length());
         let contenders = opponent.contenders(&history);
-        let race = Race::new(&contenders, opponent.has_track(), goal, &mut rng);
+        let race = Race::new(&contenders, opponent.has_track(), goal, 1.0, &mut rng);
         terminal.app.config.change_opponent(opponent);
         terminal.app.race = Some(race);
         terminal.render();

@@ -318,6 +318,13 @@ impl Mean {
         self.sum += other.sum;
     }
 
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            sum: self.sum * factor,
+            ..self
+        }
+    }
+
     /// None if there are fewer values than that, and always if there is none
     pub fn get(&self, min_count: u32) -> Option<f64> {
         (self.count >= min_count.max(1)).then(|| self.sum / f64::from(self.count))

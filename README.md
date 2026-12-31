@@ -21,7 +21,7 @@ feel familiar: speed, accuracy and consistency are calculated the same way, with
 What's in it:
 
 - Timed tests, or a set number of words, with punctuation, numbers and symbols if you want them
-- Words in English, Spanish and Latin, plus keywords from languages like Rust and Python
+- Words in 22 languages, plus keywords from programming languages like Rust and Python
 - Quotes from classic books in English, Spanish, French and German
 - Practice for the words you got wrong
 - Stats that show if you're getting faster, and which keys and words slow you down
@@ -169,6 +169,15 @@ Press `ctrl+s` to open the stats, and `←` and `→` to switch pages:
 
 `r` filters by date, `m` by test length and `l` by language. Hold `shift` to go backwards. `s` changes the
 sort order of keys and words. Both are based on the last 500 [replays](#replays), so they start empty.
+
+### Languages
+
+There are words in Chinese (simplified and traditional), Czech, Danish, Dutch, English, Finnish, French, German,
+Italian, Japanese (hiragana and katakana), Korean, Latin, Norwegian, Polish, Portuguese, Russian, Spanish, Swedish,
+Turkish and Ukrainian. They are in `assets/languages`, one file for each.
+
+Chinese, Japanese and Korean need the input method of your system. It has to type a space after each word, wide or
+not. With a Korean one, a character arrives when the next one starts, so finish the last word with a space.
 
 ### Quotes
 

@@ -11,7 +11,7 @@ use crate::{
     stats::{
         Order, Stats,
         report::MIN_GAIN,
-        typing::{FINGERS, KEYBOARD, KeyCost, finger_of, wpm_of},
+        typing::{FINGERS, KEYBOARD, KeyCost, finger_of, wpm_of, wpm_with},
     },
     theme::Theme,
     tui::{
@@ -410,9 +410,10 @@ fn render_pairs(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
         .iter()
         .take(usize::from(area.height).min(8))
         .map(|((first, second), wait)| {
+            let wpm = wpm_with(*wait, &second.to_string());
             Row::new(
                 format!("{first}{second}"),
-                vec![format!("{wait:.0}ms"), super::describe_wpm(wpm_of(*wait))],
+                vec![format!("{wait:.0}ms"), super::describe_wpm(wpm)],
             )
         });
     let table = Table {

@@ -1,6 +1,7 @@
 use crate::{
     actions::{self, Action},
     builders::lexicon_builder::Lexicon,
+    common::script::strokes_per_char,
     config::{Config, Mode},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
@@ -422,8 +423,11 @@ impl App {
             None => Vec::new(),
         };
         let goal = Goal::new(self.tracker.mode, self.tracker.length());
-        self.race = (!contenders.is_empty())
-            .then(|| Race::new(&contenders, opponent.has_track(), goal, &mut rand::rng()));
+        self.race = (!contenders.is_empty()).then(|| {
+            let strokes = strokes_per_char(&self.tracker.text);
+            let has_track = opponent.has_track();
+            Race::new(&contenders, has_track, goal, strokes, &mut rand::rng())
+        });
         true
     }
 
