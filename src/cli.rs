@@ -21,6 +21,11 @@ use clap::{Parser, ValueEnum, builder::PossibleValuesParser};
         .required(false)
         .multiple(false)
 ))]
+#[command(group(
+    clap::ArgGroup::new("operation")
+        .args(["stats", "leaderboard", "list", "delete_replays", "reset"])
+        .multiple(false)
+))]
 pub struct Cli {
     /// Test duration in seconds. Enforces Time mode.
     #[arg(short = 't', long = "time", group = "mode", value_name = "SECONDS")]
@@ -116,7 +121,7 @@ pub struct Cli {
     pub stats: bool,
 
     /// Start with the leaderboard
-    #[arg(long = "leaderboard", conflicts_with = "stats")]
+    #[arg(long = "leaderboard")]
     pub leaderboard: bool,
 
     /// Prints all names there are, or the keys, one on each line
@@ -537,11 +542,25 @@ mod tests {
     }
 
     #[test]
-    fn test_reset_flag() {
-        let cli = Cli {
-            reset: true,
-            ..Default::default()
-        };
-        assert!(cli.reset);
+    fn test_only_one_startup_operation_can_run() {
+        let operations: &[&[&str]] = &[
+            &["--stats"],
+            &["--leaderboard"],
+            &["--list", "keys"],
+            &["--delete-replays"],
+            &["--reset", "--yes"],
+        ];
+        for first in operations {
+            let args = std::iter::once("termitype").chain(first.iter().copied());
+            assert!(Cli::try_parse_from(args.clone()).is_ok());
+            for second in operations {
+                if first != second {
+                    let both = args.clone().chain(second.iter().copied());
+                    let error = Cli::try_parse_from(both).unwrap_err();
+                    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+                }
+            }
+        }
+        assert!(Cli::try_parse_from(["termitype", "--yes"]).is_err());
     }
 }

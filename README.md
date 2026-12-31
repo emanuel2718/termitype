@@ -135,8 +135,9 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 
 <br />
 
-These only count for one session. To keep a setting, change it in the menu or in the
-[config file](docs/config.md). Everything here is in the menu as well.
+Command-line settings apply to one session. To keep a setting, change it in the menu or in the
+[config file](docs/config.md). Choose at most one of `--stats`, `--leaderboard`, `--list`,
+`--delete-replays` and `--reset`. Deleting replays and resetting results are permanent.
 
 | Option                                         | Description                                                                                |
 | :--------------------------------------------- | :----------------------------------------------------------------------------------------- |
