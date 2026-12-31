@@ -458,8 +458,15 @@ fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area:
     } else {
         app.config.test_language().to_lowercase()
     };
-    let about = app.quote_source().unwrap_or(&language);
-    let end = put_str(canvas, area.x, area, about, ink);
+    let end = match app.quote_source() {
+        Some(source) => {
+            // it is a sentence like the text below, so it must not look like the start of it
+            let ink = Ink::new(mix(theme.sub(), theme.bg(), 0.35));
+            let x = put_str(canvas, area.x, area, "from ", ink);
+            put_str(canvas, x, area, source, ink)
+        }
+        None => put_str(canvas, area.x, area, &language, ink),
+    };
     let opponent = app.config.current_opponent().full_name();
     let name = match &app.race {
         Some(race) => match race.racers.as_slice() {

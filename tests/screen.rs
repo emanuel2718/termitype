@@ -996,6 +996,29 @@ fn settings_of_the_test_stay_where_they_are() {
     }
 }
 
+/// Where a quote is from is not a part of what there is to type
+#[test]
+fn source_of_a_quote_looks_different_from_the_text() {
+    let _theme = use_theme();
+    let mut terminal = Terminal::new(None, Mode::Quote(QuoteLength::Short), (100, 34));
+    terminal.render();
+    let source = terminal.app.quote_source().unwrap();
+    let buffer = terminal.screen.buffer();
+    let text_of = |y: u16| {
+        (0..100)
+            .map(|x| buffer[(x, y)].symbol())
+            .collect::<String>()
+    };
+    let row = (0..34).find(|y| text_of(*y).contains(source)).unwrap();
+    let text = text_of(row);
+    assert_eq!(text.trim(), format!("from {source}"));
+    let x = (text.len() - text.trim_start().len()) as u16;
+    // the first letter is under the cursor
+    let to_type = buffer[(x + 1, row + 2)].fg;
+    assert_eq!(to_type, theme::current_theme().sub());
+    assert!((x..x + 5).all(|x| buffer[(x, row)].fg != to_type));
+}
+
 /// The test is the best place to see what a theme looks like, so it must not fade behind the palette
 #[test]
 fn themes_show_themselves_behind_the_palette() {
