@@ -277,6 +277,26 @@ fn updates_add_up_to_a_full_redraw() {
 }
 
 #[test]
+fn a_joined_emoji_leaves_no_old_letters_after_scrolling() {
+    let _theme = use_theme();
+    let start = "中国 你好世界 漢字 日本語 한글 ca xy 👋🏻 ✨ café ";
+    let text = format!("{start}abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ 1234567");
+    let mut terminal = Terminal::new(Some(&text), Mode::with_words(12), (35, 8));
+    // vt100 draws the skin tone in its own cells. Also model a terminal like
+    // tmux where it modifies the previous emoji without touching those cells.
+    let mut joined = vt100::Parser::new(8, 35, 0);
+    for part in std::iter::once("").chain(start.split_inclusive(' ')) {
+        terminal.type_str(part);
+        terminal.render();
+        let update = str::from_utf8(&terminal.update).unwrap();
+        joined.process(update.replace('🏻', "").as_bytes());
+    }
+    terminal.assert_is_up_to_date("separate skin tone");
+    let contents = joined.screen().contents();
+    assert!(contents.contains("ca xy 👋   ✨ café"), "{contents}");
+}
+
+#[test]
 fn visible_custom_text_is_the_entire_test() {
     let _theme = use_theme();
     let source = "cafe\u{301} \u{200b} test café";

@@ -634,6 +634,14 @@ impl Encoder {
             pen.bg = self.background(pen.bg);
             self.set_pen(pen);
         }
+        // Some terminals attach a skin tone to the preceding emoji and leave
+        // both cells reserved for the modifier untouched. Erase them in place
+        // so a scrolled line cannot show through. Others draw the tone there.
+        if symbol.len() == 4 && matches!(symbol.chars().next(), Some('\u{1f3fb}'..='\u{1f3ff}')) {
+            self.out.extend_from_slice(b"  ");
+            self.at = None;
+            self.move_to(x, y);
+        }
         self.out.extend_from_slice(symbol.as_bytes());
         // Terminals disagree about the width of some characters, and about where the cursor is
         // after the last column.
