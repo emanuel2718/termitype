@@ -15,6 +15,7 @@ use clap::{Parser, ValueEnum, builder::PossibleValuesParser};
 
 /// The CLI arguments
 #[derive(Parser, Debug, Default, Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 #[command(name = "termitype", about = "Terminal-based typing game.", version)]
 #[command(group(
     clap::ArgGroup::new("mode")
@@ -348,6 +349,11 @@ fn not_found(what: &str, name: &str, list: &str) -> String {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn starting_without_options_uses_the_parser_defaults() {
+        assert_eq!(Cli::try_parse_from(["termitype"]).unwrap(), Cli::default());
+    }
 
     #[test]
     fn test_validate_default() {

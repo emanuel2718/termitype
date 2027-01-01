@@ -6,7 +6,7 @@ use std::{
 };
 
 // TODO: maybe in the future we might wan to have this be configurable
-const MAX_NOTIFICATION_COUNT: usize = 1;
+pub(crate) const MAX_NOTIFICATION_COUNT: usize = 1;
 const DEFAULT_DUATION: Duration = Duration::from_secs(3);
 const LONG_DURATION: Duration = Duration::from_secs(8);
 

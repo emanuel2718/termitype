@@ -1,4 +1,4 @@
-//! Bakes the assets into the binary in the form in which they are used.
+//! Bakes the assets into the binary and packs larger text files individually.
 //!
 //! Parsing happens here, once, instead of on every start of the app. It also means that a broken
 //! theme or word list fails the build and not the user.
@@ -83,10 +83,10 @@ fn bake_themes(code: &mut String) -> Result<()> {
 
 /// Every language becomes a list of words, one per line.
 fn bake_languages(code: &mut String) -> Result<()> {
-    writeln!(code, "static LANGUAGES: &[(&str, &str)] = &[")?;
-    for (name, json) in read_assets("languages", ".json")? {
+    let mut languages = read_assets("languages", ".json")?;
+    for (name, content) in &mut languages {
         let language: serde_json::Value =
-            serde_json::from_str(&json).map_err(|err| format!("language {name}: {err}"))?;
+            serde_json::from_str(content).map_err(|err| format!("language {name}: {err}"))?;
         let words: Vec<&str> = language["words"]
             .as_array()
             .into_iter()
@@ -98,28 +98,44 @@ fn bake_languages(code: &mut String) -> Result<()> {
         if words.is_empty() || words.iter().any(|word| word.contains('\n')) {
             return Err(format!("language {name}: not a list of words").into());
         }
-        writeln!(code, "    ({name:?}, {:?}),", words.join("\n"))?;
+        *content = words.join("\n");
     }
-    writeln!(code, "];")?;
-    Ok(())
+    bake_text(code, "LANGUAGES", languages)
 }
 
 fn bake_quotes(code: &mut String) -> Result<()> {
-    writeln!(code, "static QUOTES: &[(&str, &str)] = &[")?;
-    for (name, quotes) in read_assets("quotes", ".txt")? {
-        let quotes = quotes.trim_end();
+    let mut files = read_assets("quotes", ".txt")?;
+    for (name, quotes) in &mut files {
+        quotes.truncate(quotes.trim_end().len());
         quote::check(quotes).map_err(|err| format!("quotes {name}: {err}"))?;
-        writeln!(code, "    ({name:?}, {quotes:?}),")?;
     }
-    writeln!(code, "];")?;
-    Ok(())
+    bake_text(code, "QUOTES", files)
 }
 
 fn bake_ascii(code: &mut String) -> Result<()> {
-    writeln!(code, "static ASCII_ARTS: &[(&str, &str)] = &[")?;
-    for (name, art) in read_assets("ascii", ".txt")? {
-        art::Picture::parse(&art).map_err(|err| format!("ascii art {name}: {err}"))?;
-        writeln!(code, "    ({name:?}, {art:?}),")?;
+    let files = read_assets("ascii", ".txt")?;
+    for (name, text) in &files {
+        art::Picture::parse(text).map_err(|err| format!("ascii art {name}: {err}"))?;
+    }
+    bake_text(code, "ASCII_ARTS", files)
+}
+
+/// Pack files independently. When this saves less than half a KiB, leave the text
+/// ready to use without allocating a second copy. This includes the default word list.
+fn bake_text(code: &mut String, table: &str, files: Vec<(String, String)>) -> Result<()> {
+    writeln!(code, "static {table}: [(&str, Text); {}] = [", files.len())?;
+    for (name, text) in files {
+        let bytes = miniz_oxide::deflate::compress_to_vec(text.as_bytes(), 9);
+        if text.len().saturating_sub(bytes.len()) < 512 {
+            writeln!(code, "({name:?}, Text::Plain({text:?})),")?;
+        } else {
+            let size = text.len();
+            writeln!(
+                code,
+                "({name:?}, Text::packed(b\"{}\", {size})),",
+                bytes.escape_ascii()
+            )?;
+        }
     }
     writeln!(code, "];")?;
     Ok(())

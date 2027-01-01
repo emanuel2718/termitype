@@ -138,11 +138,16 @@ pub fn start() -> anyhow::Result<()> {
 }
 
 fn parse_args() -> Cli {
+    // Starting a test with the saved settings needs no argument parser.
+    let args = std::env::args_os();
+    if args.len() <= 1 {
+        return Cli::default();
+    }
     let mut command = Cli::command();
     if let Some(path) = SettingsFile::new().shown_path() {
         command = command.after_help(format!("Your settings and keys are in {path}"));
     }
-    Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|err| err.exit())
+    Cli::from_arg_matches(&command.get_matches_from(args)).unwrap_or_else(|err| err.exit())
 }
 
 /// Nobody gets the results back, so this is not for those who only wanted other settings

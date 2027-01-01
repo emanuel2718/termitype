@@ -14,6 +14,12 @@ const MAX_TEXT_WIDTH: u16 = 70;
 const MIN_TEXT_WIDTH: u16 = 34;
 const MAX_LINES: usize = 4;
 
+/// A separate buffer can hold one opaque message below the test. When it could
+/// cover any part of the stage, draw everything together instead.
+pub(in crate::tui) fn fits_below(room: u16) -> bool {
+    crate::notifications::MAX_NOTIFICATION_COUNT == 1 && room >= MAX_LINES as u16 + 2
+}
+
 /// Shows messages in the lower right corner, below the shortcuts whenever they fit.
 pub fn render(frame: &mut Frame, theme: &Theme, hints: Option<Rect>) {
     let area = frame.area();
@@ -30,18 +36,20 @@ pub fn render(frame: &mut Frame, theme: &Theme, hints: Option<Rect>) {
         let Some(toast) = place(text_width, line_count, bottom, area, hints) else {
             break;
         };
-        let start = if toast.height == line_count {
-            fill(frame, toast, theme.surface());
-            toast.y
-        } else {
-            draw_box(frame, toast, theme);
-            toast.y + 1
-        };
-        let marker = Style::new().fg(notification.color(theme));
-        for (line, y) in lines.iter().zip(start..) {
-            put(frame, toast.x, y, toast.right(), "▌", marker);
-            put(frame, toast.x + 3, y, toast.right(), line, theme.fg());
-        }
+        frame.draw_popup(toast, |frame| {
+            let start = if toast.height == line_count {
+                fill(frame, toast, theme.surface());
+                toast.y
+            } else {
+                draw_box(frame, toast, theme);
+                toast.y + 1
+            };
+            let marker = Style::new().fg(notification.color(theme));
+            for (line, y) in lines.iter().zip(start..) {
+                put(frame, toast.x, y, toast.right(), "▌", marker);
+                put(frame, toast.x + 3, y, toast.right(), line, theme.fg());
+            }
+        });
         bottom = toast.y;
     }
 }

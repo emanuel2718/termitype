@@ -320,11 +320,14 @@ impl Stats {
     }
 
     fn start_report(&mut self) {
-        let tests: Vec<_> = self
-            .tests
-            .iter()
-            .filter(|t| self.filter.matches(t))
-            .collect();
+        let tests: Vec<_> = if self.filter.length.is_none() && self.filter.language.is_none() {
+            self.tests.iter().collect()
+        } else {
+            self.tests
+                .iter()
+                .filter(|t| self.filter.matches(t))
+                .collect()
+        };
         self.report = Report::new(&tests, self.filter.range, self.today);
         self.next_recording = 0;
         self.picked_key = 0;

@@ -1,7 +1,8 @@
 # Performance
 
-These tables cover the 0.1.0 release. For before-and-after timings and scripts from the 0.1.1 audit,
-see `docs/perf-audit-report.md` in the source checkout.
+The first three sections cover the 0.1.0 release. The [0.1.1 follow-up](#011-follow-up) compares
+the rebased performance audit build with the changes to startup, rendering, Stats and bundled text.
+The original audit and its scripts are in `docs/perf-audit-report.md` in the source checkout.
 
 We measured termitype 0.1.0 on an Apple M4 with Rust 1.89. The median time from a key press to the
 terminal receiving the update was under 0.1 ms at both sizes we tested. The terminal still has to
@@ -66,6 +67,63 @@ In an earlier 30-second test at 80x24, we measured the cost of moving four oppon
 | Typing at 120 WPM: wakeups per second | 1 | 11 |
 | Idle: CPU time and wakeups | 0 | 0 |
 
+## 0.1.1 follow-up
+
+Both release binaries used Rust 1.89.0 on the same Apple M4 with bundled SQLite and the same
+compiler settings. Each launch used a fresh settings directory. Memory here is the macOS physical
+footprint of the app. It excludes the terminal emulator. The timings include process startup and
+end when the pseudo-terminal receives the first complete synchronized frame.
+
+| Terminal | Median footprint before | After | Median first frame before | After |
+| :--- | ---: | ---: | ---: | ---: |
+| 80×24 | 1.67 MiB | 1.45 MiB | 8.88 ms | 7.19 ms |
+| 120×40 | 1.95 MiB | 1.52 MiB | 8.98 ms | 9.10 ms |
+| 250×80 | 3.37 MiB | 1.56 MiB | 8.55 ms | 7.99 ms |
+
+These are medians of 24 launches per binary and size, with the order shuffled each round.
+The largest change in memory is on wide terminals. Blank space around a test no longer needs
+two grids of cells. Full-window views can grow the grids again, and the allocator can keep that
+memory after the view closes.
+
+For typing at 120 WPM, we used the default effects and included the first key and the opening
+fade. Each run typed the prompt chosen by the app. We sampled memory at 10 Hz and divided
+process CPU time by elapsed time. A fully occupied core would read 100%.
+
+| Terminal | Runs per build | Mean footprint before | After | CPU before | After |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 120×40 | 10 × 10 s | 2.01 MiB | 1.59 MiB | 0.1047% | 0.0865% |
+| 120×40 | 8 × 30 s | 2.03 MiB | 1.59 MiB | 0.0976% | 0.0936% |
+| 250×80 | 6 × 5 s | 3.41 MiB | 1.61 MiB | 0.1943% | 0.0769% |
+
+During the ten-second runs, the first 250 ms took 18.32 and 4.91 million instructions
+on average before and after the change. The remaining 97 keys took 3.59 and 3.62 million.
+Most of the saving came from the fade. CPU varied across runs and the shorter tests give the
+fade more weight. Compare the two builds within each row. The same baseline executable
+averaged 0.0528% CPU in an earlier set of ten short runs and 0.1047% in this one.
+
+All 16 full-length tests saved one replay apiece and scored 120 WPM with 100% accuracy.
+Including the next two seconds on the results screen, CPU averaged
+0.148% and 0.127% of one core respectively.
+
+With 25,000 results and 5,000 replays, a heap snapshot while Stats was open showed 480 KiB
+less live memory. After closing Stats, live allocations totaled 1,040,880 bytes in both builds
+at visits 1, 5 and 25. Across six processes per build, mean footprint after 25 visits was
+9.18 MiB and 9.20 MiB respectively. A separate check of 80 paired launches measured the median
+time from Ctrl+S to a complete report, including replay analysis. It took
+23.09 ms and 23.00 ms respectively.
+
+We also ran 250 consecutive ten-word tests per process with animations disabled and checked each
+database for the expected result and replay counts, nonempty recordings and SQLite integrity.
+In a 250×80 window with a fresh profile and no Stats visits, the final footprint measured
+4.38 MiB before and 3.00 MiB after in one paired run. With a large history and ten Stats visits at
+120×40, the two pairs finished between 9.50 and 10.53 MiB. The first-prompt figures above describe
+a different part of the session.
+
+The executable went from 3,328,960 to 3,114,832 bytes, saving 209 KiB. Compressing each executable
+with gzip at level 9 produced 1,719,843 and 1,733,213 bytes respectively, an increase of 13 KiB.
+The app expands individual word lists, quotes and pictures the first time it needs their text.
+Opening every packed entry would keep about 328 KiB of decoded text in memory until exit.
+
 ## Measure it yourself
 
 ```sh
@@ -102,6 +160,9 @@ memory come from the operating system. On Linux the instruction and system call 
 
 ## How it works
 
+**Start with saved settings.** With no arguments, `src/lib.rs` uses the command's defaults
+directly and loads the usual settings and keys. Passing any arguments runs the full CLI parser.
+
 **Answer first, think later.** While you are looking for the next key, everything that it will send
 to the terminal is worked out already. If the key is the expected one, as nearly always, then its
 letter is on its way before the app knows that there was a key. Counting, timing and drawing come
@@ -118,11 +179,18 @@ while something moves. See `src/tui/caret.rs`.
 
 **Sleep until something happens.** The app waits for input or the next change on screen.
 Stats shows the overview first, then processes replays in small batches and checks for input
-between them. Close Stats to cancel the work. See `run` in `src/app.rs`.
+between them. It uses the result count to reserve space and shares the selected tests between
+the report and its summary. Close Stats to cancel the work. See `run` in `src/app.rs`.
 
 **Touch only what changed.** The tracker knows which letters a key press changed, the view remembers
 where lines break, and only those cells are written. So the length of the test does not matter. See
 `src/tracker.rs` and `src/tui/components/typing_area.rs`.
+
+**Keep the margins blank.** The live renderer stores the cells from the title through the
+shortcuts and represents the empty margins with one background cell. A notification that fits
+below the shortcuts can have its own small buffer. Menus, Stats, confetti, Neofetch results
+and overlapping notifications get the full window. During the opening fade, only the title,
+mode bar and shortcuts fade. Typing and racing continue to update individual cells.
 
 **Remember the state of the terminal.** `src/tui/screen.rs` keeps track of the colors and of the cursor,
 and only sends what is different. So the echo of a correct letter is usually just the letter.
@@ -146,8 +214,11 @@ asks for them again and again nor has a thread for that. The kernel reports a ne
 signal that terminals send when their size changes, and the app wakes up from that anyway. See
 `src/desktop.rs`.
 
-**Prepare at compile time.** `build.rs` turns the themes and all word lists into tables that need no
-parsing and no allocation when the app starts.
+**Prepare at compile time.** `build.rs` validates the bundled text and produces the theme and
+word tables. It packs each word list, quote collection or ASCII picture where DEFLATE saves at
+least 512 bytes. The default English list stays ready to use. Listing or checking a name never
+unpacks the file. Reading packed text expands it once and keeps it available for the rest of the
+process, so browsing many pictures or languages can use more heap.
 
 **Pictures are drawn before anybody asks for them.** Finding the letters that look like a logo takes far
 longer than a frame may, so `examples/draw_art` does that once, for nine sizes, and the app only picks the

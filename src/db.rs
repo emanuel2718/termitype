@@ -723,9 +723,11 @@ impl Db {
     pub(crate) fn stats_for_display(&self) -> AppResult<Stats> {
         let today = self.today()?;
         let mut last_old_id = 0;
-        let mut ids = Vec::new();
+        // The result count is a hint. Another process can save or remove a test as we open.
+        let count = self.count()?;
+        let mut ids = Vec::with_capacity(count);
         let mut languages: Vec<String> = Vec::new();
-        let mut tests = Vec::new();
+        let mut tests = Vec::with_capacity(count);
         let mut statement = self.conn.prepare(
             "SELECT id, mode_kind, mode_value, language, wpm, accuracy, consistency,
                 unixepoch(created_at, 'localtime') AS time
@@ -1399,6 +1401,27 @@ mod tests {
         assert_eq!(stats.report.tests, 150);
         assert_eq!(stats.report.typing.tests, 0);
         assert!(stats.report.keys.is_empty() && stats.report.words.is_empty());
+    }
+
+    #[test]
+    fn stats_match_replays_to_valid_results_even_if_the_count_is_too_high() {
+        let db = create_test_db();
+        let config = Config::default();
+        let mut tracker = Tracker::new("test".into(), Mode::Words(1));
+        tracker.type_char('t').unwrap();
+        let recording = tracker.recording(false);
+        for _ in 0..4 {
+            db.save(Db::build_result(&config, &tracker), Some(&recording))
+                .unwrap();
+        }
+        db.execute("DELETE FROM results WHERE id = 2");
+        db.execute("UPDATE results SET created_at = 'invalid' WHERE id = 3");
+        assert_eq!(db.count().unwrap(), 3);
+        let mut stats = db.stats_for_display().unwrap();
+        assert_eq!(stats.report.tests, 2);
+        assert_eq!(stats.pending, [(1, 0), (4, 1)]);
+        assert!(stats.advance(&db, Duration::MAX));
+        assert_eq!(stats.report.typing.tests, 2);
     }
 
     #[test]

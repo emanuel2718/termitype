@@ -81,7 +81,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
     // the size has to be known after we start to listen for changes, or else we could miss one
     let mut events = Events::new()?;
     let (width, height) = terminal::size()?;
-    let mut screen = Screen::new(width, height);
+    let mut screen = Screen::for_terminal(width, height);
     if is_terminal_app() {
         screen.adapt_to_terminal_app();
     }

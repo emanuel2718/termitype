@@ -70,6 +70,12 @@ pub(super) fn anchors(stage: Rect) -> (Rect, u16, Rect) {
     (title, first, hints)
 }
 
+/// The rows a test and its ordinary results can draw on, without the blank margins.
+pub(super) fn content_bounds(area: Rect) -> Rect {
+    let (title, _, hints) = anchors(stage(area));
+    title.union(hints)
+}
+
 /// Empty rows below the shortcuts
 const fn hints_margin(stage_height: u16) -> u16 {
     match stage_height {
