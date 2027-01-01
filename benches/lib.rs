@@ -21,9 +21,11 @@ fn config(mode: Mode) -> Config {
 /// Everything between a decoded key press and the write to the terminal
 fn bench_typing(c: &mut Criterion) {
     let mut group = c.benchmark_group("typing");
-    for (name, mode) in [
-        ("time_30", Mode::with_time(30)),
-        ("words_5000", Mode::with_words(5000)),
+    for (name, mode, limit) in [
+        // At 120 wpm a 30-second test has 300 characters. Without a clock tick the timed
+        // test would keep extending its text and replay throughout the benchmark.
+        ("time_30", Mode::with_time(30), 300),
+        ("words_5000", Mode::with_words(5000), usize::MAX),
     ] {
         let mut app = App::new(&config(mode));
         let mut screen = Screen::new(120, 40);
@@ -31,7 +33,9 @@ fn bench_typing(c: &mut Criterion) {
         let mut output = Vec::with_capacity(1 << 16);
         group.bench_function(name, |b| {
             b.iter(|| {
-                if app.tracker.current_pos + 1 >= app.tracker.tokens.len() {
+                if app.tracker.current_pos >= limit
+                    || app.tracker.current_pos + 1 >= app.tracker.tokens.len()
+                {
                     app.restart().unwrap();
                 }
                 let key = app.tracker.tokens[app.tracker.current_pos].target;
@@ -47,17 +51,20 @@ fn bench_typing(c: &mut Criterion) {
 
 fn bench_full_redraw(c: &mut Criterion) {
     let mut group = c.benchmark_group("full_redraw");
-    for (width, height) in [(80, 24), (200, 60)] {
+    for (width, height) in [(80, 24), (200, 60), (250, 80)] {
         let mut app = App::new(&config(Mode::with_time(30)));
         let mut renderer = Renderer::default();
+        let mut output = Vec::with_capacity(1 << 16);
         group.bench_function(format!("{width}x{height}"), |b| {
             b.iter_batched(
                 || Screen::new(width, height),
                 |mut screen| {
                     renderer.render(&mut screen, &mut app);
+                    output.clear();
+                    screen.flush(&mut output).unwrap();
                     screen
                 },
-                BatchSize::SmallInput,
+                BatchSize::LargeInput,
             )
         });
     }
@@ -67,7 +74,7 @@ fn bench_full_redraw(c: &mut Criterion) {
 /// Another picture next to the results, up to the write to the terminal
 fn bench_pictures(c: &mut Criterion) {
     let mut group = c.benchmark_group("pictures");
-    for (width, height) in [(80, 24), (200, 60)] {
+    for (width, height) in [(80, 24), (200, 60), (250, 80)] {
         let mut config = config(Mode::with_words(3));
         config.change_results_variant(termitype::variants::ResultsVariant::Neofetch);
         let mut app = App::new(&config);
@@ -99,6 +106,7 @@ fn bench_menu_search(c: &mut Criterion) {
     app.palette = Some(Palette::new(&config, has_result));
     let mut screen = Screen::new(80, 24);
     let mut renderer = Renderer::default();
+    let mut output = Vec::with_capacity(1 << 16);
     let mut group = c.benchmark_group("menu_search");
     // one key press after the other, there and back again
     let mut keys = "dark\u{8}\u{8}\u{8}\u{8}".chars().cycle();
@@ -110,6 +118,8 @@ fn bench_menu_search(c: &mut Criterion) {
                 chr => palette.type_char(chr),
             }
             renderer.render(&mut screen, &mut app);
+            output.clear();
+            screen.flush(&mut output).unwrap();
         })
     });
     group.bench_function("typo", |b| {
@@ -128,6 +138,8 @@ fn bench_menu_search(c: &mut Criterion) {
         b.iter(|| {
             app.palette.as_mut().unwrap().navigate(MenuMotion::Down);
             renderer.render(&mut screen, &mut app);
+            output.clear();
+            screen.flush(&mut output).unwrap();
         })
     });
     group.finish();

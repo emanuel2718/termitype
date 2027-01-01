@@ -1,7 +1,7 @@
 //! Somebody to type against: your own runs, or bots.
 //!
 //! All that a race knows about its racers is where they are at what time. The screen does not care
-//! where that comes from. So a player on another computer would be one more [`Driver`].
+//! where that comes from. So a player on another computer would be one more `Driver`.
 //!
 //! Nothing here looks at a clock or draws anything. The app asks how far everybody is, and when it
 //! has to ask again.

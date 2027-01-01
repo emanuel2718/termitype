@@ -7,13 +7,14 @@ use crate::{
             confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts,
             palette, picker, race_track, results, size_warning, stats, title, typing_area,
         },
-        helpers::fill,
+        helpers::{fill, put_centered, wrap_text},
         layout::{self, AppLayout, create_main_layout, create_results_layout},
         motion::{self, Animation, ease_out},
         screen::{Frame, Ink, Screen},
     },
 };
 use ratatui::layout::Rect;
+use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 /// How much of everything else is gone while a menu or something like that is open
@@ -90,6 +91,45 @@ impl Renderer {
     /// Brings the screen up to date
     pub fn render(&mut self, screen: &mut Screen, app: &mut App) {
         self.render_at(screen, app, Instant::now());
+    }
+
+    /// If the terminal took a whole frame just to accept the previous one, send
+    /// the finished scene next. Don't time writes on the ordinary typing path.
+    pub(crate) fn flush(&mut self, screen: &mut Screen, output: &mut impl Write) -> io::Result<()> {
+        if self.next_frame_at.is_none() {
+            return screen.flush(output);
+        }
+        let start = Instant::now();
+        screen.flush(output)?;
+        if start.elapsed() >= motion::FRAME_INTERVAL {
+            self.stop_animations();
+            // One more draw removes the confetti and completes any fades.
+            self.next_frame_at = Some(start);
+        }
+        Ok(())
+    }
+
+    fn stop_animations(&mut self) {
+        self.recolor.stop();
+        self.focus.stop();
+        self.appear.stop();
+        self.reveal.stop();
+        self.celebrate.stop();
+        self.glint.stop();
+    }
+
+    pub(crate) fn render_saving(screen: &mut Screen) {
+        let theme = theme::current_theme();
+        screen.draw(|frame| {
+            let area = frame.area();
+            fill(frame, area, theme.bg());
+            let message = "Waiting for the database. Quit again to leave without saving.";
+            let lines = wrap_text(message, area.width.max(1));
+            let top = area.y + area.height.saturating_sub(lines.len() as u16) / 2;
+            for (y, line) in (top..area.bottom()).zip(lines) {
+                put_centered(frame, Rect { y, ..area }, &line, theme.warning());
+            }
+        });
     }
 
     pub fn render_at(&mut self, screen: &mut Screen, app: &mut App, now: Instant) {
@@ -187,16 +227,7 @@ impl Renderer {
             return;
         };
         if !self.is_animated || app.config.should_hide_animations() {
-            for animation in [
-                &mut self.recolor,
-                &mut self.focus,
-                &mut self.appear,
-                &mut self.reveal,
-                &mut self.celebrate,
-                &mut self.glint,
-            ] {
-                animation.stop();
-            }
+            self.stop_animations();
             return;
         }
 
@@ -319,8 +350,9 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
     test
 }
 
-/// Renders the text to type, and around it everything that is only there when nobody types:
+/// Renders the text to type and the surrounding controls that disappear during a test.
 ///
+/// ```text
 ///  ------------------------
 /// |  <title>     <streak>  |
 /// |  <mode_bar>            |
@@ -332,6 +364,7 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
 /// |                        |
 /// |  <footer>              |
 ///  ------------------------
+/// ```
 ///
 /// If the screen is small then those go first.
 fn render_test_screen(
@@ -367,4 +400,43 @@ fn render_test_screen(
         frame.set_cursor_position(cursor);
     }
     layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_blocked_frame_leaves_one_final_draw_and_no_more_animation() {
+        struct SlowWriter;
+
+        impl Write for SlowWriter {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                std::thread::sleep(motion::FRAME_INTERVAL);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut screen = Screen::new(80, 24);
+        let mut app = App::new(&crate::config::Config::default());
+        let mut renderer = Renderer::new(true);
+        renderer.render(&mut screen, &mut app);
+        let start = Instant::now();
+        renderer.reveal.start(start, motion::REVEAL);
+        renderer.celebrate.start(start, motion::CELEBRATE);
+        renderer.glint.start(start, motion::REVEAL);
+        renderer.next_frame_at = Some(start + motion::FRAME_INTERVAL);
+        renderer.flush(&mut screen, &mut SlowWriter).unwrap();
+        assert!(renderer.is_frame_due(Instant::now()));
+        let view = renderer.view(Instant::now());
+        assert_eq!(view.reveal, 1.0);
+        assert_eq!(view.glint, 1.0);
+        assert!(view.confetti.is_none());
+        renderer.render(&mut screen, &mut app);
+        assert_eq!(renderer.time_to_next_frame(Instant::now()), None);
+    }
 }

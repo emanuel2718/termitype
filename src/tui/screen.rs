@@ -259,7 +259,7 @@ impl Screen {
         screen
     }
 
-    /// Terminal.app takes block characters from the font, see [`without_gap`]. And if its window is
+    /// Terminal.app takes block characters from the font, see `without_gap`. And if its window is
     /// translucent then colors that we set are not, so its background shows wherever it has the
     /// right color anyway. Otherwise there would be an edge around everything.
     pub const fn adapt_to_terminal_app(&mut self) {

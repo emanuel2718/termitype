@@ -75,32 +75,36 @@ fn get_notifications() -> Arc<Mutex<Vec<Notification>>> {
     })
 }
 
-pub fn get_active_notifications() -> Vec<Notification> {
+fn with_active<T: Default>(read: impl FnOnce(&[Notification]) -> T) -> T {
     if let Ok(mut notifications) = get_notifications().lock() {
         notifications.retain(|n| !n.is_expired());
-        notifications.clone()
+        read(&notifications)
     } else {
-        Vec::new()
+        T::default()
     }
 }
 
+pub fn get_active_notifications() -> Vec<Notification> {
+    with_active(<[Notification]>::to_vec)
+}
+
 pub fn has_any() -> bool {
-    get_notifications()
-        .lock()
-        .is_ok_and(|notifications| notifications.iter().any(|n| !n.is_expired()))
+    with_active(|notifications| !notifications.is_empty())
 }
 
 /// Returns when the next notification disappears
 pub fn next_expiry() -> Option<Instant> {
-    get_active_notifications()
-        .iter()
-        .map(|n| n.created_at + n.duration)
-        .min()
+    with_active(|notifications| {
+        notifications
+            .iter()
+            .map(|n| n.created_at + n.duration)
+            .min()
+    })
 }
 
 /// Returns the count of currently active notification(s)
 pub fn count() -> usize {
-    get_active_notifications().len()
+    with_active(<[Notification]>::len)
 }
 
 pub fn clear_notifications() {

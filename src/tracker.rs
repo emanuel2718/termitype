@@ -170,6 +170,8 @@ pub struct Tracker {
     extras: usize,
     /// Where the cursor was at any time of the test
     pub replay: Replay,
+    /// A replay needs the whole test. Once stopped, recording resumes on reset.
+    pub(crate) is_recording: bool,
     /// What was typed instead of the text
     pub mistakes: Mistakes,
     changes: Changes,
@@ -230,6 +232,7 @@ impl Tracker {
             finished: false,
             extras: 0,
             replay: Replay::default(),
+            is_recording: true,
             mistakes: Mistakes::default(),
             changes: Changes {
                 layout_from: Some(0),
@@ -242,6 +245,12 @@ impl Tracker {
 
     pub fn reset(&mut self, text: String, mode: Mode) {
         *self = Self::new(text, mode);
+    }
+
+    pub(crate) fn stop_recording(&mut self) {
+        self.is_recording = false;
+        self.replay = Replay::default();
+        self.mistakes = Mistakes::default();
     }
 
     /// Adds more words to the end of a running test, so a timed test never runs out of text
@@ -395,6 +404,9 @@ impl Tracker {
             Some(target) if target != ' ' => self.type_letter(target, c),
             _ => self.type_extra_letter(c, expected.is_none())?,
         }
+        if !self.is_recording {
+            return Ok(());
+        }
         // a space after a word with extra letters is wrong, but those are the mistake
         let is_expected_space = is_space && expected.is_none_or(|target| target == ' ');
         if self.incorrect_keys == wrong_keys {
@@ -408,6 +420,9 @@ impl Tracker {
 
     /// Remembers what happened when something was deleted
     fn record_deletion(&mut self, extras_before: usize) {
+        if !self.is_recording {
+            return;
+        }
         let at = self.elapsed_time();
         let position = self.position();
         for _ in self.extras..extras_before {

@@ -18,6 +18,8 @@ They are stored in the `replays` and `mistakes` tables of a SQLite database next
 ## Turning them off
 
 Turn off `Save replays` in the options of the menu, or use `--no-replays` for a single session.
+Turning off replay or result saving during a test discards the recording in progress.
+If you turn saving back on, recording starts with the next test so every replay is complete.
 
 To delete the replays you already have, choose `Delete all replays` in the options, or run:
 

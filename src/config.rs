@@ -82,19 +82,25 @@ pub enum Mode {
 }
 
 impl ModeKind {
-    pub fn to_display(&self) -> String {
+    // Reading a history compares these names for every result. Only a new
+    // result needs to own its copy.
+    const fn display_name(self) -> &'static str {
         match self {
-            ModeKind::Time => "Time".to_string(),
-            ModeKind::Words => "Words".to_string(),
-            ModeKind::Quote => "Quote".to_string(),
+            Self::Time => "Time",
+            Self::Words => "Words",
+            Self::Quote => "Quote",
         }
+    }
+
+    pub fn to_display(&self) -> String {
+        self.display_name().to_owned()
     }
 
     /// The counterpart to `to_display`, which is what the database has
     pub fn from_display(name: &str) -> Self {
-        let mut kinds = Self::ALL.into_iter();
-        kinds
-            .find(|kind| kind.to_display() == name)
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.display_name() == name)
             .unwrap_or(Self::Words)
     }
 
@@ -390,19 +396,20 @@ pub const RANDOM_THEME: &str = "random";
 /// The theme with this name. The names of themes come from many places and look like it, so
 /// `rose-pine-dawn` finds `Rose Pine Dawn` too.
 pub fn find_theme(name: &str) -> Option<String> {
-    let simplify = |name: &str| -> String {
+    if crate::assets::get_theme(name).is_some()
+        || (name == desktop::THEME_NAME && desktop::has_theme())
+    {
+        return Some(name.to_owned());
+    }
+    fn simplify(name: &str) -> impl Iterator<Item = char> {
         name.chars()
             .filter(|chr| chr.is_alphanumeric())
             .flat_map(char::to_lowercase)
-            .collect()
-    };
-    let themes = crate::theme::available_themes();
-    let is_similar = |theme: &&String| simplify(theme) == simplify(name);
-    themes
-        .iter()
-        .find(|theme| *theme == name)
-        .or_else(|| themes.iter().find(is_similar))
-        .cloned()
+    }
+    let wanted: Vec<_> = simplify(name).collect();
+    crate::theme::theme_names()
+        .find(|theme| simplify(theme).eq(wanted.iter().copied()))
+        .map(str::to_owned)
 }
 
 impl Default for ConfigState {
@@ -1238,6 +1245,15 @@ mod tests {
         assert_eq!(config.current_mode().count(), Some(79));
         assert!(config.current_mode().is_words_mode());
         assert_eq!(config.current_mode().value(), 79);
+    }
+
+    #[test]
+    fn stored_modes_round_trip_and_unknown_names_still_mean_words() {
+        for mode in ModeKind::ALL {
+            assert_eq!(ModeKind::from_display(&mode.to_display()), mode);
+        }
+        assert_eq!(ModeKind::from_display("time"), ModeKind::Words);
+        assert_eq!(ModeKind::from_display(""), ModeKind::Words);
     }
 
     #[test]

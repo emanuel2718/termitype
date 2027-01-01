@@ -71,13 +71,15 @@ pub fn start() -> anyhow::Result<()> {
             _ => None,
         };
         let keys = KeyMap::new(&keys.unwrap_or_default().keys);
-        let mut output = io::stdout().lock();
+        // One write for a short listing, including when stdout is line-buffered.
+        let mut output = io::BufWriter::new(io::stdout().lock());
         for line in listing.lines(&keys) {
             // whoever reads it may have seen enough, `head` for example
             if writeln!(output, "{line}").is_err() {
                 break;
             }
         }
+        let _ = output.flush();
         return Ok(());
     }
     logger::init()?;
@@ -126,6 +128,9 @@ pub fn start() -> anyhow::Result<()> {
         }
     });
     if let Some(signal) = terminal::stopped_by() {
+        if let Err(err) = &result {
+            eprintln!("termitype: {err}");
+        }
         // what a shell reports for a process that was ended by a signal
         std::process::exit(128 + signal);
     }

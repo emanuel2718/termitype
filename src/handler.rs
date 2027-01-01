@@ -8,7 +8,7 @@ use crate::{
     log_error, log_warn,
     menu::{MenuContext, MenuMotion},
     modal::{Modal, ModalContext},
-    notify_info,
+    notify_error, notify_info,
     palette::{Palette, Selected},
     quotes::QuoteLength,
     race::Opponent,
@@ -55,6 +55,15 @@ impl AppHandler {
         }
         if setting == Setting::SaveReplays && !app.config.can_save_replays() {
             notify_info!("no more replays, and the options can delete the old ones");
+        }
+        if matches!(setting, Setting::SaveResults | Setting::SaveReplays)
+            && app.tracker.in_progress()
+        {
+            if !app.config.can_save_results() || !app.config.can_save_replays() {
+                app.tracker.stop_recording();
+            } else if !app.tracker.is_recording {
+                notify_info!("replays will start with the next test");
+            }
         }
         Ok(())
     }
@@ -501,18 +510,25 @@ impl AppHandler {
             // Opening the case directly needs no history or replay analysis.
             Stats::default()
         } else {
-            let Ok(stats) = db
-                .stats()
-                .inspect_err(|err| log_error!("DB: Failed to read the stats: {err}"))
-            else {
-                return;
-            };
-            stats
+            match db.stats_for_display() {
+                Ok(stats) => stats,
+                Err(err) => {
+                    log_error!("DB: Failed to read the stats: {err}");
+                    notify_error!("could not read the stats");
+                    return;
+                }
+            }
         };
         stats.page = page;
         match db.badges() {
             Ok(book) => app.update_badges(book),
-            Err(err) => log_error!("DB: Could not read badges: {err}"),
+            Err(err) => {
+                log_error!("DB: Could not read badges: {err}");
+                if page == Page::Badges {
+                    notify_error!("could not read the badges");
+                    return;
+                }
+            }
         }
         app.leaderboard = None;
         app.stats = Some(stats);
@@ -531,6 +547,9 @@ impl AppHandler {
             stats.page = Page::Badges;
         } else {
             self.open_stats(app, Page::Badges);
+            if app.stats.is_none() {
+                return Ok(());
+            }
         }
         app.badges.result.preview = None;
         let focus = app
@@ -635,7 +654,12 @@ impl AppHandler {
         is_next: bool,
     ) -> Result<(), AppError> {
         if let Some(stats) = &mut app.stats {
-            stats.change_filter(part, is_next);
+            if app.db.is_some() {
+                stats.start_filter(part, is_next);
+            } else {
+                // An in-memory report has no database work scheduled by the event loop.
+                stats.change_filter(part, is_next);
+            }
         }
         Ok(())
     }
@@ -702,6 +726,13 @@ impl AppHandler {
 
         let mut leaderboard = Leaderboard::new();
         leaderboard.open(db);
+        if !leaderboard.is_open() {
+            notify_error!("could not read the leaderboard");
+            return Ok(());
+        }
+        // Switch views only after the first page loaded successfully.
+        app.stats = None;
+        app.badges.slot = None;
         app.leaderboard = Some(leaderboard);
         Self::update_pause(app);
 
@@ -722,10 +753,6 @@ impl AppHandler {
         if app.modal.is_some() || app.menu.is_open() || app.palette.is_some() {
             return Ok(());
         }
-        // the stats lead to the leaderboard
-        app.stats = None;
-        app.badges.slot = None;
-
         if app.leaderboard.take().is_some() {
             Self::update_pause(app);
             return Ok(());

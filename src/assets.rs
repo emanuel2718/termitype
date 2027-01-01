@@ -5,12 +5,16 @@ use crate::common::colorscheme::COLOR_COUNT;
 include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
 pub fn get_theme(name: &str) -> Option<&'static [[u8; 3]; COLOR_COUNT]> {
-    let idx = THEME_NAMES.split('\n').position(|theme| theme == name)?;
+    let idx = theme_names().position(|theme| theme == name)?;
     THEME_COLORS.get(idx)
 }
 
 pub fn list_themes() -> Vec<String> {
-    THEME_NAMES.split('\n').map(String::from).collect()
+    theme_names().map(String::from).collect()
+}
+
+pub(crate) fn theme_names() -> impl Iterator<Item = &'static str> {
+    THEME_NAMES.split('\n')
 }
 
 /// Returns the words of a language, one per line. A few of them are phrases with spaces.

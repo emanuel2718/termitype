@@ -80,11 +80,11 @@ pub struct Text {
 impl Text {
     /// The parts have a space between them
     pub fn new(group: &str, name: &str) -> Self {
-        let mut chars = Vec::with_capacity(group.len() + 1 + name.len());
+        let separator = if group.is_empty() { "" } else { " " };
+        let mut chars = Vec::with_capacity(group.len() + separator.len() + name.len());
         let mut bonus = Vec::with_capacity(chars.capacity());
         let mut before = ' ';
         let mut name_start = 0;
-        let separator = if group.is_empty() { "" } else { " " };
         for part in [group, separator, name] {
             name_start = chars.len();
             for chr in part.chars() {
@@ -397,7 +397,7 @@ impl Matcher {
         start: usize,
         positions: Option<&mut Vec<usize>>,
     ) -> Option<Place> {
-        if term.letters & !text.letters != 0 {
+        if term.chars.len() > text.chars.len() - start || term.letters & !text.letters != 0 {
             return None;
         }
         // most texts end here
@@ -488,12 +488,14 @@ impl Matcher {
     /// Looks for a word that starts nearly like this. Also returns where it ends
     fn find_similar(&mut self, term: &Term, text: &Text, start: usize) -> Option<(Place, usize)> {
         let limit = term.max_typos();
-        if limit == 0 {
+        if limit == 0 || term.chars.len() > text.chars.len() - start + limit {
             return None;
         }
-        let missing = term.chars.iter();
-        let missing = missing.filter(|chr| letter(**chr) & text.letters == 0);
-        if missing.count() > limit {
+        let mut missing = term
+            .chars
+            .iter()
+            .filter(|chr| letter(**chr) & text.letters == 0);
+        if missing.nth(limit).is_some() {
             return None;
         }
         let mut best: Option<(Place, usize)> = None;

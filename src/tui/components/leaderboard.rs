@@ -179,17 +179,20 @@ pub fn render(frame: &mut Frame, app: &mut App, theme: &Theme, area: Rect) {
     };
     let height = usize::from(rows.height);
     leaderboard.visible_rows = height;
-    let lowest = (selected + 1).saturating_sub(height);
+    if height == 0 {
+        return;
+    }
+    let first = leaderboard.first_row;
+    let lowest = (selected + 1).saturating_sub(height).max(first);
     let offset = leaderboard
         .table
         .offset()
         .clamp(lowest, selected)
-        .min(leaderboard.data().len().saturating_sub(height));
+        .min(first + leaderboard.data().len().saturating_sub(height));
     *leaderboard.table.offset_mut() = offset;
 
-    let fastest = leaderboard.data().iter().map(|result| result.wpm).max();
-    let fastest = f64::from(fastest.unwrap_or(1).max(1));
-    let results = leaderboard.data().iter().enumerate().skip(offset);
+    let fastest = f64::from(leaderboard.fastest().max(1));
+    let results = (offset..).zip(leaderboard.data().iter().skip(offset - first));
     for ((idx, result), y) in results.zip(rows.top()..rows.bottom()) {
         let mut bg = theme.surface();
         if idx == selected {
