@@ -46,19 +46,27 @@ impl Input {
     }
 
     pub fn handle(&mut self, event: KeyEvent, ctx: InputContext) -> InputResult {
-        // HOTFIX: we must debounce `Esc` because there is a bug of duplicated key events for me only on Linux. Resulting in the menu not opening and closing properly.
-        // I have setup `CapsLock` as dual-key (`Esc` when pressed alone and `Control` when pressed alongside another key).
-        // I do have that same setup in MacOS, but the bug only triggers on Linux. A quick solution for now, to make Linux build usable for testing, would be to debounce
-        // the esc events to a couple of ms to only register one of the duplicated back-to-back press events caused by my dual key setup.
-        // TODO: find a proper solution for this.
+        self.handle_with_clock(event, ctx, Instant::now)
+    }
+
+    fn handle_with_clock(
+        &mut self,
+        event: KeyEvent,
+        ctx: InputContext,
+        now: impl FnOnce() -> Instant,
+    ) -> InputResult {
+        // A dual-role Caps Lock on Linux can send two consecutive Esc events for one tap.
         if event.code == KeyCode::Esc {
-            let now = Instant::now();
+            let now = now();
             if let Some(last) = self.last_esc_time
                 && now.duration_since(last) < Duration::from_millis(20)
             {
                 return Self::wrap_input_result(Action::NoOp, false);
             }
             self.last_esc_time = Some(now);
+        } else {
+            // Queued keys may arrive together. An intervening key rules out a duplicate.
+            self.last_esc_time = None;
         }
 
         let key = Key::from(&event);
@@ -228,6 +236,33 @@ mod tests {
         let event = create_event(KeyModifiers::NONE, KeyCode::Esc);
         let result = input.handle(event, InputContext::Idle);
         assert_eq!(result.action, Action::MenuOpen(MenuContext::Root));
+    }
+
+    #[test]
+    fn only_consecutive_escapes_are_debounced() {
+        let mut input = Input::new();
+        let start = Instant::now();
+        let mut press = |code, ctx, ms| {
+            let event = create_event(KeyModifiers::NONE, code);
+            input
+                .handle_with_clock(event, ctx, || start + Duration::from_millis(ms))
+                .action
+        };
+        let menu = InputContext::Menu { searching: false };
+        let stats = InputContext::Stats;
+
+        // The first Esc opens the menu. Its duplicate must not close it.
+        assert_eq!(
+            press(KeyCode::Esc, InputContext::Idle, 0),
+            Action::MenuOpen(MenuContext::Root)
+        );
+        assert_eq!(press(KeyCode::Esc, menu, 19), Action::NoOp);
+        assert_eq!(press(KeyCode::Esc, menu, 20), Action::MenuGoBack);
+
+        // A terminal can deliver the entire badge case round trip in one batch.
+        assert_eq!(press(KeyCode::Esc, stats, 40), Action::StatsClose);
+        assert_eq!(press(KeyCode::Char('b'), stats, 40), Action::OpenBadges);
+        assert_eq!(press(KeyCode::Esc, stats, 40), Action::StatsClose);
     }
 
     #[test]
