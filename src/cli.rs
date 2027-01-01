@@ -1,18 +1,29 @@
 use crate::builders::lexicon_builder::LexiconBuilder;
+use crate::common::script::typing_text;
+use crate::config::{RANDOM_THEME, find_theme};
 use crate::constants::{
     MAX_CUSTOM_LINE_COUNT, MAX_CUSTOM_TIME, MAX_CUSTOM_WORD_COUNT, MIN_CUSTOM_LINE_COUNT,
     MIN_CUSTOM_TIME, MIN_CUSTOM_WORD_COUNT,
 };
+use crate::keymap::KeyMap;
+use crate::quotes::QuoteLength;
 use crate::race::Opponent;
-use clap::Parser;
+use crate::variants::{CursorVariant, ResultsVariant};
+use crate::{ascii, theme};
+use clap::{Parser, ValueEnum, builder::PossibleValuesParser};
 
 /// The CLI arguments
 #[derive(Parser, Debug, Default, Clone)]
 #[command(name = "termitype", about = "Terminal-based typing game.", version)]
 #[command(group(
     clap::ArgGroup::new("mode")
-        .args(&["time", "words"])
+        .args(&["time", "words", "quote"])
         .required(false)
+        .multiple(false)
+))]
+#[command(group(
+    clap::ArgGroup::new("operation")
+        .args(["stats", "leaderboard", "list", "delete_replays", "reset"])
         .multiple(false)
 ))]
 pub struct Cli {
@@ -20,7 +31,7 @@ pub struct Cli {
     #[arg(short = 't', long = "time", group = "mode", value_name = "SECONDS")]
     pub time: Option<u64>,
 
-    /// Custom words for the test. Enforces Word mode.
+    /// Your own words for the test. Enforces Word mode.
     #[arg(short = 'w', long = "words", group = "mode", value_name = "WORDS")]
     pub words: Option<String>,
 
@@ -28,40 +39,73 @@ pub struct Cli {
     #[arg(short = 'c', long = "count", group = "mode", value_name = "COUNT")]
     pub words_count: Option<usize>,
 
+    /// A passage from a book: any, short, medium or long
+    #[arg(
+        short = 'q',
+        long = "quote",
+        group = "mode",
+        value_name = "LENGTH",
+        num_args = 0..=1,
+        default_missing_value = "any"
+    )]
+    pub quote: Option<QuoteLength>,
+
     /// Include numbers in the test word pool
     #[arg(short = 'n', long = "numbers", visible_alias = "use-numbers")]
     pub use_numbers: bool,
+
+    /// No numbers, even if they are turned on in the settings
+    #[arg(long = "no-numbers", overrides_with = "use_numbers")]
+    pub no_numbers: bool,
 
     /// Include symbols in the test word pool
     #[arg(short = 's', long = "symbols", visible_alias = "use-symbols")]
     pub use_symbols: bool,
 
+    /// No symbols, even if they are turned on in the settings
+    #[arg(long = "no-symbols", overrides_with = "use_symbols")]
+    pub no_symbols: bool,
+
     /// Include punctuation in the test word pool
     #[arg(short = 'p', long = "punctuation", visible_alias = "use-punctuation")]
     pub use_punctuation: bool,
+
+    /// No punctuation, even if it is turned on in the settings
+    #[arg(long = "no-punctuation", overrides_with = "use_punctuation")]
+    pub no_punctuation: bool,
 
     /// Language dictionary the test will use
     #[arg(short = 'l', long, value_name = "LANG")]
     pub language: Option<String>,
 
-    /// The theme of the application
+    /// The theme of the application, or `random`
     #[arg(long = "theme")]
     pub theme: Option<String>,
 
-    /// The ASCII art used in the `Neofetch` results
+    /// Use Neofetch art, including Launch, Slipstream or Tiers. --results takes precedence
     #[arg(long = "ascii")]
     pub ascii: Option<String>,
 
-    /// Cursor style variant: beam, block, underline, blinking-beam, blinking-block, blinking-underline
-    #[arg(long = "cursor", value_name = "STYLE")]
+    /// Cursor style variant
+    #[arg(
+        long = "cursor",
+        value_name = "STYLE",
+        ignore_case = true,
+        value_parser = PossibleValuesParser::new(CursorVariant::ALL.iter().map(CursorVariant::value))
+    )]
     pub cursor: Option<String>,
 
     /// There is only one style by now. Still accepted, so that nobody has to change their alias
     #[arg(long = "picker", value_name = "STYLE", hide = true)]
     pub picker: Option<String>,
 
-    /// Results style variant: minimal, neofetch, graph
-    #[arg(long = "results", value_name = "STYLE")]
+    /// Results style variant
+    #[arg(
+        long = "results",
+        value_name = "STYLE",
+        ignore_case = true,
+        value_parser = PossibleValuesParser::new(ResultsVariant::ALL.iter().map(ResultsVariant::value))
+    )]
     pub results: Option<String>,
 
     /// Who to race against this time: nobody, best, last, rival, nymph, worker, soldier, alate, queen, colony
@@ -71,6 +115,18 @@ pub struct Cli {
     /// Number of visible text lines
     #[arg(long = "lines", value_name = "COUNT")]
     pub visible_lines: Option<u8>,
+
+    /// Start with the stats
+    #[arg(long = "stats")]
+    pub stats: bool,
+
+    /// Start with the leaderboard
+    #[arg(long = "leaderboard")]
+    pub leaderboard: bool,
+
+    /// Prints all names there are, or the keys, one on each line
+    #[arg(long = "list", value_name = "WHAT")]
+    pub list: Option<Listing>,
 
     /// Enables debug mode
     #[cfg(debug_assertions)]
@@ -86,33 +142,95 @@ pub struct Cli {
     #[arg(long = "hide-live-wpm")]
     pub hide_live_wpm: bool,
 
+    /// Show live WPM counter
+    #[arg(long = "show-live-wpm", overrides_with = "hide_live_wpm")]
+    pub show_live_wpm: bool,
+
     /// Hide notifications
     #[arg(long = "hide-notifications")]
     pub hide_notifications: bool,
+
+    /// Show notifications
+    #[arg(long = "show-notifications", overrides_with = "hide_notifications")]
+    pub show_notifications: bool,
 
     /// Hide hostname on Neofetch results variant
     #[arg(long = "hide-hostname")]
     pub hide_hostname: bool,
 
+    /// Show hostname on Neofetch results variant
+    #[arg(long = "show-hostname", overrides_with = "hide_hostname")]
+    pub show_hostname: bool,
+
     /// Do not save tests results this time
     #[arg(long = "no-save")]
     pub no_save: bool,
 
-    /// Save results without a replay this time. In the menu it can be turned off for good
+    /// Save results, even if that is turned off in the settings
+    #[arg(long = "save", overrides_with = "no_save")]
+    pub save: bool,
+
+    /// Save results without a replay this time
     #[arg(long = "no-replays")]
     pub no_replays: bool,
+
+    /// Save replays, even if that is turned off in the settings
+    #[arg(long = "replays", overrides_with = "no_replays")]
+    pub replays: bool,
 
     /// Show every change at once instead of animating it this time
     #[arg(long = "no-animations")]
     pub no_animations: bool,
 
+    /// Show animations, even if they are turned off in the settings
+    #[arg(long = "animations", overrides_with = "no_animations")]
+    pub animations: bool,
+
     /// Deletes all replays, but keeps the results
     #[arg(long = "delete-replays")]
     pub delete_replays: bool,
 
-    /// Resets everything back to default state
+    /// Deletes all results and replays, and goes back to the usual settings. Asks first
     #[arg(long = "reset")]
     pub reset: bool,
+
+    /// Do not ask before `--reset`
+    #[arg(short = 'y', long = "yes", requires = "reset")]
+    pub yes: bool,
+}
+
+/// What `--list` can show
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Listing {
+    Languages,
+    Themes,
+    Ascii,
+    Keys,
+}
+
+impl Listing {
+    /// `keys` are only needed for those
+    pub fn lines(self, keys: &KeyMap) -> Vec<String> {
+        match self {
+            Self::Languages => LexiconBuilder::available_languages().to_vec(),
+            Self::Themes => theme::available_themes(),
+            Self::Ascii => ascii::list_ascii(),
+            Self::Keys => {
+                let mut lines = Vec::new();
+                for (title, keys) in keys.sections() {
+                    if !lines.is_empty() {
+                        lines.push(String::new());
+                    }
+                    lines.push(title.to_string());
+                    for (about, keys) in keys {
+                        let keys = if keys.is_empty() { "none" } else { &keys };
+                        lines.push(format!("  {about:<26} {keys}"));
+                    }
+                }
+                lines
+            }
+        }
+    }
 }
 
 impl Cli {
@@ -140,18 +258,26 @@ impl Cli {
             ));
         }
 
-        if let Some(lang) = &self.language
-            && !LexiconBuilder::has_language(lang)
+        if let Some(name) = &self.language
+            && LexiconBuilder::find_language(name).is_none()
         {
-            return Err(format!(
-                "Language '{lang}' not found. Available languages: {}",
-                LexiconBuilder::available_languages().join(", ")
-            ));
+            return Err(not_found("language", name, "languages"));
+        }
+        if let Some(name) = &self.theme
+            && name != RANDOM_THEME
+            && find_theme(name).is_none()
+        {
+            return Err(not_found("theme", name, "themes"));
+        }
+        if let Some(name) = &self.ascii
+            && ascii::find_ascii(name).is_none()
+        {
+            return Err(not_found("ASCII art", name, "ascii"));
         }
 
         if let Some(words) = &self.words
             && !(MIN_CUSTOM_WORD_COUNT..=MAX_CUSTOM_WORD_COUNT)
-                .contains(&words.split_whitespace().count())
+                .contains(&typing_text(words).split_whitespace().count())
         {
             return Err(format!(
                 "Word count must be between {MIN_CUSTOM_WORD_COUNT} and {MAX_CUSTOM_WORD_COUNT}"
@@ -169,12 +295,16 @@ impl Cli {
             self.words = None
         }
     }
-    // TODO: add here the check to print to console (i.e languages, themes, etc.)
+}
+
+fn not_found(what: &str, name: &str, list: &str) -> String {
+    format!("There is no {what} '{name}'. `termitype --list {list}` shows all of them")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn test_validate_default() {
@@ -242,6 +372,17 @@ mod tests {
             ..Default::default()
         };
         assert!(cli.validate().is_err());
+    }
+
+    #[test]
+    fn custom_text_must_include_a_visible_target() {
+        let mut cli = Cli {
+            words: Some("\u{200b} \u{301}\u{feff}".into()),
+            ..Cli::default()
+        };
+        assert!(cli.validate().is_err());
+        cli.words = Some("e\u{301}".into());
+        assert!(cli.validate().is_ok());
     }
 
     #[test]
@@ -313,6 +454,80 @@ mod tests {
         assert!(cli.validate().is_err());
     }
 
+    #[test]
+    fn test_names_can_be_written_in_other_ways() {
+        let parse = |args: &[&str]| Cli::try_parse_from(["termitype"].iter().chain(args)).unwrap();
+        for (args, is_valid) in [
+            (["--theme", "tokyonight"], true),
+            (["--theme", "random"], true),
+            (["--theme", "nope"], false),
+            (["--ascii", "arch linux"], true),
+            (["--ascii", "speed"], true),
+            (["--ascii", "nope"], false),
+            (["--language", "Chinese simplified"], true),
+        ] {
+            assert_eq!(parse(&args).validate().is_ok(), is_valid, "{args:?}");
+        }
+        for args in [["--cursor", "laser"], ["--results", "fancy"]] {
+            assert!(Cli::try_parse_from(["termitype", args[0], args[1]]).is_err());
+        }
+        assert_eq!(
+            parse(&["--cursor", "Block"]).cursor.as_deref(),
+            Some("Block")
+        );
+    }
+
+    /// Whoever has an option in an alias can still ask for the opposite
+    #[test]
+    fn test_the_last_one_of_two_opposites_counts() {
+        let command = Cli::command();
+        let names: Vec<&str> = command
+            .get_arguments()
+            .filter_map(|arg| arg.get_long())
+            .collect();
+        for (one, other) in [
+            ("numbers", "no-numbers"),
+            ("symbols", "no-symbols"),
+            ("punctuation", "no-punctuation"),
+            ("hide-live-wpm", "show-live-wpm"),
+            ("hide-notifications", "show-notifications"),
+            ("hide-hostname", "show-hostname"),
+            ("save", "no-save"),
+            ("replays", "no-replays"),
+            ("animations", "no-animations"),
+        ] {
+            assert!(names.contains(&one) && names.contains(&other));
+            for (first, last) in [(one, other), (other, one)] {
+                let args = [
+                    "termitype".into(),
+                    format!("--{first}"),
+                    format!("--{last}"),
+                ];
+                let matches = Cli::command().get_matches_from(args);
+                let is_set = |name: &str| {
+                    let mut all = command.get_arguments();
+                    let arg = all.find(|arg| arg.get_long() == Some(name)).unwrap();
+                    matches.get_flag(arg.get_id().as_str())
+                };
+                assert!(is_set(last) && !is_set(first), "--{first} --{last}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_the_readme_has_all_options() {
+        let Ok(readme) = std::fs::read_to_string("README.md") else {
+            return; // the Nix build has no docs
+        };
+        for arg in Cli::command().get_arguments() {
+            let Some(name) = arg.get_long() else { continue };
+            if arg.is_hide_set() || ["debug", "show-results"].contains(&name) {
+                continue;
+            }
+            assert!(readme.contains(&format!("`--{name}")), "--{name}");
+        }
+    }
+
     /// The README used to list these, so they have to work
     #[test]
     fn test_documented_aliases() {
@@ -327,11 +542,25 @@ mod tests {
     }
 
     #[test]
-    fn test_reset_flag() {
-        let cli = Cli {
-            reset: true,
-            ..Default::default()
-        };
-        assert!(cli.reset);
+    fn test_only_one_startup_operation_can_run() {
+        let operations: &[&[&str]] = &[
+            &["--stats"],
+            &["--leaderboard"],
+            &["--list", "keys"],
+            &["--delete-replays"],
+            &["--reset", "--yes"],
+        ];
+        for first in operations {
+            let args = std::iter::once("termitype").chain(first.iter().copied());
+            assert!(Cli::try_parse_from(args.clone()).is_ok());
+            for second in operations {
+                if first != second {
+                    let both = args.clone().chain(second.iter().copied());
+                    let error = Cli::try_parse_from(both).unwrap_err();
+                    assert_eq!(error.kind(), clap::error::ErrorKind::ArgumentConflict);
+                }
+            }
+        }
+        assert!(Cli::try_parse_from(["termitype", "--yes"]).is_err());
     }
 }

@@ -2,15 +2,21 @@ use crate::{
     constants::APP_NAME,
     error::{AppError, AppResult},
 };
-use std::{env, fs, path::PathBuf};
+use std::{fs, path::PathBuf};
 
-/// Grabs the intenal config dir where the logger and persitant state files live
+#[cfg(test)]
 pub fn config_dir() -> AppResult<PathBuf> {
-    // tests must not touch the settings and results of whoever runs them
-    if cfg!(test) {
-        let name = format!("{APP_NAME}-tests-{}", std::process::id());
-        return Ok(env::temp_dir().join(name));
+    // A test can close and reopen its database without sharing it with parallel tests.
+    thread_local! {
+        static PROFILE: tempfile::TempDir = tempfile::tempdir().expect("create test profile");
     }
+    Ok(PROFILE.with(|dir| dir.path().join(APP_NAME)))
+}
+
+/// The directory for settings, results and logs.
+#[cfg(not(test))]
+pub fn config_dir() -> AppResult<PathBuf> {
+    use std::env;
 
     let config_dir = if cfg!(target_os = "macos") {
         // macOS: try using XDG_CONFIG_HOME, otherwise default to ~/Library/Application Support/termitype

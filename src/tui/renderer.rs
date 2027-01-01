@@ -4,11 +4,11 @@ use crate::{
     theme::{self, Theme},
     tui::{
         components::{
-            confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts, picker,
-            race_track, results, size_warning, stats, title, typing_area,
+            confetti, footer, leaderboard, modal_dialog, mode_bar, notifications as toasts,
+            palette, picker, race_track, results, size_warning, stats, title, typing_area,
         },
         helpers::fill,
-        layout::{self, create_main_layout, create_results_layout},
+        layout::{self, AppLayout, create_main_layout, create_results_layout},
         motion::{self, Animation, ease_out},
         screen::{Frame, Ink, Screen},
     },
@@ -24,8 +24,7 @@ const BEHIND_OVERLAY: f64 = 0.85;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Scene {
     screen_area: Rect,
-    typing_area: Rect,
-    track_area: Rect,
+    layout: AppLayout,
     theme_revision: u64,
 }
 
@@ -102,8 +101,8 @@ impl Renderer {
             && scene.theme_revision == theme.revision()
         {
             screen.patch(|patch| {
-                let cursor = typing_area::render_changes(patch, app, &theme, scene.typing_area);
-                race_track::render_changes(patch, app, &theme, scene.track_area);
+                let cursor = typing_area::render_changes(patch, app, &theme, scene.layout);
+                race_track::render_changes(patch, app, &theme, scene.layout.track);
                 cursor
             });
             return;
@@ -117,7 +116,8 @@ impl Renderer {
         };
         let view = self.view(now);
         screen.set_terminal_colors(shown_theme.main(), shown_theme.bg());
-        screen.draw(|frame| draw_ui(frame, app, &shown_theme, &view));
+        let mut test = None;
+        screen.draw(|frame| test = draw_ui(frame, app, &shown_theme, &view));
         let is_animated = !app.config.should_hide_animations();
         let variant = is_animated.then(|| app.shown_cursor_variant());
         screen.set_caret_look(variant, shown_theme.main());
@@ -134,15 +134,10 @@ impl Renderer {
         .any(Animation::is_running);
         self.next_frame_at = is_moving.then(|| now + motion::FRAME_INTERVAL);
 
-        let area = screen.area();
-        self.scene = (is_only_typing && !layout::is_too_smol(area)).then(|| {
-            let layout = create_main_layout(area, app.config.current_line_count());
-            Scene {
-                screen_area: area,
-                typing_area: layout.text,
-                track_area: layout.track,
-                theme_revision: theme.revision(),
-            }
+        self.scene = test.filter(|_| is_only_typing).map(|layout| Scene {
+            screen_area: screen.area(),
+            layout,
+            theme_revision: theme.revision(),
         });
     }
 
@@ -252,34 +247,39 @@ impl Renderer {
     }
 }
 
-fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
+/// Keep the layout that was actually drawn for subsequent incremental updates.
+fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Option<AppLayout> {
     let area = frame.area();
     fill(frame, area, theme.bg());
 
-    // that's what she said
     if layout::is_too_smol(area) {
-        render_size_warning(frame, theme);
-        return;
+        size_warning::render(frame, theme);
+        return None;
     }
 
     // there is so much to see that it needs the whole screen
     if let Some(stats) = &app.stats {
-        stats::render(frame, stats, theme, area);
+        let hints = stats::render(frame, stats, theme, area);
         if !app.config.should_hide_notifications() {
-            toasts::render(frame, theme, area);
+            toasts::render(frame, theme, hints);
         }
-        return;
+        return None;
     }
 
-    let has_overlay = app.modal.is_some() || app.leaderboard.is_some() || app.menu.is_open();
+    let has_overlay = app.modal.is_some()
+        || app.leaderboard.is_some()
+        || app.menu.is_open()
+        || app.palette.is_some();
+    // the test itself is the best place to see what a theme looks like
+    let is_theme_shown = app.palette.is_some() && theme::is_using_preview_theme();
     let behind;
-    let screen_theme = if has_overlay {
+    let screen_theme = if has_overlay && !is_theme_shown {
         behind = theme.faded(BEHIND_OVERLAY);
         &behind
     } else {
         theme
     };
-    if app.tracker.is_complete() {
+    let (hints, test) = if app.tracker.is_complete() {
         let layout = create_results_layout(area);
         results::render(frame, app, screen_theme, layout, view.reveal);
         if let Some(progress) = view.confetti
@@ -287,20 +287,25 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) {
         {
             confetti::render(frame, theme, progress);
         }
+        (Some(layout.hints), None)
     } else {
-        render_test_screen(frame, app, screen_theme, view, !has_overlay);
-    }
+        let test = render_test_screen(frame, app, screen_theme, view, !has_overlay);
+        (Some(test.hints), Some(test))
+    };
 
     if let Some(modal) = &app.modal {
         modal_dialog::render(frame, modal, theme, area);
     } else if app.leaderboard.is_some() {
         leaderboard::render(frame, app, theme, area);
+    } else if app.palette.is_some() {
+        palette::render(frame, app, theme, area);
     } else if app.menu.is_open() {
         picker::render(frame, app, theme, area);
     }
     if !app.config.should_hide_notifications() {
-        toasts::render(frame, theme, area);
+        toasts::render(frame, theme, hints);
     }
+    test
 }
 
 /// Renders the text to type, and around it everything that is only there when nobody types:
@@ -324,37 +329,31 @@ fn render_test_screen(
     theme: &Theme,
     view: &View,
     has_cursor: bool,
-) {
-    let layout = create_main_layout(frame.area(), app.config.current_line_count());
+) -> AppLayout {
+    let lines = typing_area::visible_lines(
+        &app.tracker,
+        app.config.current_line_count(),
+        layout::stage(frame.area()).width,
+    );
+    // The race can arrive one frame later, after the history lookup.
+    let has_track = !app.is_practice() && app.config.current_opponent().has_track();
+    let layout = create_main_layout(frame.area(), lines, has_track);
     if view.surroundings > 0.0 {
         let theme = theme.faded(1.0 - view.surroundings);
-        if let Some(area) = layout.title {
-            title::render(frame, app, &theme, area);
-        }
+        title::render(frame, app, &theme, layout.title);
         if let Some(area) = layout.mode_bar {
-            mode_bar::render(frame, &app.config, &theme, area);
+            mode_bar::render(frame, app, &theme, area);
         }
-        if let Some(area) = layout.hints {
-            footer::render(frame, app, &theme, area);
-        }
+        footer::render(frame, app, &theme, layout.hints);
     }
 
     let theme = theme.faded(1.0 - view.text);
-    let cursor = typing_area::render(frame, app, &theme, layout.text);
+    let cursor = typing_area::render(frame, app, &theme, layout);
     race_track::render(frame, app, &theme, layout.track);
     if let Some(cursor) = cursor
         && has_cursor
     {
         frame.set_cursor_position(cursor);
     }
-}
-
-fn render_size_warning(frame: &mut Frame, theme: &Theme) {
-    let area = frame.area();
-    if area.height < 2 || area.width < 1 {
-        return;
-    }
-    let (warning, width) =
-        size_warning::create_size_warning_element(theme, area.height, area.width);
-    frame.render_widget(warning, layout::centered_rect(width, 2, area));
+    layout
 }

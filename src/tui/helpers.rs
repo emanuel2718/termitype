@@ -1,5 +1,8 @@
 use crate::{
-    common::art::Art,
+    actions::Action,
+    ascii::Fitted,
+    input::InputContext,
+    keymap::keymap,
     terminal::is_terminal_app,
     theme::Theme,
     tui::screen::{Canvas, Frame, Ink},
@@ -31,7 +34,14 @@ pub fn put(
 }
 
 /// Draws a picture from the top left of the area, with the colors of the theme
-pub fn put_art(frame: &mut Frame, area: Rect, art: &Art, theme: &Theme) {
+pub(crate) fn put_art(frame: &mut Frame, area: Rect, art: &Fitted, theme: &Theme) {
+    let art = match art {
+        Fitted::File(art) => art,
+        Fitted::Generated(canvas) => {
+            let colors = frame.has_colors;
+            return canvas.paint(frame.buffer_mut(), area, colors);
+        }
+    };
     let (mut x, mut last_row) = (area.x, 0);
     let last = art.height().saturating_sub(1).max(1) as f64;
     art.for_each_piece(|row, text, shade| {
@@ -95,6 +105,21 @@ pub fn width(text: &str) -> u16 {
     u16::try_from(text.width()).unwrap_or(u16::MAX)
 }
 
+/// Fit the end of a text field without repeatedly measuring a long paste.
+pub(super) fn visible_tail(text: &str, columns: u16) -> &str {
+    let room = usize::from(columns);
+    let mut used = 0;
+    let mut start = text.len();
+    for (idx, chr) in text.char_indices().rev() {
+        used += UnicodeWidthChar::width(chr).unwrap_or(0);
+        if used > room {
+            break;
+        }
+        start = idx;
+    }
+    &text[start..]
+}
+
 /// Clears an area and gives it a color
 pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
     let area = area.intersection(frame.area());
@@ -104,6 +129,36 @@ pub fn fill(frame: &mut Frame, area: Rect, color: Color) {
         cell.reset();
         cell.bg = color;
     }
+}
+
+/// Hide slivers of the test beside a nearly full-width dialog. Keep the
+/// backdrop on wider screens where whole words can still be seen.
+pub(super) fn draw_overlay(frame: &mut Frame, area: Rect, theme: &Theme) {
+    let stage = super::layout::stage(frame.area());
+    let exposed = stage.width.saturating_sub(area.width);
+    if exposed == 0 {
+        return draw_box(frame, area, theme);
+    }
+    if exposed < 2 * width(crate::constants::APP_NAME) {
+        fill(
+            frame,
+            Rect {
+                y: area.y,
+                height: area.height,
+                ..stage
+            },
+            theme.bg(),
+        );
+    } else {
+        // At minimum height the dialog itself may need the first or last row.
+        let (title, _, hints) = super::layout::anchors(stage);
+        for row in [title, hints] {
+            if area.intersects(row) {
+                fill(frame, row, theme.bg());
+            }
+        }
+    }
+    draw_box(frame, area, theme);
 }
 
 /// Clears an area and draws a box without lines. The first and the last row are half as high as
@@ -124,25 +179,35 @@ pub fn draw_box(frame: &mut Frame, area: Rect, theme: &Theme) {
 }
 
 /// What a key does
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Hint {
     /// Keys that go together, such as `←→`, are a single one
-    pub key: &'static str,
+    pub key: String,
     pub label: &'static str,
 }
 
 impl Hint {
-    pub const fn new(key: &'static str, label: &'static str) -> Self {
+    /// The keys for these actions, which may be different ones for everybody
+    pub fn new(ctx: InputContext, actions: &[Action], label: &'static str) -> Self {
+        Self {
+            key: keymap().hint(ctx, actions),
+            label,
+        }
+    }
+
+    /// For what is not about a single key
+    pub fn text(key: &str, label: &'static str) -> Self {
+        let key = key.to_string();
         Self { key, label }
     }
 
     pub fn width(&self) -> u16 {
-        width(self.key) + 1 + width(self.label)
+        width(&self.key) + 1 + width(self.label)
     }
 
-    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: Color, label: Color) {
+    pub fn render(&self, frame: &mut Frame, x: u16, y: u16, key: impl Into<Style>, label: Color) {
         let end = x + self.width();
-        let x = put(frame, x, y, end, self.key, key) + 1;
+        let x = put(frame, x, y, end, &self.key, key) + 1;
         put(frame, x, y, end, self.label, label);
     }
 }
@@ -153,7 +218,9 @@ pub fn render_hints(frame: &mut Frame, area: Rect, key: Color, label: Color, hin
     const MIN_GAP: u16 = 2;
     let mut total = 0;
     let mut count = 0;
-    for hint in hints {
+    // there may be nothing that does it
+    let hints = hints.iter().filter(|hint| !hint.key.is_empty());
+    for hint in hints.clone() {
         let gaps = MIN_GAP * count;
         if total + gaps + hint.width() > area.width {
             break;
@@ -200,6 +267,14 @@ pub fn wrap_text(text: &str, max_width: u16) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_paste_keeps_the_last_complete_characters_in_view() {
+        let text = format!("{}中文7", "8".repeat(70_000));
+        assert_eq!(visible_tail(&text, 5), "中文7");
+        assert_eq!(visible_tail(&text, 4), "文7");
+        assert_eq!(visible_tail(&text, 0), "");
+    }
 
     #[test]
     fn test_wrap_text() {

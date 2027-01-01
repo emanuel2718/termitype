@@ -5,14 +5,15 @@
 //! colors change when another one is picked. If there is not enough space then the least important
 //! lines go first, and then the picture.
 
-use super::graph::{describe_race, describe_record, describe_test};
+use super::graph::{describe_race, describe_test, render_record};
 use crate::{
     app::App,
     ascii,
-    common::art::{Art, ArtColor, Picture, Shade},
+    common::art::{ArtColor, Shade},
     constants::APP_NAME,
     system,
     theme::Theme,
+    tracker::whole_wpm,
     tui::{
         helpers::{put, put_art, put_shortened, width},
         layout::centered_rect,
@@ -51,9 +52,12 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width: screen.width.saturating_sub(2 * margin),
         ..area
     };
-    let picture = ascii::get_ascii(&app.config.current_ascii_art());
-    let accent = picture.map_or(Shade::new(ArtColor::Main), |it| it.accent());
-    let lines = fitting_lines(describe(app, theme), area.height);
+    let picture = ascii::Artwork::for_test(&app.config.current_ascii_art(), &app.tracker, false);
+    let fitting = |width, height| picture.as_ref()?.fit(width, height, theme);
+    let accent = picture
+        .as_ref()
+        .map_or(Shade::new(ArtColor::Main), ascii::Artwork::accent);
+    let mut lines = fitting_lines(describe(app, theme), area.height);
 
     // it is the same for every picture, so the text stays where it is
     let text_width = info_width(app, &lines, area.height).min(MAX_INFO_WIDTH);
@@ -62,22 +66,26 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         .saturating_sub(GAP + text_width)
         .min(MAX_ART_WIDTH)
         .min(area.height * 2 + 8);
-    if art_width >= MIN_ART_WIDTH {
-        let both = centered_rect(art_width + GAP + text_width, area.height, area);
+    if art_width >= MIN_ART_WIDTH
+        && let Some(art) = fitting(art_width, area.height)
+    {
+        // Center the picture in the space left by the text in one step. Centering
+        // it inside the already centered pair can lose a column to rounding twice.
+        let (width, height) = art.size();
+        let bounds = centered_rect(width + GAP + text_width, height, screen);
         let art_area = Rect {
-            width: art_width,
+            width,
+            ..bounds.clamp(area)
+        };
+        put_art(frame, art_area, &art, theme);
+        let both = centered_rect(art_width + GAP + text_width, area.height, area);
+        let info_area = Rect {
+            x: both.right() - text_width,
+            width: text_width,
             ..both
         };
-        if let Some(art) = fitting(picture, art_area) {
-            put_centered_art(frame, art_area, &art, theme);
-            let info_area = Rect {
-                x: both.right() - text_width,
-                width: text_width,
-                ..both
-            };
-            render_info(frame, app, theme, info_area, accent, lines);
-            return;
-        }
+        render_info(frame, app, theme, info_area, accent, lines);
+        return;
     }
 
     let art_height = area
@@ -90,11 +98,24 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     let mut info_area = area;
     if art_width < MIN_ART_WIDTH
         && art_height >= MIN_ART_HEIGHT
-        && let Some(art) = fitting(picture, art_area)
+        && let Some(art) = fitting(art_area.width, art_area.height)
     {
-        put_centered_art(frame, art_area, &art, theme);
+        let (width, height) = art.size();
+        let bounds = centered_rect(width, height, art_area);
+        put_art(frame, bounds, &art, theme);
         info_area.y = art_area.bottom() + 1;
         info_area.height = area.bottom() - info_area.y;
+    } else if let Some(value) = picture.as_ref().and_then(ascii::Artwork::compact_tier)
+        && let Some(wpm) = lines.iter().position(|line| line.rank == 0)
+    {
+        lines.insert(
+            wpm + 1,
+            Line {
+                label: "Tier",
+                value,
+                rank: 1,
+            },
+        );
     }
     // with nothing next to it, it is the text that has to be in the middle
     let lines = fitting_lines(lines, info_area.height);
@@ -106,20 +127,9 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
     render_info(frame, app, theme, info_area, accent, lines);
 }
 
-fn fitting(picture: Option<Picture<'static>>, area: Rect) -> Option<Art<'static>> {
-    ascii::fitting(&picture?, area.width, area.height)
-}
-
-fn put_centered_art(frame: &mut Frame, area: Rect, art: &Art, theme: &Theme) {
-    let area = centered_rect(ascii::width(art), ascii::height(art), area);
-    put_art(frame, area, art, theme);
-}
-
 struct Line {
     label: &'static str,
     value: String,
-    /// Something to add in another color
-    note: Option<(String, Style)>,
     /// The ones with the highest number are the first to go
     rank: u8,
 }
@@ -156,10 +166,9 @@ fn info_width(app: &App, lines: &[Line], height: u16) -> u16 {
         0
     };
     let title = width(&system::facts().user) + 1 + width(host(app));
-    let line_width = |line: &Line| {
-        let note = line.note.as_ref().map_or(0, |(note, _)| 2 + width(note));
-        width(line.label) + 2 + width(&line.value) + note
-    };
+    // A record arrives after the first frame. Only the permanent text can
+    // decide whether the picture fits and where the two columns start.
+    let line_width = |line: &Line| width(line.label) + 2 + width(&line.value);
     lines
         .iter()
         .map(line_width)
@@ -178,7 +187,8 @@ fn render_info(
     let has_palette = has_palette(area.height);
     let height = lines.len() as u16 + HEADER + if has_palette { PALETTE } else { 0 };
     let has_bright_colors = has_palette && height < area.height;
-    let area = centered_rect(area.width, height + u16::from(has_bright_colors), area);
+    let height = height + u16::from(has_bright_colors);
+    let area = centered_rect(area.width, height, frame.area()).clamp(area);
 
     // the same colors at about the same height as in the picture
     let last = f64::from(area.height.max(2) - 1);
@@ -209,10 +219,8 @@ fn render_info(
             Style::new().fg(theme.fg())
         };
         let x = put_shortened(frame, x, y, end, &line.value, style);
-        if let Some((note, style)) = &line.note
-            && x + 2 + width(note) <= end
-        {
-            put(frame, x + 2, y, end, note, *style);
+        if line.rank == 0 {
+            render_record(frame, theme, x + 2, y, end, app.record);
         }
         y += 1;
     }
@@ -232,15 +240,10 @@ fn render_info(
 fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     let summary = app.tracker.summary();
     let facts = system::facts();
-    let mut lines = Vec::with_capacity(17);
-    let mut add = |rank, label, value: Option<String>, note| {
+    let mut lines = Vec::with_capacity(18);
+    let mut add = |rank, label, value: Option<String>| {
         if let Some(value) = value {
-            lines.push(Line {
-                label,
-                value,
-                note,
-                rank,
-            });
+            lines.push(Line { label, value, rank });
         }
     };
 
@@ -248,14 +251,14 @@ fn describe(app: &App, theme: &Theme) -> Vec<Line> {
         Some(used) => format!("{:.1} / {} GiB", gibibytes(used), gibibytes(all).round()),
         None => format!("{} GiB", gibibytes(all).round()),
     });
-    add(5, "OS", facts.os.clone(), None);
-    add(14, "Kernel", facts.kernel.clone(), None);
-    add(11, "Uptime", system::uptime().map(describe_uptime), None);
-    add(9, "Shell", facts.shell.clone(), None);
-    add(8, "Terminal", facts.terminal.clone(), None);
-    add(10, "CPU", facts.cpu.clone(), None);
-    add(13, "Memory", memory, None);
-    add(12, "Theme", Some(theme.id().to_string()), None);
+    add(5, "OS", facts.os.clone());
+    add(14, "Kernel", facts.kernel.clone());
+    add(11, "Uptime", system::uptime().map(describe_uptime));
+    add(9, "Shell", facts.shell.clone());
+    add(8, "Terminal", facts.terminal.clone());
+    add(10, "CPU", facts.cpu.clone());
+    add(13, "Memory", memory);
+    add(12, "Theme", Some(theme.id().to_string()));
 
     let accuracy = format!("{:.0}%", (summary.accuracy * 100.0).floor());
     let keys = match summary.total_errors {
@@ -267,20 +270,21 @@ fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     let range = (!speeds.is_empty()).then(|| {
         let slowest = speeds.min().min(summary.wpm);
         let fastest = speeds.max().max(summary.wpm);
-        format!("{slowest:.0}–{fastest:.0}")
+        format!("{}–{}", whole_wpm(slowest), whole_wpm(fastest))
     });
     let time = format!("{:.1}s", summary.elapsed_time.as_secs_f64());
-    let record = describe_record(theme, app.record);
-    add(2, "Test", Some(describe_test(app)), None);
-    add(0, "WPM", Some(format!("{:.0}", summary.wpm)), record);
-    add(3, "Raw WPM", Some(format!("{:.0}", summary.raw_wpm)), None);
-    add(6, "WPM Range", range, None);
-    add(1, "Accuracy", Some(accuracy), None);
+    add(2, "Test", Some(describe_test(app)));
+    let source = app.quote_source().map(String::from);
+    add(16, "From", source);
+    add(0, "WPM", Some(whole_wpm(summary.wpm).to_string()));
+    add(3, "Raw WPM", Some(whole_wpm(summary.raw_wpm).to_string()));
+    add(6, "WPM Range", range);
+    add(1, "Accuracy", Some(accuracy));
     let consistency = format!("{:.0}%", summary.consistency);
-    add(4, "Consistency", Some(consistency), None);
-    add(7, "Keystrokes", Some(keys), None);
-    add(15, "Time", Some(time), None);
-    add(4, "Race", describe_race(app, summary.wpm), None);
+    add(4, "Consistency", Some(consistency));
+    add(7, "Keystrokes", Some(keys));
+    add(15, "Time", Some(time));
+    add(4, "Race", describe_race(app, summary.wpm));
     lines
 }
 

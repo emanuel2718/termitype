@@ -44,6 +44,7 @@ const VISIBLE_ON_BLANK: Modifier = Modifier::UNDERLINED
 
 /// What widgets draw on. Has the same interface as `ratatui::Frame`.
 pub struct Frame<'a> {
+    pub(crate) has_colors: bool,
     buffer: &'a mut Buffer,
     cursor: Option<Position>,
 }
@@ -234,11 +235,18 @@ struct Echo {
 
 impl Screen {
     pub fn new(width: u16, height: u16) -> Self {
+        // https://no-color.org
+        let colors = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        Self::with_colors(width, height, colors)
+    }
+
+    /// Use the capabilities of a specific terminal, independent of the process environment.
+    pub fn with_colors(width: u16, height: u16, has_colors: bool) -> Self {
         let area = Rect::new(0, 0, width, height);
         let mut screen = Self {
             front: Buffer::empty(area),
             back: Buffer::empty(area),
-            encoder: Encoder::new(),
+            encoder: Encoder::new(has_colors),
             cursor: None,
             is_cursor_shown: false,
             caret: None,
@@ -282,6 +290,7 @@ impl Screen {
     fn clear(&mut self) {
         self.front.reset();
         self.encoder.clear(self.front.area.width);
+        self.echo.letter = None;
         self.cursor = None;
         self.is_cursor_shown = false;
         if let Some(caret) = &mut self.caret {
@@ -330,6 +339,7 @@ impl Screen {
     /// Draws a complete frame
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) {
         let mut frame = Frame {
+            has_colors: self.encoder.has_colors,
             buffer: &mut self.back,
             cursor: None,
         };
@@ -579,13 +589,12 @@ impl Pen {
 const UNDERLINE_COLOR: u8 = 58;
 
 impl Encoder {
-    fn new() -> Self {
+    fn new(has_colors: bool) -> Self {
         Self {
             out: Vec::with_capacity(16 * 1024),
             at: None,
             pen: Pen::DEFAULT,
-            // https://no-color.org
-            has_colors: std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty()),
+            has_colors,
             is_terminal_app: false,
             window: None,
             width: 0,
@@ -625,6 +634,14 @@ impl Encoder {
             }
             pen.bg = self.background(pen.bg);
             self.set_pen(pen);
+        }
+        // Some terminals attach a skin tone to the preceding emoji and leave
+        // both cells reserved for the modifier untouched. Erase them in place
+        // so a scrolled line cannot show through. Others draw the tone there.
+        if symbol.len() == 4 && matches!(symbol.chars().next(), Some('\u{1f3fb}'..='\u{1f3ff}')) {
+            self.out.extend_from_slice(b"  ");
+            self.at = None;
+            self.move_to(x, y);
         }
         self.out.extend_from_slice(symbol.as_bytes());
         // Terminals disagree about the width of some characters, and about where the cursor is

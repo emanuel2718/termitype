@@ -258,8 +258,7 @@ fn lengths(tests: &[&Test]) -> Vec<LengthReport> {
     // the usual ones first
     lengths.sort_by_key(|report| {
         let (kind, value) = report.length;
-        let is_words = kind == crate::config::ModeKind::Words;
-        (std::cmp::Reverse(report.tests), is_words, value)
+        (std::cmp::Reverse(report.tests), kind as usize, value)
     });
     lengths
 }

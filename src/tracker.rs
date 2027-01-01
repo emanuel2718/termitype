@@ -5,6 +5,7 @@
 //! touches at most the current word, and all statistics are running counters.
 
 use crate::{
+    common::script::{is_on_key_of, is_typeable, narrow, strokes, typing_text},
     config::Mode,
     constants::MAX_EXTRA_LETTERS,
     error::AppError,
@@ -17,6 +18,7 @@ use std::{
     ops::Range,
     time::{Duration, Instant},
 };
+use unicode_normalization::UnicodeNormalization;
 
 /// A stretch without any key press this long at the end of a test means nobody was there.
 const AFK_SECONDS: usize = 5;
@@ -119,6 +121,8 @@ pub struct Tracker {
     pub text: String,
     /// The current text typed in the current test
     pub typed_text: String,
+    /// An input method can send a letter and its accent in separate events.
+    composing: Option<(char, Duration)>,
     /// The current token position in the text
     pub current_pos: usize,
     /// The current word position
@@ -145,9 +149,9 @@ pub struct Tracker {
     /// Presses of backspace that deleted something
     backspaces: usize,
     /// Characters in words that were committed without a mistake, committing space included
-    committed_chars: usize,
+    committed_strokes: usize,
     /// Characters currently in the text, right or wrong
-    typed_chars: usize,
+    typed_strokes: usize,
     /// Net speed at the end of every second
     wpm_history: WpmSnapshots,
     /// Typing speed within each second, mistakes included. Consistency is derived from it
@@ -155,7 +159,7 @@ pub struct Tracker {
     /// Wrong key presses within each second
     error_history: Vec<usize>,
     /// Key presses since the last snapshot
-    keys_this_second: usize,
+    strokes_this_second: usize,
     /// Those of them that were wrong
     errors_this_second: usize,
     /// The last word was committed
@@ -199,6 +203,7 @@ impl Tracker {
             status: TypingStatus::NotStarted,
             text: String::new(),
             typed_text: String::new(),
+            composing: None,
             current_pos: 0,
             current_word_idx: 0,
             words: Vec::new(),
@@ -212,12 +217,12 @@ impl Tracker {
             correct_keys: 0,
             incorrect_keys: 0,
             backspaces: 0,
-            committed_chars: 0,
-            typed_chars: 0,
+            committed_strokes: 0,
+            typed_strokes: 0,
             wpm_history: WpmSnapshots::new(),
             wpm_snapshots: WpmSnapshots::new(),
             error_history: Vec::new(),
-            keys_this_second: 0,
+            strokes_this_second: 0,
             errors_this_second: 0,
             finished: false,
             extras: 0,
@@ -244,6 +249,7 @@ impl Tracker {
 
     /// Exactly one space goes between two words, as there is no way to type any other whitespace
     fn append(&mut self, text: &str) {
+        let text = typing_text(text);
         self.text.reserve(text.len() + 1);
         self.tokens.reserve(text.len() + 1);
         for word in text.split_whitespace() {
@@ -315,12 +321,25 @@ impl Tracker {
     /// An error means that the key was not accepted and left no trace. It is never a reason to
     /// stop the test.
     pub fn type_char(&mut self, c: char) -> Result<(), AppError> {
-        let c = if c.is_whitespace() { ' ' } else { c };
-        let is_space = c == ' ';
+        let mut c = if c.is_whitespace() { ' ' } else { c };
+        if let Some((base, _)) = self.composing {
+            // NFC also handles accents received in a different canonical
+            // order, for example a circumflex followed by a dot below.
+            let mut combined = [base, c].into_iter().nfc();
+            if let (Some(letter), None) = (combined.next(), combined.next()) {
+                self.composing = None;
+                c = letter;
+            } else if is_typeable(c) {
+                self.finish_composition();
+            }
+        }
+        if !is_typeable(c) {
+            return Ok(());
+        }
 
         // a word can not start with a space, and neither can the test. So if space is typed at the
         // start of a word do absolutely nothing. This is what monkeytype does anyways.
-        if is_space && self.is_at_word_start() {
+        if c == ' ' && self.is_at_word_start() {
             return Err(AppError::IllegalSpaceCharacter);
         }
 
@@ -340,6 +359,31 @@ impl Tracker {
         // whatever happened up to the last full second must not see this key
         self.roll_seconds();
 
+        // Only wait for another event if this can be the start of the exact
+        // target. A correct keystroke and ordinary ASCII input stay immediate.
+        if let Some(token) = self.tokens.get(self.current_pos)
+            && token.target != c
+            && !token.target.is_ascii()
+            && starts_letter(token.target, c)
+        {
+            self.composing = Some((c, self.elapsed_time()));
+            return Ok(());
+        }
+        self.record_key(c, self.elapsed_time())
+    }
+
+    /// A following key, deletion or timeout left the accent off. Count the
+    /// original letter as a single mistake, including in the replay.
+    fn finish_composition(&mut self) {
+        if let Some((base, at)) = self.composing.take() {
+            // A partial letter always has a non-space target at the cursor.
+            self.record_key(base, at)
+                .expect("pending letter has a target");
+        }
+    }
+
+    fn record_key(&mut self, c: char, at: Duration) -> Result<(), AppError> {
+        let is_space = c == ' ';
         let expected = self.tokens.get(self.current_pos).map(|token| token.target);
         let position = self.position();
         let wrong_keys = self.incorrect_keys;
@@ -348,7 +392,6 @@ impl Tracker {
             Some(target) if target != ' ' => self.type_letter(target, c),
             _ => self.type_extra_letter(c, expected.is_none())?,
         }
-        let at = self.elapsed_time();
         // a space after a word with extra letters is wrong, but those are the mistake
         let is_expected_space = is_space && expected.is_none_or(|target| target == ' ');
         if self.incorrect_keys == wrong_keys {
@@ -433,9 +476,9 @@ impl Tracker {
 
         self.changes.add(self.current_pos..self.current_pos + 1);
         self.typed_text.push(c);
-        self.typed_chars += 1;
+        self.typed_strokes += strokes(c);
         self.current_pos += 1;
-        self.count_key(!is_wrong);
+        self.count_key(c, !is_wrong);
 
         if is_wrong {
             self.total_errors += 1;
@@ -447,7 +490,7 @@ impl Tracker {
         // The last word needs no space after it, but only once it is right. There must be a
         // chance to fix a typo in the very last letter.
         if self.current_pos == self.tokens.len() && self.words[self.current_word_idx].is_clean() {
-            self.committed_chars += self.current_pos - self.current_word_start();
+            self.committed_strokes += self.strokes_since(self.current_word_start());
             self.finish_word();
             self.finished = true;
         }
@@ -473,10 +516,10 @@ impl Tracker {
         self.tokens.insert(self.current_pos, Token::extra(c));
         self.changes.add_layout(start);
         self.typed_text.push(c);
-        self.typed_chars += 1;
+        self.typed_strokes += strokes(c);
         self.total_errors += 1;
         self.current_pos += 1;
-        self.count_key(false);
+        self.count_key(c, false);
         Ok(())
     }
 
@@ -495,13 +538,15 @@ impl Tracker {
             let is_clean = word.is_clean();
             let has_extras = word.extra_count > 0;
             if is_clean {
-                self.committed_chars += next_word - self.words[self.current_word_idx].start;
+                let space = next_word - self.current_pos;
+                let start = self.words[self.current_word_idx].start;
+                self.committed_strokes += self.strokes_since(start) + space;
             }
             if let Some(token) = self.tokens.get_mut(self.current_pos) {
                 token.typed = Some(' ');
             }
             self.typed_text.push(' ');
-            self.count_key(!has_extras);
+            self.count_key(' ', !has_extras);
         } else {
             // jump over the rest of the word
             let skipped = next_word - self.current_pos;
@@ -514,7 +559,7 @@ impl Tracker {
                 token.is_skipped = true;
             }
             self.typed_text.extend(std::iter::repeat_n(' ', skipped));
-            self.count_key(false);
+            self.count_key(' ', false);
         }
 
         // a word that is left with a mistake in it gets marked as a whole
@@ -530,7 +575,7 @@ impl Tracker {
         if is_last_word {
             self.finished = true;
         } else {
-            self.typed_chars += 1;
+            self.typed_strokes += 1;
         }
     }
 
@@ -543,8 +588,8 @@ impl Tracker {
         }
     }
 
-    const fn count_key(&mut self, is_correct: bool) {
-        self.keys_this_second += 1;
+    fn count_key(&mut self, chr: char, is_correct: bool) {
+        self.strokes_this_second += strokes(chr);
         if is_correct {
             self.correct_keys += 1;
         } else {
@@ -585,6 +630,7 @@ impl Tracker {
         if !self.is_typing() || self.should_complete() {
             return Err(AppError::TypingTestNotInProgress);
         }
+        self.finish_composition();
         if self.current_pos == 0 {
             return Err(AppError::IllegalBackspace);
         }
@@ -598,8 +644,7 @@ impl Tracker {
             return self.reopen_previous_word();
         }
 
-        self.typed_text.pop();
-        self.typed_chars -= 1;
+        self.typed_strokes -= self.typed_text.pop().map_or(1, strokes);
         self.current_pos -= 1;
 
         let start = self.current_word_start();
@@ -633,7 +678,7 @@ impl Tracker {
         }
         word.completed = false;
         self.current_word_idx = idx;
-        self.typed_chars -= 1;
+        self.typed_strokes -= 1;
 
         // either only the space, or everything that was skipped by it
         let skipped = self.tokens[word.start..self.current_pos]
@@ -754,10 +799,12 @@ impl Tracker {
                 self.start_time.is_some() && self.elapsed_time() >= Duration::from_secs(secs as u64)
             }
             Mode::Words(count) => self.current_word_idx >= count,
+            Mode::Quote(_) => self.current_word_idx >= self.words.len(),
         }
     }
 
     pub fn complete(&mut self) {
+        self.finish_composition();
         let now = Instant::now();
         // we may be late to notice, but the test was over when the time was up
         self.end_time = Some(match (self.mode, self.start_time) {
@@ -768,7 +815,7 @@ impl Tracker {
         });
 
         self.roll_seconds();
-        if self.mode.is_words_mode() {
+        if !self.mode.is_time_mode() {
             self.snapshot_remainder();
         }
         if let Some(word) = self.words.get_mut(self.current_word_idx) {
@@ -788,6 +835,10 @@ impl Tracker {
     /// Returns the WPM as of the last full second
     pub fn wpm(&self) -> f64 {
         self.metrics.wpm
+    }
+
+    pub(crate) fn raw_speeds(&self) -> &WpmSnapshots {
+        &self.wpm_snapshots
     }
 
     /// Returns the current WPS (Words Per Second)
@@ -833,7 +884,7 @@ impl Tracker {
     /// it takes the place of the first one that is missing, or comes after the extra ones.
     fn char_counts(&self) -> CharCounts {
         let mut counts = CharCounts {
-            correct: self.correct_word_chars(),
+            correct: self.correct_chars(),
             ..CharCounts::default()
         };
         for token in &self.tokens[..self.current_pos] {
@@ -864,6 +915,20 @@ impl Tracker {
         counts
     }
 
+    fn correct_chars(&self) -> usize {
+        let next = |idx: usize| {
+            self.words
+                .get(idx + 1)
+                .map_or(self.tokens.len(), |next| next.start)
+        };
+        let words = self.words[..self.completed_words()].iter().enumerate();
+        let clean = words.filter(|(_, word)| word.is_clean());
+        let completed: usize = clean.map(|(idx, word)| next(idx) - word.start).sum();
+        let current = self.words.get(self.current_word_idx);
+        let current = current.filter(|word| word.is_clean());
+        completed + current.map_or(0, |word| self.current_pos - word.start)
+    }
+
     /// Whether a completed word was left before its last letter
     fn is_left_early(&self, idx: usize) -> bool {
         let end = self
@@ -882,7 +947,9 @@ impl Tracker {
     /// Returns the current test progress. Takes into consideration the test mode for the progress calculation
     pub fn progress(&self) -> f64 {
         match self.mode {
-            Mode::Words(_) => (self.current_pos as f64 / self.tokens.len() as f64).min(1.0),
+            Mode::Words(_) | Mode::Quote(_) => {
+                (self.current_pos as f64 / self.tokens.len() as f64).min(1.0)
+            }
             Mode::Time(_) if self.is_complete() => 1.0,
             Mode::Time(secs) => (self.elapsed_time().as_secs_f64() / secs as f64).min(1.0),
         }
@@ -921,7 +988,7 @@ impl Tracker {
     pub fn is_afk(&self) -> bool {
         let speeds = &self.wpm_snapshots.snapshots;
         // keys that came after the last snapshot are in none of them
-        self.keys_this_second == 0
+        self.strokes_this_second == 0
             && speeds.len() >= AFK_SECONDS
             && speeds[speeds.len() - AFK_SECONDS..]
                 .iter()
@@ -930,7 +997,22 @@ impl Tracker {
 
     /// Brings the once per second metrics up to date. Returns true if they changed.
     pub fn try_metrics_update(&mut self) -> bool {
-        if !self.is_typing() || !self.roll_seconds() {
+        if !self.is_typing() {
+            return false;
+        }
+        // A timer tick can fall between a base and its combining mark.
+        // Give them a chance to arrive together, but settle a missing accent
+        // before taking snapshots so a timeout never looks like a new key.
+        if let Some((_, at)) = self.composing {
+            let elapsed = self.elapsed_time();
+            if elapsed.as_secs() == at.as_secs()
+                || elapsed.saturating_sub(at) < Duration::from_millis(100)
+            {
+                return false;
+            }
+            self.finish_composition();
+        }
+        if !self.roll_seconds() {
             return false;
         }
         self.update_metrics();
@@ -944,7 +1026,7 @@ impl Tracker {
     fn roll_seconds(&mut self) -> bool {
         let seconds = match self.mode {
             Mode::Time(limit) => limit.min(self.elapsed_time().as_secs() as usize),
-            Mode::Words(_) => self.elapsed_time().as_secs() as usize,
+            Mode::Words(_) | Mode::Quote(_) => self.elapsed_time().as_secs() as usize,
         };
         let is_new_second = self.wpm_history.len() < seconds;
         while self.wpm_history.len() < seconds {
@@ -967,11 +1049,11 @@ impl Tracker {
 
     fn push_snapshot(&mut self, at_secs: f64, length_secs: f64) {
         self.wpm_history
-            .push(to_wpm(self.correct_word_chars(), at_secs).round());
+            .push(to_wpm(self.correct_strokes(), at_secs).round());
         self.wpm_snapshots
-            .push(to_wpm(self.keys_this_second, length_secs).round());
+            .push(to_wpm(self.strokes_this_second, length_secs).round());
         self.error_history.push(self.errors_this_second);
-        self.keys_this_second = 0;
+        self.strokes_this_second = 0;
         self.errors_this_second = 0;
     }
 
@@ -979,8 +1061,8 @@ impl Tracker {
         let secs = self.elapsed_time().as_secs_f64().max(MIN_EFFECTIVE_SECS);
         let keys = self.correct_keys + self.incorrect_keys;
         self.metrics = Metrics {
-            wpm: to_wpm(self.correct_word_chars(), secs),
-            raw_wpm: to_wpm(self.typed_chars, secs),
+            wpm: to_wpm(self.correct_strokes(), secs),
+            raw_wpm: to_wpm(self.typed_strokes, secs),
             accuracy: if keys == 0 {
                 0.0
             } else {
@@ -990,20 +1072,52 @@ impl Tracker {
         };
     }
 
-    /// The characters that count for the WPM: those of correct words. The word being typed counts
+    /// What counts for the WPM: the characters of correct words, in keys. The word being typed counts
     /// as long as there is no mistake in it.
-    fn correct_word_chars(&self) -> usize {
+    fn correct_strokes(&self) -> usize {
         let partial = match self.words.get(self.current_word_idx) {
-            Some(word) if word.is_clean() => self.current_pos - word.start,
+            Some(word) if word.is_clean() => self.strokes_since(word.start),
             _ => 0,
         };
-        self.committed_chars + partial
+        self.committed_strokes + partial
+    }
+
+    fn strokes_since(&self, start: usize) -> usize {
+        let tokens = &self.tokens[start..self.current_pos];
+        tokens.iter().map(|token| strokes(token.target)).sum()
     }
 }
 
-/// Five characters make a word
-fn to_wpm(chars: usize, secs: f64) -> f64 {
-    (chars as f64 / 5.0) / (secs / 60.0)
+/// Results, shared text and speed art round halves up, just like personal bests.
+/// WPM is nonnegative. Using `round` in the graph has crashed the compiler
+/// in optimized Windows builds.
+pub(crate) fn whole_wpm(value: f64) -> u32 {
+    (value + 0.5) as u32
+}
+
+/// Five keys make a word
+fn to_wpm(strokes: usize, secs: f64) -> f64 {
+    (strokes as f64 / 5.0) / (secs / 60.0)
+}
+
+/// The same base and a strict subset of its marks. A later mark may
+/// precede the first one in canonical order.
+fn starts_letter(target: char, typed: char) -> bool {
+    let mut expected = target.nfd();
+    let mut input = typed.nfd();
+    if expected.next() != input.next() {
+        return false;
+    }
+    let mut missing = false;
+    let mut next = input.next();
+    for part in expected {
+        if next == Some(part) {
+            next = input.next();
+        } else {
+            missing = true;
+        }
+    }
+    missing && next.is_none()
 }
 
 /// Some characters look the same but are not, and most keyboards only have one of them.
@@ -1013,13 +1127,17 @@ fn is_same_char(target: char, typed: char) -> bool {
             '\'', '\u{2018}', '\u{2019}', '\u{02bc}', '\u{02bb}', '\u{05f3}', '\u{1fbd}',
         ],
         &['"', '\u{201c}', '\u{201d}', '\u{201e}'],
-        &['-', '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}'],
+        // the last one is on the same key in Japanese
+        &['-', '\u{2010}', '\u{2011}', '\u{2013}', '\u{2014}', 'ー'],
         &[',', '\u{201a}'],
     ];
+    let (target, typed) = (narrow(target), narrow(typed));
     target == typed
+        || (!typed.is_ascii() && typed.nfc().eq([target]))
         || LOOKALIKES
             .iter()
             .any(|set| set.contains(&target) && set.contains(&typed))
+        || is_on_key_of(typed, target)
 }
 
 #[derive(Debug, Default, Clone)]
@@ -2172,7 +2290,7 @@ mod tests {
     /// The numbers are those of `chars.spec.ts`
     #[test]
     fn test_characters_that_count() {
-        for (target, input, correct_word_chars, all_chars) in [
+        for (target, input, correct_strokes, all_chars) in [
             ("hello world", "hello ", 6, 6),
             ("hello world", "hel", 3, 3),
             ("hello world", "hex", 0, 3),
@@ -2184,8 +2302,8 @@ mod tests {
             ("hello world", "xello world", 5, 11),
         ] {
             let tracker = typed(target, input);
-            let chars = (tracker.correct_word_chars(), tracker.typed_chars);
-            assert_eq!(chars, (correct_word_chars, all_chars), "{input:?}");
+            let chars = (tracker.correct_strokes(), tracker.typed_strokes);
+            assert_eq!(chars, (correct_strokes, all_chars), "{input:?}");
         }
     }
 
@@ -2235,8 +2353,8 @@ mod tests {
                     .filter(|token| token.target != ' ' && !token.is_skipped);
                 all += letters.count() + usize::from(is_committed);
             }
-            assert_eq!(tracker.correct_word_chars(), correct);
-            assert_eq!(tracker.typed_chars, all);
+            assert_eq!(tracker.correct_strokes(), correct);
+            assert_eq!(tracker.typed_strokes, all);
         }
     }
 
@@ -2272,6 +2390,24 @@ mod tests {
         // the space of an input method for chinese or japanese
         let tracker = typed("one two", "one\u{3000}");
         assert_eq!(tracker.current_word_idx, 1);
+    }
+
+    #[test]
+    fn test_symbols_can_be_typed_with_input_methods() {
+        // what those of macOS type with the keys of the symbols
+        let symbols = r"@#$%&*+={}[]|\/<>`~";
+        for typed_text in [
+            "@#¥%&*+=「」【】｜、/《》·～",
+            "＠＃＄％＆＊＋＝『』「」｜￥・＜＞｀〜",
+            // `<` is backspace here, so this one is as wide as in Japanese
+            r"@#$%&*+={}[]|\/＜>₩~",
+        ] {
+            let mut tracker = typed(symbols, typed_text);
+            assert!(tracker.check_completion(), "{typed_text}");
+            assert_eq!(tracker.summary().accuracy, 1.0, "{typed_text}");
+        }
+        // but not the other way around
+        assert_eq!(typed("【", "[").total_errors, 1);
     }
 
     #[test]
@@ -2602,5 +2738,116 @@ mod tests {
         type_str(&mut tracker, "x<aaaaa");
         assert!(tracker.check_completion());
         assert_eq!(tracker.summary().error_snapshots, [2, 1]);
+    }
+
+    #[test]
+    fn test_korean_is_measured_in_keys() {
+        let mut tracker = Tracker::new("한국 값".to_string(), Mode::with_words(2));
+        for (chr, correct, typed) in [
+            ('한', 3, 3),
+            ('굴', 0, 6),
+            ('국', 6, 6),
+            (' ', 7, 7),
+            ('값', 11, 11),
+        ] {
+            if chr == '국' {
+                tracker.backspace().unwrap();
+            }
+            tracker.type_char(chr).unwrap();
+            let strokes = (tracker.correct_strokes(), tracker.typed_strokes);
+            assert_eq!(strokes, (correct, typed), "{chr}");
+        }
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().chars.correct, 4);
+    }
+
+    #[test]
+    fn each_visible_letter_counts_once_across_input_methods() {
+        let target = "cafe\u{301} \u{200b}test café ệ が 한";
+        let visible = "café test café ệ が 한";
+        for input in [
+            visible.to_owned(),
+            visible.nfd().collect(),
+            "café test café e\u{302}\u{323} が 한".to_owned(),
+            "cafe\u{301} test café ẹ\u{302} か\u{3099} 하\u{11ab}".to_owned(),
+        ] {
+            let mut tracker = typed(target, &input);
+            assert_eq!(tracker.text, visible);
+            assert_eq!(tracker.typed_text, visible);
+            assert!(tracker.check_completion());
+            assert_eq!(tracker.summary().accuracy, 1.0);
+            assert_eq!(tracker.correct_keys, visible.chars().count());
+            assert_eq!(tracker.mistakes.iter().count(), 0);
+            assert_eq!(tracker.replay.furthest_position(), tracker.length());
+        }
+    }
+
+    #[test]
+    fn missing_or_wrong_accents_are_real_mistakes() {
+        for input in ["e a", "e\u{300} a", "e<é a"] {
+            let mut tracker = typed("é a", input);
+            assert!(tracker.check_completion(), "{input}");
+            assert_eq!(tracker.incorrect_keys, 1, "{input}");
+            assert_eq!(tracker.mistakes.iter().count(), 1);
+        }
+        let mut timed = Tracker::new("é".into(), Mode::Time(1));
+        timed.type_char('e').unwrap();
+        age(&mut timed, 2.0);
+        assert!(timed.check_completion());
+        assert_eq!(timed.incorrect_keys, 1);
+    }
+
+    #[test]
+    fn an_unfinished_accent_counts_when_the_key_was_pressed() {
+        let mut tracker = Tracker::new("école".into(), Mode::Time(15));
+        tracker.type_char('e').unwrap();
+        age(&mut tracker, 15.1);
+        assert!(tracker.try_metrics_update());
+        assert!(tracker.check_completion());
+        assert!(tracker.is_afk());
+        assert_eq!(tracker.error_history[0], 1);
+        assert_eq!(tracker.incorrect_keys, 1);
+        let first = tracker.replay.next_step(&mut Default::default()).unwrap();
+        assert!(first.at < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn timer_ticks_do_not_split_an_accent() {
+        let mut tracker = Tracker::new("aé".into(), Mode::Words(1));
+        tracker.type_char('a').unwrap();
+        age(&mut tracker, 0.98);
+        tracker.type_char('e').unwrap();
+        age(&mut tracker, 0.03);
+        tracker.try_metrics_update();
+        tracker.type_char('\u{301}').unwrap();
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.incorrect_keys, 0);
+        assert_eq!(tracker.typed_text, "aé");
+    }
+
+    #[test]
+    fn invisible_input_does_not_start_a_test_or_take_a_position() {
+        let mut tracker = Tracker::new(
+            "\u{200b}a\u{fe0f} \u{301} \u{feff}b\u{200d}".into(),
+            Mode::Words(2),
+        );
+        assert_eq!(tracker.text, "a b");
+        type_str(&mut tracker, "\u{200d}\u{301}");
+        assert!(tracker.is_idle());
+        type_str(&mut tracker, "a\u{fe0f} \u{200b}b");
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.typed_text, "a b");
+        assert_eq!(tracker.summary().accuracy, 1.0);
+        assert_eq!(tracker.correct_keys, 3);
+    }
+
+    #[test]
+    fn test_input_methods_type_wide_marks() {
+        let mut tracker = Tracker::new("我们， - 好。".to_string(), Mode::with_words(3));
+        for chr in "我们,\u{3000}ー\u{3000}好．".chars() {
+            tracker.type_char(chr).unwrap();
+        }
+        assert!(tracker.check_completion());
+        assert_eq!(tracker.summary().total_errors, 0);
     }
 }

@@ -2,7 +2,11 @@
 //! where the time went.
 
 use super::Mean;
-use crate::{mistakes::Kind, replay::Recording};
+use crate::{
+    common::script::{strokes, strokes_per_char},
+    mistakes::Kind,
+    replay::Recording,
+};
 use std::{collections::HashMap, time::Duration};
 
 /// How often something has to happen until it says anything
@@ -16,6 +20,9 @@ const MIN_LOST_MILLIS: f64 = 500.0;
 
 /// Somebody who waits for longer than this is doing something else
 const LONGEST_WAIT: Duration = Duration::from_secs(2);
+/// Nobody presses two keys faster than that. Input methods for Chinese or Japanese type whole words at
+/// once, and that says nothing about their characters
+const SHORTEST_WAIT: Duration = Duration::from_millis(2);
 /// The rows of a keyboard, and how far to the right each of them starts. Others than QWERTY look alike
 /// to termitype, as it only sees letters
 pub const KEYBOARD: [(&str, f64); 3] =
@@ -182,6 +189,8 @@ pub struct Typing {
     slips: [u32; Slip::ALL.len()],
     /// The letters that there were to type, including spaces
     letters: usize,
+    /// The same in keys
+    strokes: usize,
     /// How long all of it took, and how much of that went into mistakes: making them, deleting them,
     /// and typing the same letters again
     time: Duration,
@@ -240,7 +249,7 @@ impl Typing {
                         .then_some(last_right)
                         .flatten()
                         .map(|last| step.at.saturating_sub(last))
-                        .filter(|wait| *wait <= LONGEST_WAIT)
+                        .filter(|wait| (SHORTEST_WAIT..=LONGEST_WAIT).contains(wait))
                         .map(|wait| wait.as_secs_f64() * 1000.0),
                 };
             }
@@ -249,6 +258,8 @@ impl Typing {
         if !text.is_empty() {
             self.tests += 1;
             self.letters += furthest;
+            let typed = text.iter().take(furthest);
+            self.strokes += typed.map(|letter| strokes(*letter)).sum::<usize>();
             self.add_slips(&text, recording);
             self.add_waits(&text, &attempts);
             self.add_words(&text, &attempts);
@@ -383,10 +394,10 @@ impl Typing {
 
     /// The speed of words without a mistake
     pub fn fastest_words(&self) -> Vec<(String, f64)> {
-        let words = self
-            .words
-            .iter()
-            .filter_map(|(name, word)| Some((name.clone(), wpm_of(word.wait.get(MIN_WORDS)?))));
+        let words = self.words.iter().filter_map(|(name, word)| {
+            let wait = word.wait.get(MIN_WORDS)?;
+            Some((name.clone(), wpm_with(wait, name)))
+        });
         ranking(words, true)
     }
 
@@ -398,12 +409,12 @@ impl Typing {
             shortest = longest.saturating_add(1);
             let (mut tries, mut letters, mut misses) = (0, 0, 0);
             let mut wait = Mean::default();
-            for word in self.words.values() {
+            for (name, word) in &self.words {
                 if lengths.contains(&word.letters.len()) {
                     tries += word.tries;
                     letters += word.tries * word.letters.len() as u32;
                     misses += word.letters.iter().map(|letter| letter.misses).sum::<u32>();
-                    wait.merge(word.wait);
+                    wait.merge(word.wait.scaled(1.0 / strokes_per_char(name)));
                 }
             }
             WordLength {
@@ -484,7 +495,8 @@ impl Typing {
         let wait = self.time.as_secs_f64() * 1000.0 / self.letters.max(1) as f64;
         // nobody types in no time at all
         let better = (wait - lost / self.letters.max(1) as f64).max(wait / 2.0);
-        wpm_of(better) - wpm_of(wait)
+        let strokes = self.strokes as f64 / self.letters.max(1) as f64;
+        (wpm_of(better) - wpm_of(wait)) * strokes
     }
 
     /// How much faster you would be if all of these were like your average key
@@ -550,7 +562,7 @@ impl Typing {
                     name: name.clone(),
                     tries: word.tries,
                     miss_rate: f64::from(word.misses) / tries,
-                    wpm: wait.map(wpm_of),
+                    wpm: wait.map(|wait| wpm_with(wait, name)),
                     seconds: millis / 1000.0,
                     is_slow: costs.iter().map(|cost| *cost > worst * 0.6).collect(),
                 })
@@ -591,6 +603,11 @@ fn are_neighbors(a: char, b: char) -> bool {
 /// The words per minute if every letter takes this many milliseconds
 pub fn wpm_of(wait: f64) -> f64 {
     60_000.0 / 5.0 / wait.max(1.0)
+}
+
+/// The same for a text whose characters may take more than one key
+pub fn wpm_with(wait: f64, word: &str) -> f64 {
+    wpm_of(wait) * strokes_per_char(word)
 }
 
 fn small(letter: char) -> char {

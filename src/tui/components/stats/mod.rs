@@ -10,9 +10,11 @@ mod table;
 mod words;
 
 use crate::{
+    actions::Action,
     common::color::mix,
     config::ModeKind,
-    stats::{Day, Length, Page, Stats},
+    input::InputContext,
+    stats::{Day, FilterPart, Length, Page, Stats},
     theme::Theme,
     tui::{
         helpers::{Hint, put, put_centered, put_right, put_shortened, width, wrap_text},
@@ -32,60 +34,42 @@ const MAX_HEIGHT: u16 = 44;
 /// It takes this many columns for two parts next to each other
 const MIN_WIDTH_FOR_TWO: u16 = 72;
 
-const CLOSE: Hint = Hint::new("esc", "close");
-const PAGE: Hint = Hint::new("←→", "page");
-const KEY: Hint = Hint::new("↑↓", "key");
-const TIME: Hint = Hint::new("r", "time");
-const TESTS: Hint = Hint::new("m", "tests");
-const LANGUAGE: Hint = Hint::new("l", "language");
-const ORDER: Hint = Hint::new("s", "sort");
-const RESULTS: Hint = Hint::new("ctrl+l", "all results");
-
-const fn hints(page: Page) -> &'static [Hint] {
-    match page {
-        Page::Overview | Page::Habits => &[CLOSE, PAGE, TIME, TESTS, LANGUAGE, RESULTS],
-        Page::Keys => &[CLOSE, PAGE, KEY, TIME, TESTS, LANGUAGE, ORDER, RESULTS],
-        Page::Words => &[CLOSE, PAGE, TIME, TESTS, LANGUAGE, ORDER, RESULTS],
-    }
-}
-
-pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
-    let margin = match area.width {
-        100.. => 4,
-        60.. => 2,
-        _ => 1,
+/// Grow the margins one cell at a time. Making the window larger should never shrink the report.
+fn layout(area: Rect) -> (Rect, Rect, Option<Rect>) {
+    let width = match area.width {
+        100.. => (area.width - 8).max(99 - 4),
+        60.. => (area.width - 4).max(59 - 2),
+        _ => area.width.saturating_sub(2),
     };
     let height = area.height.min(MAX_HEIGHT);
-    let stage = centered_rect(
-        area.width.saturating_sub(2 * margin).min(MAX_WIDTH),
-        height,
-        area,
-    );
-    let (above, gap, below_hints) = match height {
-        34.. => (2, 3, 1),
-        22.. => (1, 2, 0),
-        _ => (0, 2, 0),
-    };
+    let stage = centered_rect(width.min(MAX_WIDTH), height, area);
+    let above = u16::from(height >= 22) + u16::from(height >= 36);
+    let below_hints = u16::from(height >= 23) + u16::from(height >= 37);
     let stage = Rect {
         height: height.saturating_sub(above + below_hints),
         y: stage.y + above,
         ..stage
     };
-    render_header(frame, stats, theme, top(stage, 1));
-    let has_hints = height >= 10;
-    if has_hints {
-        let hints_row = Rect::new(stage.x, stage.bottom() - 1, stage.width, 1);
-        render_hints(frame, theme, hints_row, hints(stats.page));
-    }
-    let content = below(stage, gap);
-    let content = Rect {
-        height: content.height.saturating_sub(match height {
-            22.. => 3,
-            _ if has_hints => 2,
-            _ => 0,
-        }),
-        ..content
+    let header = top(stage, 2 + u16::from(height >= 35));
+    let hints = (height >= 10).then(|| Rect::new(stage.x, stage.bottom() - 1, stage.width, 1));
+    let bottom = match height {
+        34.. => 3,
+        10.. => 2,
+        9 => 1,
+        _ => 0,
     };
+    let mut content = below(stage, header.height);
+    content.height = content.height.saturating_sub(bottom);
+    (header, content, hints)
+}
+
+/// Draw the report and return the row to keep free for its shortcuts.
+pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) -> Option<Rect> {
+    let (header, content, hints) = layout(area);
+    render_header(frame, stats, theme, header);
+    if let Some(row) = hints {
+        render_hints(frame, theme, row, stats.page);
+    }
 
     let report = &stats.report;
     let needs_replays = matches!(stats.page, Page::Keys | Page::Words);
@@ -104,16 +88,15 @@ pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
             Page::Words => words::render(frame, stats, theme, content),
             Page::Habits => habits::render(frame, stats, theme, content),
         }
-        return;
+        return hints;
     };
     let lines = wrap_text(message, content.width);
-    let middle = below(
-        content,
-        content.height.saturating_sub(lines.len() as u16) / 2,
-    );
-    for (y, line) in (middle.y..content.bottom()).zip(&lines) {
-        put_centered(frame, Rect { y, ..middle }, line, theme.sub());
+    // Center once, against the screen. Centering again inside a rounded column can drift a cell.
+    let middle = centered_rect(area.width, lines.len() as u16, area).clamp(content);
+    for (y, line) in (middle.y..middle.bottom()).zip(&lines) {
+        put_centered(frame, Rect { y, ..area }, line, theme.sub());
     }
+    hints
 }
 
 /// The pages on the left, and which tests they are about on the right
@@ -166,16 +149,55 @@ fn render_header(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
     }
 }
 
-/// As many of them as there is space for
-fn render_hints(frame: &mut Frame, theme: &Theme, area: Rect, hints: &[Hint]) {
+/// Keep the shared shortcuts in place as the page changes. On the keyboard page the arrows
+/// still need to fit, even if it means showing fewer filters.
+fn render_hints(frame: &mut Frame, theme: &Theme, area: Rect, page: Page) {
+    const GAP: u16 = 3;
+    let hint = |actions: &[Action], label| Hint::new(InputContext::Stats, actions, label);
     let label = mix(theme.background(), theme.sub(), 0.75);
     let mut x = area.x;
-    for hint in hints {
-        if x + hint.width() > area.right() {
-            break;
+    let mut add = |hint: Hint, end| {
+        if hint.key.is_empty() {
+            return true;
+        }
+        if x + hint.width() > end {
+            return false;
         }
         hint.render(frame, x, area.y, theme.sub(), label);
-        x += hint.width() + 3;
+        x += hint.width() + GAP;
+        true
+    };
+    let end = area.right();
+    if !add(hint(&[Action::StatsClose], "close"), end)
+        || !add(
+            hint(&[Action::StatsPage(false), Action::StatsPage(true)], "page"),
+            end,
+        )
+    {
+        return;
+    }
+    let key = (page == Page::Keys)
+        .then(|| hint(&[Action::StatsKey(false), Action::StatsKey(true)], "key"))
+        .filter(|hint| !hint.key.is_empty());
+    let limit = end.saturating_sub(key.as_ref().map_or(0, |hint| hint.width() + GAP));
+    for (part, label) in [
+        (FilterPart::Range, "time"),
+        (FilterPart::Length, "tests"),
+        (FilterPart::Language, "language"),
+    ] {
+        if !add(hint(&[Action::StatsFilter(part, true)], label), limit) {
+            break;
+        }
+    }
+    if matches!(page, Page::Keys | Page::Words) {
+        add(hint(&[Action::StatsOrder], "sort"), limit);
+    }
+    if let Some(key) = key {
+        add(key, end);
+    }
+    let all = hint(&[Action::LeaderboardToggle], "all results");
+    if !all.key.is_empty() && x + all.width() <= end {
+        all.render(frame, end - all.width(), area.y, theme.sub(), label);
     }
 }
 
@@ -320,6 +342,7 @@ fn describe_length((kind, value): Length) -> String {
     match kind {
         ModeKind::Time => format!("{value} sec"),
         ModeKind::Words => format!("{value} words"),
+        ModeKind::Quote => kind.describe(value),
     }
 }
 
@@ -382,6 +405,76 @@ fn shade(behind: Color, color: Color, amount: f64) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::screen::Screen;
+
+    #[test]
+    fn margins_are_balanced_and_growing_the_window_never_shrinks_the_report() {
+        for width in 35..=140 {
+            for height in 8..=60 {
+                let area = Rect::new(2, 3, width, height);
+                let (header, content, hints) = layout(area);
+                let wider = layout(Rect::new(2, 3, width + 1, height)).1;
+                let taller = layout(Rect::new(2, 3, width, height + 1)).1;
+                assert!(wider.width >= content.width, "{area}");
+                assert!(taller.height >= content.height, "{area}");
+                assert!((content.x - area.x).abs_diff(area.right() - content.right()) <= 1);
+                assert_eq!(header.bottom(), content.y);
+                if let Some(hints) = hints {
+                    assert!(content.bottom() < hints.y);
+                    assert!((header.y - area.y).abs_diff(area.bottom() - hints.bottom()) <= 1);
+                }
+            }
+        }
+        let (_, content, hints) = layout(Rect::new(0, 0, 80, 24));
+        assert_eq!(content.height, 18);
+        assert_eq!(hints.unwrap().y, 22);
+    }
+
+    #[test]
+    fn empty_reports_are_centered_on_the_screen() {
+        let theme = Theme::fallback();
+        for (width, height) in [(35, 8), (80, 24), (81, 25), (140, 50), (141, 51)] {
+            let mut screen = Screen::new(width, height);
+            let area = screen.area();
+            screen.draw(|frame| {
+                render(frame, &Stats::default(), &theme, area);
+            });
+            let mut lines = Vec::new();
+            let content = layout(area).1;
+            for y in content.y..content.bottom() {
+                let row: String = (0..width)
+                    .map(|x| screen.buffer()[(x, y)].symbol())
+                    .collect();
+                if !row.trim().is_empty() {
+                    let left = row.len() - row.trim_start().len();
+                    let right = row.len() - row.trim_end().len();
+                    assert!(left.abs_diff(right) <= 1, "{area}: {row}");
+                    lines.push(y);
+                }
+            }
+            let top = lines[0];
+            let bottom = height - lines.last().unwrap() - 1;
+            assert!(top.abs_diff(bottom) <= 1, "{area}");
+        }
+    }
+
+    #[test]
+    fn filters_keep_their_positions_across_pages() {
+        let theme = Theme::fallback();
+        let mut screen = Screen::new(76, 1);
+        let area = screen.area();
+        let mut places = Page::ALL
+            .map(|page| {
+                screen.draw(|frame| render_hints(frame, &theme, area, page));
+                let cells = (0..area.width).map(|x| screen.buffer()[(x, 0)].symbol());
+                let row: String = cells.collect();
+                assert_eq!(row.contains("↑↓ key"), page == Page::Keys);
+                ["time", "tests", "language"].map(|name| row.find(name).unwrap())
+            })
+            .into_iter();
+        let first = places.next().unwrap();
+        assert!(places.all(|pos| pos == first));
+    }
 
     #[test]
     fn test_dates() {

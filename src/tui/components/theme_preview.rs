@@ -4,7 +4,8 @@ use crate::{
     common::color::mix,
     theme::Theme,
     tui::{
-        helpers::{put, put_right, width, wrap_text},
+        helpers::{fill, put, put_centered, put_right, width, wrap_text},
+        layout::centered_rect,
         screen::{Canvas, Frame, Ink},
     },
 };
@@ -28,6 +29,30 @@ const MAX_CHART_HEIGHT: u16 = 8;
 /// The gap between two swatches
 const GAP: u16 = 2;
 
+/// A single line on the test background. The real cursor stays in the search field.
+pub(super) fn render_sample(frame: &mut Frame, theme: &Theme, area: Rect) {
+    let typed = Ink::new(theme.fg());
+    let mistake = typed.underlined(theme.error());
+    let parts = [
+        ("small ", typed),
+        ("st", mistake),
+        ("e", Ink::new(theme.error()).underlined(theme.error())),
+        ("ps", mistake),
+        ("▏", Ink::new(theme.main())),
+        ("every day", Ink::new(theme.sub())),
+    ];
+    let total = parts.iter().map(|(part, _)| width(part)).sum::<u16>();
+    let sample = centered_rect(total + 4, 1, area);
+    fill(frame, sample, theme.bg());
+    let mut x = sample.x + 2;
+    for (part, ink) in parts {
+        for chr in part.chars() {
+            frame.put(x, area.y, chr, ink);
+            x += 1;
+        }
+    }
+}
+
 /// Returns where the cursor belongs
 pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u16)> {
     let (x, end) = (area.x, area.right());
@@ -49,8 +74,10 @@ pub fn render(frame: &mut Frame, theme: &Theme, area: Rect) -> Option<(u16, u16)
         let title = Style::new().fg(theme.main()).bold();
         let after = put(frame, x, y, end, "termi", title);
         put(frame, after, y, end, "type", title.fg(theme.fg()));
-        let start = put_right(frame, x, y, end, "98", theme.fg());
-        put_right(frame, x, y, start - 1, "best", theme.sub());
+        if area.width >= width("termitype  best 98") {
+            let start = put_right(frame, x, y, end, "98", theme.fg());
+            put_right(frame, x, y, start - 1, "best", theme.sub());
+        }
         y += 2;
         // the space around it is worth more than an even higher chart
         if left > MAX_CHART_HEIGHT {
@@ -161,17 +188,30 @@ fn render_swatches(frame: &mut Frame, theme: &Theme, area: Rect) {
         ("best", theme.success()),
     ];
     let count = swatches.len() as u16;
-    let total = area.width.saturating_sub(GAP * (count - 1));
+    let longest = swatches
+        .iter()
+        .map(|(name, _)| width(name))
+        .max()
+        .unwrap_or_default();
+    let gap = (area.width.saturating_sub(longest * count) / (count - 1)).clamp(1, GAP);
+    let total = area.width.saturating_sub(gap * (count - 1));
+    // Either label all five colors or let the swatches stand on their own.
+    let show_labels = total / count >= longest;
     let mut x = area.x;
     for (idx, (name, color)) in (0..count).zip(swatches) {
         // what is left over is spread out, so that the last one ends at the edge
-        let end = area.x + total * (idx + 1) / count + GAP * idx;
+        let end = area.x + total * (idx + 1) / count + gap * idx;
         for x in x..end {
             frame.put(x, area.y, '▄', Ink::new(color));
         }
-        if width(name) <= end - x {
-            put(frame, x, area.y + 1, end, name, theme.sub());
+        if show_labels {
+            put_centered(
+                frame,
+                Rect::new(x, area.y + 1, end - x, 1),
+                name,
+                theme.sub(),
+            );
         }
-        x = end + GAP;
+        x = end + gap;
     }
 }

@@ -6,6 +6,7 @@ pub mod typing;
 use crate::{
     config::ModeKind,
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT},
+    quotes::QuoteLength,
     replay::Recording,
 };
 use report::Report;
@@ -147,6 +148,10 @@ impl Test {
         match self.length {
             (ModeKind::Time, seconds) => seconds as f64,
             (ModeKind::Words, words) => words as f64 * 60.0 / self.wpm.max(1.0),
+            (ModeKind::Quote, value) => {
+                let words = QuoteLength::from_value(value).typical_words();
+                words as f64 * 60.0 / self.wpm.max(1.0)
+            }
         }
     }
 
@@ -155,6 +160,7 @@ impl Test {
         match self.length {
             (ModeKind::Time, seconds) => seconds >= MIN_SECONDS_TO_COUNT,
             (ModeKind::Words, words) => words >= MIN_WORDS_TO_COUNT,
+            (ModeKind::Quote, _) => true,
         }
     }
 }
@@ -196,7 +202,7 @@ impl Stats {
                 lengths.push(test.length);
             }
         }
-        lengths.sort_by_key(|(kind, value)| (*kind == ModeKind::Words, *value));
+        lengths.sort_by_key(|(kind, value)| (*kind as usize, *value));
         let mut stats = Self {
             streak: current_streak(days.iter().rev().copied(), today),
             longest_streak: longest_streak(days),
@@ -310,6 +316,13 @@ impl Mean {
     pub fn merge(&mut self, other: Self) {
         self.count += other.count;
         self.sum += other.sum;
+    }
+
+    pub fn scaled(self, factor: f64) -> Self {
+        Self {
+            sum: self.sum * factor,
+            ..self
+        }
     }
 
     /// None if there are fewer values than that, and always if there is none

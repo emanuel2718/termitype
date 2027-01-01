@@ -8,9 +8,10 @@ use crate::{
     constants::DEFAULT_THEME,
     desktop,
     error::AppError,
+    race::MAX_RACERS,
 };
 use anyhow::Result;
-use rand::{Rng, rng};
+use rand::{Rng, rng, seq::IteratorRandom};
 use ratatui::style::Color;
 use std::{
     collections::HashMap,
@@ -92,6 +93,7 @@ struct Roles {
     text: Color,
     main: Color,
     sub: Color,
+    shortcut: Color,
     faint: Color,
     surface: Color,
     error: Color,
@@ -99,6 +101,7 @@ struct Roles {
     success: Color,
     warning: Color,
     info: Color,
+    racers: [Color; MAX_RACERS],
     /// From the oldest week of a year to the last one
     year: [Color; 4],
 }
@@ -159,19 +162,77 @@ impl Roles {
         } else {
             Self::SURFACE_CONTRAST
         };
+        let success = hue(2);
+        let warning = hue(3);
+        let info = hue(4);
+        // Correct palette colors once, before measuring how different the lanes are.
+        // Typing and moving the racers then need no contrast calculations.
+        let candidates = [
+            info,
+            success,
+            warning,
+            palette[5],
+            palette[6],
+            palette[10],
+            palette[12],
+            palette[13],
+        ];
+        let racers = Self::racers(main, candidates.map(lift), Self::rotate(main).map(lift));
         Self {
             text,
             main,
             sub,
+            shortcut: mix_to_contrast(sub, text, bg, Self::GOOD_CONTRAST),
             faint: shade(text, 1.6),
             surface: shade(text, surface),
             error,
             extra: shade(error, contrast(error, bg).sqrt().max(2.2)),
-            success: hue(2),
-            warning: hue(3),
-            info: hue(4),
+            success,
+            warning,
+            info,
+            racers,
             year: [hue(6), hue(4), hue(5), hue(1)],
         }
+    }
+
+    /// Choose each lane as far from the others and the player as possible.
+    /// Prefer colors from the theme, using other hues for monochrome schemes.
+    fn racers(main: Color, own: [Color; 8], rotated: [Color; 5]) -> [Color; MAX_RACERS] {
+        const MIN_DIFFERENCE: u32 = 80 * 80;
+        let mut taken = [main; MAX_RACERS + 1];
+        for count in 1..=MAX_RACERS {
+            let distance = |color: &Color| {
+                let distances = taken[..count]
+                    .iter()
+                    .map(|other| difference(*other, *color));
+                distances.min().unwrap_or(0)
+            };
+            let furthest = |colors: &[Color]| colors.iter().copied().max_by_key(distance);
+            taken[count] = furthest(&own)
+                .filter(|color| distance(color) >= MIN_DIFFERENCE)
+                .or_else(|| furthest(&rotated))
+                .unwrap_or(main);
+        }
+        std::array::from_fn(|idx| taken[idx + 1])
+    }
+
+    /// Other hues that are about as bright and as colorful
+    fn rotate(color: Color) -> [Color; 5] {
+        let Color::Rgb(r, g, b) = color else {
+            return [color; 5];
+        };
+        let (low, high) = (r.min(g).min(b), r.max(g).max(b));
+        // there is nothing to rotate in a gray, and little to see if it is dark
+        let high = high.max(200);
+        let low = low.min(high / 4);
+        let middle = low + (high - low) / 2;
+        [
+            Color::Rgb(low, high, middle),
+            Color::Rgb(high, low, middle),
+            Color::Rgb(middle, low, high),
+            Color::Rgb(low, middle, high),
+            Color::Rgb(high, middle, low),
+        ]
     }
 
     /// The text of the scheme, unless it is too dim. Then one of the grays may be better.
@@ -199,6 +260,7 @@ impl Roles {
             text: f(self.text, other.text),
             main: f(self.main, other.main),
             sub: f(self.sub, other.sub),
+            shortcut: f(self.shortcut, other.shortcut),
             faint: f(self.faint, other.faint),
             surface: f(self.surface, other.surface),
             error: f(self.error, other.error),
@@ -206,9 +268,20 @@ impl Roles {
             success: f(self.success, other.success),
             warning: f(self.warning, other.warning),
             info: f(self.info, other.info),
+            racers: std::array::from_fn(|idx| f(self.racers[idx], other.racers[idx])),
             year: std::array::from_fn(|idx| f(self.year[idx], other.year[idx])),
         }
     }
+}
+
+/// The colors of one row in a menu or palette.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct MenuColors {
+    pub bg: Color,
+    pub fg: Color,
+    pub main: Color,
+    pub sub: Color,
+    pub error: Color,
 }
 
 #[derive(Debug, Clone)]
@@ -289,6 +362,7 @@ impl Theme {
                 text: Color::White,
                 main: Color::LightCyan,
                 sub: Color::DarkGray,
+                shortcut: Color::Gray,
                 faint: Color::DarkGray,
                 surface: Color::Black,
                 error: Color::Red,
@@ -296,6 +370,7 @@ impl Theme {
                 success: Color::Green,
                 warning: Color::LightYellow,
                 info: Color::Cyan,
+                racers: [Color::Green, Color::Magenta, Color::Yellow, Color::Blue],
                 year: [Color::Cyan, Color::Blue, Color::Magenta, Color::Red],
             },
             is_see_through: false,
@@ -342,6 +417,10 @@ impl Theme {
     pub fn sub(&self) -> Color {
         self.roles.sub
     }
+    /// Shortcut keys stand out from their labels without using the accent.
+    pub fn shortcut(&self) -> Color {
+        self.roles.shortcut
+    }
     /// Lines and borders
     pub fn faint(&self) -> Color {
         self.roles.faint
@@ -350,6 +429,26 @@ impl Theme {
     pub fn surface(&self) -> Color {
         self.roles.surface
     }
+
+    /// Both the box and its highlight change the background behind the text.
+    /// Keep the same shades wherever they are still readable on that row.
+    pub(crate) fn menu_colors(&self, selected: bool) -> MenuColors {
+        let bg = if selected {
+            mix(self.surface(), self.main(), 0.16)
+        } else {
+            self.surface()
+        };
+        let fg = self.fg();
+        let lift = |color| mix_to_contrast(color, fg, bg, Roles::MIN_CONTRAST);
+        MenuColors {
+            bg,
+            fg,
+            main: lift(self.main()),
+            sub: lift(self.sub()),
+            error: lift(self.error()),
+        }
+    }
+
     /// Letters that do not belong to the text at all
     pub fn extra(&self) -> Color {
         self.roles.extra
@@ -370,6 +469,10 @@ impl Theme {
     }
     pub fn info(&self) -> Color {
         self.roles.info
+    }
+
+    pub(crate) fn racers(&self) -> [Color; MAX_RACERS] {
+        self.roles.racers
     }
 
     /// The colors of pictures. In contrast to those of the palette they can always be seen
@@ -580,16 +683,13 @@ impl ThemeManager {
         self.color_support
     }
 
+    pub fn random_theme_name(&self) -> Option<String> {
+        self.available_themes().into_iter().choose(&mut rng())
+    }
+
     pub fn use_random_theme(&self) -> Result<(), AppError> {
-        let available = self.available_themes();
-        if available.is_empty() {
-            return Err(AppError::ThemesNotFound);
-        }
-        let mut rng = rng();
-        let idx = rng.random_range(0..available.len());
-        let name = &available[idx];
-        self.set_as_current_theme(name)?;
-        Ok(())
+        let name = self.random_theme_name().ok_or(AppError::ThemesNotFound)?;
+        self.set_as_current_theme(&name)
     }
 
     pub fn randomize_theme(&self) -> Result<()> {
@@ -655,6 +755,10 @@ pub fn available_themes() -> Vec<String> {
 
 pub fn reload_desktop_theme() {
     theme_manager().reload_desktop_theme()
+}
+
+pub fn random_theme_name() -> Option<String> {
+    theme_manager().random_theme_name()
 }
 
 pub fn use_random_theme() -> Result<(), AppError> {
@@ -725,6 +829,7 @@ palette = 15=#ffffff
                 ("text", theme.fg(), 6.0),
                 ("main", theme.main(), 3.0),
                 ("sub", theme.sub(), 3.0),
+                ("shortcut", theme.shortcut(), 4.5),
                 ("error", theme.error(), 3.0),
                 ("extra", theme.extra(), 1.7),
                 ("success", theme.success(), 3.0),
@@ -743,6 +848,30 @@ palette = 15=#ffffff
                     contrast >= f64::min(wanted, limit) - 0.05,
                     "{name}: {role} has a contrast of {contrast:.1}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn labels_stay_readable_on_both_menu_backgrounds() {
+        for theme in themes() {
+            for selected in [false, true] {
+                let row = theme.menu_colors(selected);
+                for color in [
+                    row.fg,
+                    row.main,
+                    row.sub,
+                    row.error,
+                    mix(row.sub, row.fg, 0.5),
+                ] {
+                    let ratio = contrast(color, row.bg);
+                    assert!(
+                        ratio >= Roles::MIN_CONTRAST,
+                        "{}: {color} on {} has contrast {ratio}",
+                        theme.id(),
+                        row.bg
+                    );
+                }
             }
         }
     }

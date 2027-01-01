@@ -1,23 +1,27 @@
 # Performance
 
-What matters in a typing test is the time between a key press and its letter on the screen. In termitype
-that is less than 0.1 milliseconds, no matter how large the terminal is or how long the test. While you
-do nothing, it does nothing either.
-
-The numbers on this page are from version 0.1.0, built with Rust 1.89, on an Apple M4.
+We measured termitype 0.1.0 on an Apple M4 with Rust 1.89. The median time from a key press to the
+terminal receiving the update was under 0.1 ms at both sizes we tested. The terminal still has to
+draw the update. At idle, the app recorded no CPU time or wakeups over eight seconds.
 
 ## Typing
 
-| Key press until the screen is up to date | Median | Slowest 1% |
-| :--- | ---: | ---: |
-| 80x24, 30 seconds | 51 µs | 105 µs |
-| 200x60, 30 seconds | 49 µs | 118 µs |
-| 80x24, 5000 words | 51 µs | 119 µs |
-| 200x60, 5000 words | 54 µs | 119 µs |
-| 200x60, first 20 keys, while the screen fades | 65 µs | 125 µs |
+We ran the terminal benchmark three times. Each column shows the median of that measurement across
+the three runs. Each run measures 900 keys per test and 300 for the first-key case.
 
-That is with one key right after the other. People leave the processor time to fall asleep in between,
-and it has to wake up first. With 100 ms between the keys, in a terminal with 120x40, it is this:
+| Key press until the terminal receives the update | Median | 99th percentile |
+| :--- | ---: | ---: |
+| 80x24, 30 seconds | 41 µs | 486 µs |
+| 200x60, 30 seconds | 44 µs | 336 µs |
+| 80x24, 5000 words | 45 µs | 1,916 µs |
+| 200x60, 5000 words | 38 µs | 2,449 µs |
+| 200x60, first 20 keys, while the screen fades | 40 µs | 133 µs |
+
+The slowest updates varied more from run to run. For example, the 99th percentile for 5000 words at
+80x24 ranged from 0.16 ms to 4.93 ms.
+
+The benchmark sends the next key as soon as the terminal goes quiet. In a separate, earlier test we
+left 100 ms between keys in a 120x40 terminal so the processor had time to sleep.
 
 | Key press until the letter is sent | Median | CPU time per key |
 | :--- | ---: | ---: |
@@ -25,32 +29,31 @@ and it has to wake up first. With 100 ms between the keys, in a terminal with 12
 | termitype with the gliding caret | 64 µs | 240 µs |
 | A C program that does nothing but send each key back | 76 µs | 33 µs |
 
-The three medians change places from run to run, so termitype adds nothing that can be measured. The
-rest is the kernel. The caret does not hold up any letter. It takes some CPU time, at 120 WPM about 0.3%
-of one core, and none in terminals without images.
+The three medians changed places from run to run. At 120 WPM the gliding caret used about 0.3%
+of one core. Terminals without image support skip the animation.
 
 ## Resources
 
-| | |
+| Measurement | Result |
 | :--- | ---: |
-| Idle: CPU time and wakeups | 0 |
-| Idle: memory | 1.6 MiB |
-| Typing at 120 WPM: CPU time per second | 0.7 ms |
-| Typing at 120 WPM: memory | 1.7 MiB |
-| Typing at 800 WPM, 5000 words: CPU time per second | 3.2 ms |
-| Typing at 800 WPM, 5000 words: memory | 2.5 MiB |
-| Output for a correct letter | 1 byte |
+| Idle CPU time and wakeups | 0 |
+| Idle memory | 1.8 MiB |
+| CPU time per second at 120 WPM | 0.6 ms |
+| Memory at 120 WPM | 2.0 MiB |
+| CPU time per second at 800 WPM, 5000 words | 1.7 ms |
+| Memory at 800 WPM, 5000 words | 2.7 MiB |
+| Median output for a correct letter | 1 byte |
 | 1000 keys at once | 0.8 ms |
-| Binary | 2.4 MiB |
-| Launch until the first screen | 11 ms |
+| macOS arm64 binary | 2.95 MiB |
+| First launch until the first screen | 5.3 ms |
+| Later launches | 4.9 ms |
 
-These are without the caret, as the benchmark is not a terminal that can show images. For the launch,
-`echo` takes 9 ms.
+These measurements come from one run without the gliding caret. The benchmark uses a pseudo-terminal
+without image support. For comparison, launching `echo` took 3.2 ms.
 
 ## In a race
 
-Ghosts and bots move by themselves while you type. This is what a race against four others takes, the
-most there are, at 80x24 and 30 seconds:
+In an earlier 30-second test at 80x24, we measured the cost of moving four opponents while you type.
 
 | | Nobody to race | Four others |
 | :--- | ---: | ---: |

@@ -1,10 +1,13 @@
 use crate::actions::Action;
 use crate::ascii;
-use crate::config::{Config, Setting};
-use crate::menu::{MenuContent, MenuContext, MenuItem, MenuVisualizer};
+use crate::config::{Config, Mode, Setting};
+use crate::keymap::keymap;
+use crate::menu::{MenuAction, MenuContent, MenuContext, MenuItem, MenuVisualizer};
 use crate::modal::ModalContext;
+use crate::quotes::QuoteLength;
 use crate::race::Opponent;
 use crate::theme;
+use crate::variants::ResultsVariant;
 
 pub struct MenuBuilder {
     title: String,
@@ -39,6 +42,19 @@ impl MenuBuilder {
             self.visualizer,
             self.is_informational,
         )
+    }
+
+    /// Starts at what is in use, so that enter changes nothing
+    fn build_at_current(self, config: &Config) -> MenuContent {
+        let mut menu = self.build();
+        let mut items = menu.items("").into_iter();
+        let current = items.position(
+            |item| matches!(&item.action, MenuAction::Action(action) if is_current(config, action)),
+        );
+        if let Some(idx) = current {
+            menu.set_current_index(idx);
+        }
+        menu
     }
 
     pub fn action<S: Into<String>>(mut self, label: S, action: Action) -> Self {
@@ -117,6 +133,50 @@ impl MenuBuilder {
     }
 }
 
+/// Whether this would change nothing
+pub fn is_current(config: &Config, action: &Action) -> bool {
+    let mode = config.current_mode();
+    let has_own_words = config.has_own_words();
+    // a length that is not in the menu
+    let is_custom = !has_own_words && !mode.is_usual();
+    match action {
+        Action::SetTime(secs) => mode == Mode::Time(usize::from(*secs)),
+        Action::SetWords(count) => !has_own_words && mode == Mode::Words(usize::from(*count)),
+        Action::SetQuote(length) => mode == Mode::Quote(*length),
+        Action::ModalOpen(ModalContext::CustomTime) => is_custom && mode.is_time_mode(),
+        Action::ModalOpen(ModalContext::CustomWordCount) => is_custom && mode.is_words_mode(),
+        Action::ModalOpen(ModalContext::CustomLineCount) => {
+            !LINE_PRESETS.contains(&config.current_line_count())
+        }
+        Action::ModalOpen(ModalContext::OwnWords) => has_own_words,
+        Action::SetOpponent(opponent) => config.current_opponent() == *opponent,
+        Action::SetLanguage(language) => config.current_language() == *language,
+        Action::SetLineCount(count) => config.current_line_count() == *count,
+        Action::SetCursorVariant(variant) => config.current_cursor_variant() == *variant,
+        Action::SetResultVariant(variant) => config.current_results_variant() == *variant,
+        Action::SetAsciiArt(art) => config.current_ascii_art() == *art,
+        _ => false,
+    }
+}
+
+/// What the setting that a menu is about is set to. Empty if there is none
+pub fn current_value(config: &Config, ctx: &MenuContext) -> String {
+    match (ctx, config.current_mode()) {
+        (MenuContext::Time, Mode::Time(value)) | (MenuContext::Words, Mode::Words(value)) => {
+            value.to_string()
+        }
+        (MenuContext::Quote, Mode::Quote(length)) => length.name().to_string(),
+        (MenuContext::Results, _) => config.current_results_variant().value().to_string(),
+        (MenuContext::Race, _) => config.current_opponent().name().to_string(),
+        (MenuContext::Language, _) => config.current_language().to_lowercase(),
+        (MenuContext::Themes, _) => theme::current_theme().id().to_string(),
+        (MenuContext::Ascii, _) => config.current_ascii_art().to_lowercase(),
+        (MenuContext::VisibleLines, _) => config.current_line_count().to_string(),
+        (MenuContext::Cursor, _) => config.current_cursor_variant().label().to_lowercase(),
+        _ => String::new(),
+    }
+}
+
 pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent {
     match ctx {
         MenuContext::Root => build_root_menu(config),
@@ -124,14 +184,15 @@ pub fn build_menu_from_context(ctx: MenuContext, config: &Config) -> MenuContent
         MenuContext::Themes => build_themes_menu(config),
         MenuContext::Time => build_time_menu(config),
         MenuContext::Words => build_words_menu(config),
+        MenuContext::Quote => build_quote_menu(config),
         MenuContext::Language => build_language_menu(config),
         MenuContext::Cursor => build_cursor_menu(config),
         MenuContext::VisibleLines => build_visible_lines_menu(config),
+        MenuContext::Results => build_results_menu(config),
         MenuContext::Ascii => build_ascii_menu(config),
-        MenuContext::Leaderboard => build_leaderboard_menu(config),
         MenuContext::Race => build_race_menu(config),
+        MenuContext::Keys => build_keys_menu(config),
         MenuContext::About => build_about_menu(config),
-        MenuContext::CommandPalette => build_cmd_palette(config),
     }
 }
 
@@ -140,15 +201,18 @@ fn build_root_menu(_config: &Config) -> MenuContent {
     MenuBuilder::new("Menu", MenuContext::Root)
         .submenu("Time", MenuContext::Time).shortcut('t').description("Set test duration")
         .submenu("Words", MenuContext::Words).shortcut('w').description("Set word count")
+        .submenu("Quote", MenuContext::Quote).shortcut('e').description("Type a passage from a book")
         .submenu("Race", MenuContext::Race).shortcut('r').description("Race against ghosts and bots")
         .submenu("Language", MenuContext::Language).shortcut('L').description("Select language")
         .submenu("Options", MenuContext::Options).shortcut('o').description("Configure typing preferences")
         .submenu("Theme", MenuContext::Themes).shortcut('T').description("Available Themes")
+        .submenu("Results", MenuContext::Results).shortcut('R').description("What the results look like")
         .submenu("Ascii Art", MenuContext::Ascii).shortcut('a').description("View ASCII Arts")
         .submenu("Lines", MenuContext::VisibleLines).shortcut('n').description("Visible Lines")
         .submenu("Cursor", MenuContext::Cursor).shortcut('c').description("Available Cursors")
-        .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard")
+        .action("Leaderboard", Action::LeaderboardOpen).shortcut('l').description("Open Leaderboard").tag("leaderboard").close_on_select()
         .action("Stats", Action::StatsToggle).shortcut('s').description("Open stats").tag("stats").close_on_select()
+        .submenu("Keys", MenuContext::Keys).shortcut('K').description("All keys")
         .submenu("About", MenuContext::About).shortcut('A').description("About termitype")
         .action("Exit", Action::ModalOpen(ModalContext::ExitConfirmation)).description("Exit termitype").tag("exit").shortcut('Q')
         .build()
@@ -166,30 +230,8 @@ fn build_options_menu(_config: &Config) -> MenuContent {
         .action("Show hostname (Neofetch results)", Action::Toggle(Setting::ShowHostname)).shortcut('h').description("Hostname (neofetch)").tag("option")
         .action("Save results", Action::Toggle(Setting::SaveResults)).shortcut('r').description("Save Results").tag("option")
         .action("Save replays", Action::Toggle(Setting::SaveReplays)).shortcut('R').description("Save Replays").tag("option")
-        .build()
-}
-
-#[rustfmt::skip]
-fn build_cmd_palette_options_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Options", MenuContext::Options)
-        .action("Enable Symbols", Action::Enable(Setting::Symbols)).description("Enable Symbols").tag("option")
-        .action("Disable Symbols", Action::Disable(Setting::Symbols)).description("Disable Symbols").tag("option")
-        .action("Enable Numbers", Action::Enable(Setting::Numbers)).description("Enable Numbers").tag("option")
-        .action("Disable Numbers", Action::Disable(Setting::Numbers)).description("Disable Numbers").tag("option")
-        .action("Enable Punctuation", Action::Enable(Setting::Punctuation)).description("Enable Punctuation").tag("option")
-        .action("Disable Punctuation", Action::Disable(Setting::Punctuation)).description("Disable Punctuation").tag("option")
-        .action("Enable Live WPM", Action::Enable(Setting::LiveWPM)).description("Enable Live WPM").tag("option")
-        .action("Disable Live WPM", Action::Disable(Setting::LiveWPM)).description("Disable Live WPM").tag("option")
-        .action("Enable Notifications", Action::Enable(Setting::ShowNotifications)).description("Enable Notifications").tag("option")
-        .action("Disable Notifications", Action::Disable(Setting::ShowNotifications)).description("Disable Notifications").tag("option")
-        .action("Enable Animations", Action::Enable(Setting::Animations)).description("Enable Animations").tag("option")
-        .action("Disable Animations", Action::Disable(Setting::Animations)).description("Disable Animations").tag("option")
-        .action("Show Hostname", Action::Enable(Setting::ShowHostname)).description("Show Hostname").tag("option")
-        .action("Hide Hostname", Action::Disable(Setting::ShowHostname)).description("Hide Hostname").tag("option")
-        .action("Enable Result Saving", Action::Enable(Setting::SaveResults)).description("Enable Result Saving").tag("option")
-        .action("Disable Result Saving", Action::Disable(Setting::SaveResults)).description("Disable Result Saving").tag("option")
-        .action("Enable Replays", Action::Enable(Setting::SaveReplays)).description("Enable Replays").tag("option")
-        .action("Disable Replays", Action::Disable(Setting::SaveReplays)).description("Disable Replays").tag("option")
+        .action("Delete all replays", Action::ModalOpen(ModalContext::DeleteReplays)).shortcut('d').description("Delete all replays").tag("data")
+        .action("Reset everything", Action::ModalOpen(ModalContext::Reset)).shortcut('x').description("Reset everything").tag("data")
         .build()
 }
 
@@ -215,25 +257,41 @@ fn build_themes_menu(_config: &Config) -> MenuContent {
 }
 
 #[rustfmt::skip]
-fn build_time_menu(_config: &Config) -> MenuContent {
+fn build_time_menu(config: &Config) -> MenuContent {
     MenuBuilder::new("Select Time", MenuContext::Time)
         .action("15", Action::SetTime(15)).description("15 seconds").tag("time").close_on_select()
         .action("30", Action::SetTime(30)).description("30 seconds").tag("time").close_on_select()
         .action("60", Action::SetTime(60)).description("60 seconds").tag("time").close_on_select()
         .action("120", Action::SetTime(120)).description("120 seconds").tag("time").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomTime)).shortcut('c').description("Custom time").tag("time")
-        .build()
+        .build_at_current(config)
 }
 
 #[rustfmt::skip]
-fn build_words_menu(_config: &Config) -> MenuContent {
+fn build_words_menu(config: &Config) -> MenuContent {
     MenuBuilder::new("Select Words", MenuContext::Words)
         .action("10", Action::SetWords(10)).description("10 words").tag("words").close_on_select()
         .action("25", Action::SetWords(25)).description("25 words").tag("words").close_on_select()
         .action("50", Action::SetWords(50)).description("50 words").tag("words").close_on_select()
         .action("100", Action::SetWords(100)).description("100 words").tag("words").close_on_select()
         .action("Custom", Action::ModalOpen(ModalContext::CustomWordCount)).shortcut('c').description("Custom word count").tag("words")
-        .build()
+        .action("Your own", Action::ModalOpen(ModalContext::OwnWords)).shortcut('o').description("Your own words").tag("words")
+        .build_at_current(config)
+}
+
+fn build_quote_menu(config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Select Quote", MenuContext::Quote);
+    for length in QuoteLength::ALL {
+        builder = builder
+            .action(length.name(), Action::SetQuote(length))
+            .description(match length {
+                QuoteLength::Any => "Quote of any length".to_string(),
+                length => format!("A {} quote", length.name()),
+            })
+            .tag("quote")
+            .close_on_select();
+    }
+    builder.build_at_current(config)
 }
 
 fn build_language_menu(config: &Config) -> MenuContent {
@@ -247,16 +305,7 @@ fn build_language_menu(config: &Config) -> MenuContent {
             .tag("language")
             .close_on_select();
     }
-    let mut menu = builder.build();
-
-    if let Some(idx) = languages
-        .iter()
-        .position(|lang| lang.clone() == config.current_language())
-    {
-        menu.set_current_index(idx);
-    }
-
-    menu
+    builder.build_at_current(config)
 }
 
 fn build_cursor_menu(config: &Config) -> MenuContent {
@@ -274,33 +323,40 @@ fn build_cursor_menu(config: &Config) -> MenuContent {
             .close_on_select();
     }
 
-    let mut menu = builder.build();
-
-    let current_variant = config.current_cursor_variant();
-    if let Some(idx) = variants.iter().position(|&v| v == current_variant) {
-        menu.set_current_index(idx);
-    }
-
-    menu
+    builder.build_at_current(config)
 }
 
-#[rustfmt::skip]
+const LINE_PRESETS: [u8; 5] = [1, 2, 3, 4, 5];
+
 fn build_visible_lines_menu(config: &Config) -> MenuContent {
-    let builder = MenuBuilder::new("Select Line Count", MenuContext::VisibleLines)
-        .action("1", Action::SetLineCount(1)).shortcut('1').description("1 visible lines").tag("line count").close_on_select()
-        .action("2", Action::SetLineCount(2)).shortcut('2').description("2 visible lines").tag("line count").close_on_select()
-        .action("3", Action::SetLineCount(3)).shortcut('3').description("3 visible lines").tag("line count").close_on_select()
-        .action("4", Action::SetLineCount(4)).shortcut('4').description("4 visible lines").tag("line count").close_on_select()
-        .action("5", Action::SetLineCount(5)).shortcut('5').description("5 visible lines").tag("line count").close_on_select()
-        .action("Custom", Action::ModalOpen(ModalContext::CustomLineCount)).shortcut('c').description("Custom line count").tag("line count");
-
-    let mut menu = builder.build();
-    let current_line_count = config.current_line_count();
-    if let Some(idx) = [1, 2, 3, 4, 5].iter().position(|count| *count == current_line_count) {
-        menu.set_current_index(idx);
-
+    let mut builder = MenuBuilder::new("Select Line Count", MenuContext::VisibleLines);
+    for count in LINE_PRESETS {
+        let unit = if count == 1 { "line" } else { "lines" };
+        builder = builder
+            .action(count.to_string(), Action::SetLineCount(count))
+            .shortcut(char::from(b'0' + count))
+            .description(format!("{count} visible {unit}"))
+            .tag("line count")
+            .close_on_select();
     }
-    menu
+    builder
+        .action("Custom", Action::ModalOpen(ModalContext::CustomLineCount))
+        .shortcut('c')
+        .description("Custom line count")
+        .tag("line count")
+        .build_at_current(config)
+}
+
+fn build_results_menu(config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Select Results", MenuContext::Results);
+    for &variant in ResultsVariant::all() {
+        builder = builder
+            .action(variant.label(), Action::SetResultVariant(variant))
+            .description(format!("{} results", variant.label()))
+            .tag("results")
+            .close_on_select();
+    }
+    builder.build_at_current(config)
 }
 
 fn build_ascii_menu(config: &Config) -> MenuContent {
@@ -315,12 +371,7 @@ fn build_ascii_menu(config: &Config) -> MenuContent {
             .preivew()
             .close_on_select();
     }
-    let mut menu = builder.build();
-    let current_art = config.current_ascii_art();
-    if let Some(idx) = arts.iter().position(|art| *art == current_art) {
-        menu.set_current_index(idx);
-    }
-    menu
+    builder.build_at_current(config)
 }
 
 fn build_race_menu(config: &Config) -> MenuContent {
@@ -332,33 +383,28 @@ fn build_race_menu(config: &Config) -> MenuContent {
             .tag("race")
             .close_on_select();
     }
-    let mut menu = builder.build();
-    let current = config.current_opponent();
-    if let Some(idx) = Opponent::all().position(|opponent| opponent == current) {
-        menu.set_current_index(idx);
+    builder.build_at_current(config)
+}
+
+fn build_keys_menu(_config: &Config) -> MenuContent {
+    let mut builder = MenuBuilder::new("Keys", MenuContext::Keys).informational();
+    let describe = |about: &str, compact: Option<&str>, keys: String| {
+        let keys = if keys.is_empty() { "none" } else { &keys };
+        let mut item = MenuItem::info(about, keys);
+        item.description = compact.map(str::to_owned);
+        item
+    };
+    for (idx, (title, keys)) in keymap().sections_with(describe).enumerate() {
+        if idx > 0 {
+            builder = builder.info("", "");
+        }
+        builder = builder.info("", title).items(keys);
     }
-    menu
+    builder.build()
 }
 
-fn build_stats_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Stats", MenuContext::Root)
-        .action("Stats", Action::StatsToggle)
-        .tag("stats")
-        .description("Open stats")
-        .close_on_select()
-        .build()
-}
-
-fn build_leaderboard_menu(_config: &Config) -> MenuContent {
-    MenuBuilder::new("Leaderboard", MenuContext::Leaderboard)
-        .action("Leaderboard", Action::LeaderboardOpen)
-        .shortcut('l')
-        .tag("leaderboard")
-        .description("Open leaderboard")
-        .build()
-}
-
-fn build_about_menu(_config: &Config) -> MenuContent {
+fn build_about_menu(config: &Config) -> MenuContent {
+    let settings = config.settings_file().shown_path().unwrap_or_default();
     MenuBuilder::new("About", MenuContext::About)
         .informational()
         .info("Name", "termitype")
@@ -366,35 +412,10 @@ fn build_about_menu(_config: &Config) -> MenuContent {
         .info("License", env!("CARGO_PKG_LICENSE"))
         .info("Description", "TUI typing game")
         .info("Source", "https://github.com/emanuel2718/termitype")
+        .info("Settings", &settings)
         .description("Show about")
         .tag("about")
         .build()
-}
-
-fn build_cmd_palette(config: &Config) -> MenuContent {
-    // NOTE: order matters here, we want the same order as `build_root_menu`
-    let menu_builders_fns = [
-        build_time_menu,
-        build_words_menu,
-        build_language_menu,
-        build_cmd_palette_options_menu,
-        build_themes_menu,
-        build_ascii_menu,
-        build_visible_lines_menu,
-        build_cursor_menu,
-        build_leaderboard_menu,
-        build_stats_menu,
-        build_race_menu,
-    ];
-
-    let mut builder = MenuBuilder::new("Command Palette", MenuContext::CommandPalette);
-
-    for builder_fn in menu_builders_fns {
-        let menu = builder_fn(config);
-        builder = builder.items(menu.items("").into_iter().cloned());
-    }
-
-    builder.build()
 }
 
 #[cfg(test)]
@@ -414,6 +435,67 @@ mod tests {
             content_from_ctx.current_index(),
             root_content.current_index()
         );
+    }
+
+    #[test]
+    fn test_menus_start_at_what_is_in_use() {
+        let mut config = Config::default();
+        let name = |ctx, config: &Config| {
+            let menu = build_menu_from_context(ctx, config);
+            menu.current_item().unwrap().name().to_string()
+        };
+        config.change_mode(Mode::with_time(60)).unwrap();
+        assert_eq!(name(MenuContext::Time, &config), "60");
+        config.change_mode(Mode::with_time(45)).unwrap();
+        assert_eq!(name(MenuContext::Time, &config), "Custom");
+        config.change_mode(Mode::Quote(QuoteLength::Short)).unwrap();
+        assert_eq!(name(MenuContext::Quote, &config), "short");
+        config.change_results_variant(ResultsVariant::Minimal);
+        assert_eq!(name(MenuContext::Results, &config), "Minimal");
+        // ten words of your own are something else than ten random ones
+        config.use_own_words("a b c d e f g h i j".to_string());
+        assert_eq!(name(MenuContext::Words, &config), "Your own");
+    }
+
+    #[test]
+    fn line_count_opens_at_the_current_preset_or_custom_value() {
+        let mut config = Config::default();
+        for count in 1..=10 {
+            config.change_visible_lines_count(count);
+            let menu = build_visible_lines_menu(&config);
+            let expected = if count > 5 {
+                Action::ModalOpen(ModalContext::CustomLineCount)
+            } else {
+                Action::SetLineCount(count)
+            };
+            assert_eq!(
+                menu.current_item().unwrap().action,
+                MenuAction::Action(expected)
+            );
+        }
+    }
+
+    /// Keys that move around in the menu come first, so such a shortcut would do nothing
+    #[test]
+    fn test_shortcuts_are_unique() {
+        let config = Config::default();
+        for ctx in [
+            MenuContext::Root,
+            MenuContext::Options,
+            MenuContext::Time,
+            MenuContext::Words,
+            MenuContext::VisibleLines,
+        ] {
+            let menu = build_menu_from_context(ctx.clone(), &config);
+            let mut used = Vec::new();
+            for shortcut in menu.items("").iter().filter_map(|item| item.shortcut) {
+                let key = shortcut.to_string().parse().unwrap();
+                let place = crate::input::InputContext::Menu { searching: false };
+                assert_eq!(keymap().get(key, place), None, "{ctx:?} {shortcut}");
+                assert!(!used.contains(&shortcut), "{ctx:?} {shortcut}");
+                used.push(shortcut);
+            }
+        }
     }
 
     #[test]

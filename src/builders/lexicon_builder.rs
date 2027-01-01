@@ -7,10 +7,11 @@ use rand::{Rng, rngs::ThreadRng, seq::IndexedRandom};
 
 use crate::{
     assets,
-    config::{Config, Setting},
+    common::{quote::Quote, script::narrow},
+    config::{Config, Mode, Setting},
     constants::{DEFAULT_LANGUAGE, WPS_TARGET},
     error::AppError,
-    log_debug,
+    log_debug, quotes,
 };
 
 const MIN_POSSIBLE_WORD_COUNT: usize = 100;
@@ -18,9 +19,11 @@ const MIN_POSSIBLE_WORD_COUNT: usize = 100;
 const MAX_REROLLS: usize = 100;
 
 const SYMBOLS: &[char] = &[
-    '@', '#', '$', '%', '&', '*', '(', ')', '+', '-', '/', '=', '?', '<', '>', '^', '_', '`', '{',
-    '|', '}', '~',
+    '@', '#', '$', '%', '&', '*', '(', ')', '+', '-', '/', '=', '?', '<', '>', '`', '{', '|', '}',
+    '~', '^', '_',
 ];
+/// Input methods for Chinese type two characters for each of the last two, as in `……`
+const CHINESE_SYMBOLS: &[char] = SYMBOLS.split_at(SYMBOLS.len() - 2).0;
 const SYMBOL_PROBABILITY: f64 = 0.20;
 const NUMBER_PROBABILITY: f64 = 0.10;
 const MAX_NUMBER_LENGTH: usize = 4;
@@ -61,9 +64,87 @@ const CONTRACTIONS: &[(&str, &[&str])] = &[
     ("going", &["goin'"]),
 ];
 
+/// How the marks of a language look
+struct Marks {
+    stop: char,
+    question: char,
+    exclamation: char,
+    comma: char,
+    colon: char,
+    semicolon: char,
+    brackets: (char, char),
+    has_double_quotes: bool,
+    has_single_quotes: bool,
+    /// There is a space before the ones with two parts
+    is_french: bool,
+}
+
+const USUAL_MARKS: Marks = Marks {
+    stop: '.',
+    question: '?',
+    exclamation: '!',
+    comma: ',',
+    colon: ':',
+    semicolon: ';',
+    brackets: ('(', ')'),
+    has_double_quotes: true,
+    has_single_quotes: true,
+    is_french: false,
+};
+
+const CHINESE_MARKS: Marks = Marks {
+    stop: '。',
+    question: '？',
+    exclamation: '！',
+    comma: '，',
+    colon: '：',
+    semicolon: '；',
+    brackets: ('（', '）'),
+    ..USUAL_MARKS
+};
+
+impl Marks {
+    fn of(lang: &str) -> Self {
+        match family(lang) {
+            "chinese" => CHINESE_MARKS,
+            "japanese" => Self {
+                comma: '、',
+                colon: ':',
+                semicolon: ';',
+                ..CHINESE_MARKS
+            },
+            "french" => Self {
+                is_french: true,
+                ..USUAL_MARKS
+            },
+            "russian" => Self {
+                has_double_quotes: false,
+                has_single_quotes: false,
+                ..USUAL_MARKS
+            },
+            "ukrainian" => Self {
+                has_single_quotes: false,
+                ..USUAL_MARKS
+            },
+            _ => USUAL_MARKS,
+        }
+    }
+
+    /// In French the mark is a word of its own, and as in Monkeytype it takes the place of this one
+    fn add(&self, word: &str, mark: char) -> String {
+        if self.is_french {
+            mark.to_string()
+        } else {
+            format!("{word}{mark}")
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Lexicon {
     pub words: String,
+    /// Where the text is from, if it is a quote
+    pub source: Option<&'static str>,
     builder: LexiconBuilder,
 }
 
@@ -72,13 +153,27 @@ impl Lexicon {
     pub fn new(config: &Config) -> Result<Self, AppError> {
         let mut builder = LexiconBuilder::new();
         let words = builder.generate_test(config)?;
-        Ok(Self { words, builder })
+        let source = builder.quote.map(|quote| quote.source);
+        Ok(Self {
+            words,
+            source,
+            builder,
+        })
     }
 
     /// Regenerates the lexicon composition.
     pub fn regenerate(&mut self, config: &Config) -> Result<(), AppError> {
         self.words = self.builder.generate_test(config)?;
+        self.source = self.builder.quote.map(|quote| quote.source);
         Ok(())
+    }
+
+    /// What decides when the test is over. A quote is a number of words like any other
+    pub fn mode(&self, config: &Config) -> Mode {
+        match config.current_mode() {
+            Mode::Quote(_) => Mode::with_words(self.words.split(' ').count()),
+            mode => mode,
+        }
     }
 
     /// Generates words that continue the current test
@@ -93,6 +188,8 @@ pub struct LexiconBuilder {
     rng: ThreadRng,
     /// The last two words of the text, the most recent one last
     previous: [String; 2],
+    /// The one that this test is about
+    quote: Option<Quote<'static>>,
     /// Closing mark for the spanish sentence we are in
     spanish_mark: Option<char>,
 }
@@ -107,6 +204,7 @@ impl LexiconBuilder {
 
     /// Generates the lexicon used in the typing test.
     pub fn generate_test(&mut self, config: &Config) -> Result<String, AppError> {
+        let previous_quote = self.quote.take();
         if let Some(custom_words) = &config.cli.words {
             // every word takes one space to get to the next one, however the text was formatted
             let words: Vec<&str> = custom_words.split_whitespace().collect();
@@ -115,6 +213,13 @@ impl LexiconBuilder {
 
         // if we are on time mode, we must ensure we generate enough words even for mythicalrocket
         let mode = config.current_mode();
+        if let Mode::Quote(length) = mode {
+            let previous = previous_quote.map(|quote| quote.text);
+            let language = config.current_language();
+            self.quote = quotes::pick(&language, length, previous, &mut self.rng);
+            let quote = self.quote.ok_or(AppError::InvalidLanguage(language))?;
+            return Ok(quote.text.to_string());
+        }
         let (count, limit) = if mode.is_time_mode() {
             let count = (mode.value() * WPS_TARGET).max(MIN_POSSIBLE_WORD_COUNT);
             (count, None)
@@ -140,6 +245,11 @@ impl LexiconBuilder {
         self.ensure_language_loaded(&lang)?;
 
         let uses_symbols = config.is_enabled(Setting::Symbols);
+        let symbols = if family(&lang) == "chinese" {
+            CHINESE_SYMBOLS
+        } else {
+            SYMBOLS
+        };
         let uses_numbers = config.is_enabled(Setting::Numbers);
         let uses_punctuation = config.is_enabled(Setting::Punctuation);
         let keeps_case = uses_punctuation || is_code(&lang) || lang.starts_with("german");
@@ -168,7 +278,7 @@ impl LexiconBuilder {
                 word = self.punctuate(word, &lang, idx, limit);
             }
             if uses_symbols && self.rng.random_bool(SYMBOL_PROBABILITY) {
-                word.extend(SYMBOLS.choose(&mut self.rng));
+                word.extend(symbols.choose(&mut self.rng));
             }
             if uses_numbers && self.rng.random_bool(NUMBER_PROBABILITY) {
                 word = self.random_number();
@@ -187,10 +297,10 @@ impl LexiconBuilder {
     /// Picks a random word that is neither of the last two and fits the settings
     fn pick_word(&mut self, lang: &str, punctuation: bool, numbers: bool) -> &'static str {
         let is_code = is_code(lang);
-        let previous = self.previous.each_ref().map(|word| {
-            word.replace(['.', '?', '!', '"', ':', '-', ','], "")
-                .to_lowercase()
-        });
+        let previous = self
+            .previous
+            .each_ref()
+            .map(|word| word.replace(is_mark, "").to_lowercase());
 
         let mut word = "";
         for _ in 0..MAX_REROLLS {
@@ -221,17 +331,18 @@ impl LexiconBuilder {
     fn punctuate(&mut self, word: String, lang: &str, idx: usize, limit: Option<usize>) -> String {
         let is_code = is_code(lang);
         let is_spanish = lang.starts_with("spanish");
+        let marks = Marks::of(lang);
         let previous = &self.previous[1];
         let last = previous.chars().last().unwrap_or(' ');
-        let after_pause = matches!(last, ',' | '.');
-        let after_colon = after_pause || matches!(last, ';' | ':');
-        let after_semicolon = after_pause || last == ';';
+        let after_pause = [marks.comma, marks.stop].contains(&last);
+        let after_colon = after_pause || [marks.semicolon, marks.colon].contains(&last);
+        let after_semicolon = after_pause || last == marks.semicolon;
         let after_dash = previous == "-";
         let is_last = limit == Some(idx + 1);
         let is_second_to_last = limit == Some(idx + 2);
 
         if !is_code && (previous.is_empty() || ends_sentence(last)) {
-            let word = capitalize(&word);
+            let word = capitalize(&word, lang);
             if is_spanish {
                 let roll: f64 = self.rng.random();
                 if roll > 0.9 {
@@ -246,26 +357,25 @@ impl LexiconBuilder {
         }
 
         if (self.rng.random_bool(0.1) && !after_pause && !is_second_to_last) || is_last {
-            let mark = if is_spanish {
+            if is_spanish {
                 // Monkeytype has no full stops in spanish, which must be an oversight
-                self.spanish_mark.take().unwrap_or('.')
-            } else {
-                match self.rng.random() {
-                    ..=0.8 => '.',
-                    ..0.9 => '?',
-                    _ => '!',
-                }
-            };
-            format!("{word}{mark}")
-        } else if self.rng.random_bool(0.01) && !after_pause {
+                let mark = self.spanish_mark.take().unwrap_or('.');
+                return format!("{word}{mark}");
+            }
+            match self.rng.random() {
+                ..=0.8 => format!("{word}{}", marks.stop),
+                ..0.9 => marks.add(&word, marks.question),
+                _ => marks.add(&word, marks.exclamation),
+            }
+        } else if self.rng.random_bool(0.01) && !after_pause && marks.has_double_quotes {
             format!("\"{word}\"")
-        } else if self.rng.random_bool(0.011) && !after_pause {
+        } else if self.rng.random_bool(0.011) && !after_pause && marks.has_single_quotes {
             format!("'{word}'")
         } else if self.rng.random_bool(0.012) && !after_pause {
             let brackets = if is_code {
                 CODE_BRACKETS
             } else {
-                &CODE_BRACKETS[..1]
+                &[marks.brackets]
             };
             let (open, close) = brackets
                 .choose(&mut self.rng)
@@ -273,13 +383,13 @@ impl LexiconBuilder {
                 .unwrap_or(('(', ')'));
             format!("{open}{word}{close}")
         } else if self.rng.random_bool(0.013) && !after_colon {
-            format!("{word}:")
+            marks.add(&word, marks.colon)
         } else if self.rng.random_bool(0.014) && !after_pause && !after_dash {
             "-".to_string()
         } else if self.rng.random_bool(0.015) && !after_semicolon {
-            format!("{word};")
-        } else if self.rng.random_bool(0.2) && last != ',' {
-            format!("{word},")
+            marks.add(&word, marks.semicolon)
+        } else if self.rng.random_bool(0.2) && last != marks.comma {
+            format!("{word}{}", marks.comma)
         } else if self.rng.random_bool(0.25) && is_code {
             let specials = if lang.starts_with("code_c") {
                 C_SPECIALS
@@ -302,7 +412,9 @@ impl LexiconBuilder {
             .find(|(full, _)| word.eq_ignore_ascii_case(full))
             .and_then(|(_, contractions)| contractions.choose(&mut self.rng));
         match contraction {
-            Some(contraction) if word.starts_with(char::is_uppercase) => capitalize(contraction),
+            Some(contraction) if word.starts_with(char::is_uppercase) => {
+                capitalize(contraction, DEFAULT_LANGUAGE)
+            }
             Some(contraction) => (*contraction).to_string(),
             None => word,
         }
@@ -326,6 +438,15 @@ impl LexiconBuilder {
     }
 
     /// Returns the list of available languages.
+    /// The name as it is in the list, no matter how it is written
+    pub fn find_language(name: &str) -> Option<&'static str> {
+        let name = name.trim().to_lowercase().replace([' ', '-'], "_");
+        let mut languages = Self::available_languages().iter();
+        languages
+            .find(|language| language.to_lowercase() == name)
+            .map(String::as_str)
+    }
+
     pub fn available_languages() -> &'static [String] {
         static LANGUAGES: OnceLock<Vec<String>> = OnceLock::new();
         LANGUAGES.get_or_init(assets::list_languages)
@@ -341,8 +462,18 @@ fn is_code(lang: &str) -> bool {
     lang.starts_with("code")
 }
 
+/// The language without its variant
+fn family(lang: &str) -> &str {
+    lang.split('_').next().unwrap_or(lang)
+}
+
 const fn ends_sentence(c: char) -> bool {
-    matches!(c, '.' | '?' | '!')
+    matches!(narrow(c), '.' | '?' | '!')
+}
+
+/// The marks that may be around a word
+const fn is_mark(c: char) -> bool {
+    matches!(narrow(c), '.' | '?' | '!' | '"' | ':' | '-' | ',' | '、')
 }
 
 const fn is_punctuation_character(c: char) -> bool {
@@ -370,9 +501,11 @@ const fn is_punctuation_character(c: char) -> bool {
     )
 }
 
-fn capitalize(word: &str) -> String {
+fn capitalize(word: &str, lang: &str) -> String {
     let mut chars = word.chars();
     match chars.next() {
+        // it keeps its dot, as there is another letter without
+        Some('i') if family(lang) == "turkish" => format!("İ{}", chars.as_str()),
         Some(first) => first.to_uppercase().chain(chars).collect(),
         None => String::new(),
     }
@@ -529,7 +662,9 @@ mod tests {
                     "{lang}: {word}"
                 );
                 if !is_code(lang) {
-                    assert_eq!(*word, word.to_lowercase(), "{lang}");
+                    // nouns are always in upper case in german
+                    let is_plain = lang == "german" || *word == word.to_lowercase();
+                    assert!(is_plain, "{lang}: {word}");
                     assert!(!word.contains(is_punctuation_character), "{lang}: {word}");
                 }
             }
@@ -591,6 +726,38 @@ mod tests {
                 assert_eq!(mark, open.take().unwrap_or('.'), "{word}");
             }
         }
+    }
+
+    #[test]
+    fn test_marks_are_those_of_the_language() {
+        let text = |lang| generate(lang, &[Setting::Punctuation], 8000).join(" ");
+        for (lang, has, has_not) in [
+            ("chinese_simplified", "。？！，：；（）\"'-", ".?!,:;()、"),
+            ("japanese_hiragana", "。？！、:;（）\"'-", ".?!,：；()，"),
+            ("korean", ".?!,:;()\"'-", "。？！，"),
+            ("russian", ".?!,:;()-", "\"'"),
+            ("ukrainian", ".?!,:;()\"-", "'"),
+            ("turkish", "İ", ""),
+        ] {
+            let text = text(lang);
+            assert!(has.chars().all(|chr| text.contains(chr)), "{lang}");
+            assert!(!text.contains(|chr| has_not.contains(chr)), "{lang}");
+        }
+        let french = text("french");
+        for word in french.split(' ') {
+            let is_mark = |chr| "?!:;".contains(chr);
+            assert!(word.len() == 1 || !word.contains(is_mark), "{word}");
+        }
+    }
+
+    #[test]
+    fn test_symbols_can_be_typed_with_an_input_method() {
+        let text = |lang| generate(lang, &[Setting::Symbols], 8000).join(" ");
+        let chinese = text("chinese_simplified");
+        assert!(!chinese.contains(['^', '_']));
+        assert!(CHINESE_SYMBOLS.iter().all(|chr| chinese.contains(*chr)));
+        let english = text("english");
+        assert!(SYMBOLS.iter().all(|chr| english.contains(*chr)));
     }
 
     #[test]

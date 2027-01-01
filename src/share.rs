@@ -1,6 +1,6 @@
 //! Results as text, to show them to others
 
-use crate::{app::App, race::ordinal, tui::components::results::describe_test};
+use crate::{app::App, race::ordinal, tracker::whole_wpm, tui::components::results::describe_test};
 use std::{
     env,
     io::{self, Write, stdout},
@@ -16,9 +16,9 @@ pub fn describe_result(app: &App) -> String {
     let summary = app.tracker.summary();
     let accuracy = (summary.accuracy * 100.0).floor();
     let mut text = format!(
-        "termitype · {}\n{:.0} wpm · {accuracy:.0}% accuracy",
+        "termitype · {}\n{} wpm · {accuracy:.0}% accuracy",
         describe_test(app),
-        summary.wpm,
+        whole_wpm(summary.wpm),
     );
     if let Some(race) = app.race.as_ref().filter(|race| race.has_track) {
         let standings = race.standings(summary.wpm);

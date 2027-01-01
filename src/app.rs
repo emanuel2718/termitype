@@ -1,20 +1,24 @@
 use crate::{
     actions::{self, Action},
     builders::lexicon_builder::Lexicon,
+    common::script::strokes_per_char,
     config::{Config, Mode},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
     db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
-    desktop,
+    describe_reset, desktop,
     error::{AppError, AppResult},
     handler::AppHandler,
     input::{Input, InputContext},
+    keymap::{Key, keymap},
     leaderboard::Leaderboard,
     log_debug, log_error,
     menu::{Menu, MenuAction},
     modal::Modal,
     notifications, notify_error, notify_info,
-    race::{Goal, History, Race},
+    palette::Palette,
+    race::{Goal, History, Opponent, Race},
     replay::Recording,
+    settings::CONFIG_FILE,
     stats::Stats,
     terminal::{Event, Events, first_of, is_terminal_app, stopped_by},
     theme,
@@ -22,6 +26,7 @@ use crate::{
     tui::{
         caret, colors,
         components::{race_track::TrackView, typing_area::TypingView},
+        layout,
         renderer::Renderer,
         screen::Screen,
     },
@@ -55,11 +60,18 @@ const MAX_PRACTICE_WORDS: usize = 50;
 ///
 /// There is no frame rate. The app sleeps until a key is pressed or until something on screen is
 /// due to change by itself, so a key press never waits for a tick, and an idle app does nothing.
-pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
+///
+/// Returns what there is to say once it is gone.
+pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
     theme::init_from_config(config)?;
 
     let mut input = Input::new();
     let mut app = App::new(config);
+    if config.cli.stats {
+        app.handler.handle_stats_toggle(&mut app)?;
+    } else if config.cli.leaderboard {
+        app.handler.handle_leaderboard_toggle(&mut app)?;
+    }
     // it asks the settings before anything moves, as they may change at any time
     let mut renderer = Renderer::new(true);
     let mut desktop = desktop::Watch::new();
@@ -85,13 +97,32 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
         if stopped_by().is_some() {
             app.quit()?;
         }
-        // A key is answered before anything else. Nearly always it is the one that we expect
-        screen.echo(events.pending(), output)?;
-
         let mut needs_redraw = false;
+        // A resize and keystrokes can arrive together. Check what is visible before
+        // echoing a letter or letting a key act on the test or an open dialog.
+        if events.did_resize() {
+            let (width, height) = terminal::size()?;
+            if (width, height) != (screen.area().width, screen.area().height) {
+                screen.resize(width, height);
+                app.on_size_warning(layout::is_too_smol(screen.area()));
+            }
+            // the size of the font may have changed too
+            if screen.has_caret() {
+                screen.use_caret(cell_size().unwrap_or_default());
+            }
+            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
+            desktop.acknowledge();
+            theme::reload_desktop_theme();
+            needs_redraw = true;
+        }
+        screen.echo(events.pending(), output)?;
+        let too_small = layout::is_too_smol(screen.area());
         while !app.should_quit
             && let Some(event) = events.take()
         {
+            if too_small && !allowed_during_size_warning(&app, event) {
+                continue;
+            }
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
                 Event::Pasted(chr) => handle_pasted_char(&mut input, &mut app, chr)?,
@@ -110,20 +141,6 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
         needs_redraw |= app.tracker.try_metrics_update();
         if app.tracker.check_completion() {
             app.collect_result();
-            needs_redraw = true;
-        }
-        if events.did_resize() {
-            let (width, height) = terminal::size()?;
-            if (width, height) != (screen.area().width, screen.area().height) {
-                screen.resize(width, height);
-            }
-            // the size of the font may have changed too
-            if screen.has_caret() {
-                screen.use_caret(cell_size().unwrap_or_default());
-            }
-            // this is what a new theme of the desktop looks like as well, see `desktop::Watch`
-            desktop.acknowledge();
-            theme::reload_desktop_theme();
             needs_redraw = true;
         }
         needs_redraw |= app.advance_race();
@@ -157,7 +174,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<()> {
             ]))?;
         }
     }
-    Ok(())
+    Ok(app.farewell)
 }
 
 /// Asks whether the terminal can show a caret that glides. The answer comes along with the keys, and
@@ -176,6 +193,17 @@ fn cell_size() -> Option<(u16, u16)> {
     let width = size.width.checked_div(size.columns)?;
     let height = size.height.checked_div(size.rows)?;
     (width > 0 && height > 0).then_some((width, height))
+}
+
+/// Keep quit shortcuts and terminal replies working while the UI is hidden.
+fn allowed_during_size_warning(app: &App, event: Event) -> bool {
+    match event {
+        Event::Key(key) => {
+            keymap().get(Key::from(&key), app.resolve_input_context()) == Some(&Action::Quit)
+        }
+        Event::Pasted(_) => false,
+        Event::Color(..) | Event::CanShowImages(_) => true,
+    }
 }
 
 /// Returns true if the key may have changed something that is visible
@@ -206,8 +234,12 @@ fn handle_key_event(
 /// Pasting is fine where something is entered or searched for. Anywhere else it does nothing, and in a
 /// test least of all
 fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<bool, AppError> {
+    // Pasted line breaks and tabs separate words, even in a search.
+    let chr = if chr.is_whitespace() { ' ' } else { chr };
     match app.resolve_input_context() {
-        InputContext::Modal | InputContext::Menu { searching: true } => {
+        InputContext::Modal | InputContext::Palette | InputContext::Menu { searching: true }
+            if !chr.is_control() =>
+        {
             handle_key_event(input, app, KeyCode::Char(chr).into())
         }
         _ => Ok(false),
@@ -242,6 +274,7 @@ pub struct App {
     pub db: Option<Db>,
     pub config: Config,
     pub menu: Menu,
+    pub palette: Option<Palette>,
     pub modal: Option<Modal>,
     pub leaderboard: Option<Leaderboard>,
     /// The stats are open if there are any
@@ -252,6 +285,8 @@ pub struct App {
     pub typing_view: TypingView,
     pub track_view: TrackView,
     should_quit: bool,
+    /// Something about the end, when there is no other place left for it
+    farewell: Option<String>,
     /// The current test is not the first one with this text
     is_repeated: bool,
     /// How the last result compares to the ones before it. None if it does not count
@@ -272,13 +307,15 @@ pub struct App {
     last_ignored_key: Option<Instant>,
     /// Number of notifications on screen
     shown_notifications: usize,
+    /// What the cursor of the terminal looks like at the moment
+    terminal_cursor: CursorVariant,
 }
 
 impl App {
     pub fn new(config: &Config) -> Self {
         let lexicon = Lexicon::new(config).unwrap();
         #[allow(unused_mut)]
-        let mut tracker = Tracker::new(lexicon.words.clone(), config.current_mode());
+        let mut tracker = Tracker::new(lexicon.words.clone(), lexicon.mode(config));
 
         #[cfg(debug_assertions)]
         if config.cli.show_results {
@@ -289,6 +326,7 @@ impl App {
             db: None,
             config: config.clone(),
             menu: Menu::new(),
+            palette: None,
             modal: None,
             leaderboard: None,
             stats: None,
@@ -298,6 +336,7 @@ impl App {
             typing_view: TypingView::default(),
             track_view: TrackView::default(),
             should_quit: false,
+            farewell: None,
             is_repeated: false,
             record: None,
             is_practice: false,
@@ -310,13 +349,62 @@ impl App {
             retry_at: None,
             last_ignored_key: None,
             shown_notifications: notifications::count(),
+            terminal_cursor: config.current_cursor_variant(),
         }
     }
 
     pub fn quit(&mut self) -> Result<(), AppError> {
-        self.sync_global_changes()?;
+        if let Err(err) = self.config.save() {
+            log_error!("Could not save the settings: {err}");
+            self.farewell = Some(format!(
+                "Your settings were not saved to {CONFIG_FILE}: {err}"
+            ));
+        }
         self.should_quit = true;
         Ok(())
+    }
+
+    pub fn delete_replays(&mut self) {
+        let Some(db) = self.open_db() else {
+            return;
+        };
+        match db.delete_replays() {
+            Ok(mut count) => {
+                // A busy database can leave finished runs waiting for a retry.
+                // Keep their scores, but never restore a replay after deletion.
+                for pending in &mut self.pending_results {
+                    if pending.recording.take().is_some() {
+                        count += 1;
+                    }
+                }
+                notify_info!(format!("deleted {count} replays"));
+            }
+            Err(err) => {
+                log_error!("DB: Could not delete the replays: {err}");
+                notify_error!("could not delete the replays");
+            }
+        }
+        // those that are gone are no opponents any more
+        self.history = None;
+    }
+
+    /// Deletes everything and quits, as a new user starts from the beginning
+    pub fn reset_everything(&mut self) {
+        let Some(db) = self.open_db() else {
+            return;
+        };
+        let results = db.reset().map_err(anyhow::Error::from);
+        match results.and_then(|count| self.config.reset().map(|backup| (count, backup))) {
+            Ok((count, backup)) => {
+                self.pending_results.clear();
+                self.farewell = Some(describe_reset(count, backup.as_deref()));
+                self.should_quit = true;
+            }
+            Err(err) => {
+                log_error!("Could not reset everything: {err}");
+                notify_error!("could not reset everything");
+            }
+        }
     }
 
     /// Opens the database with the results. Most sessions end before it is needed, so nobody has
@@ -414,9 +502,21 @@ impl App {
             None => Vec::new(),
         };
         let goal = Goal::new(self.tracker.mode, self.tracker.length());
-        self.race = (!contenders.is_empty())
-            .then(|| Race::new(&contenders, opponent.has_track(), goal, &mut rand::rng()));
+        self.race = (!contenders.is_empty()).then(|| {
+            let strokes = strokes_per_char(&self.tracker.text);
+            let has_track = opponent.has_track();
+            Race::new(&contenders, has_track, goal, strokes, &mut rand::rng())
+        });
         true
+    }
+
+    /// Whether the race is against an earlier run and there is none with these settings
+    pub fn has_nobody_to_race(&self) -> bool {
+        let opponent = self.config.current_opponent();
+        self.race.is_none()
+            && !self.needs_race
+            && !self.is_practice
+            && matches!(opponent, Opponent::Best | Opponent::Last)
     }
 
     fn look_up_history(&mut self, settings: &TestSettings) -> History {
@@ -440,6 +540,11 @@ impl App {
         history.unwrap_or_default()
     }
 
+    /// Whether the earlier results are known already, even if there are none
+    pub const fn knows_history(&self) -> bool {
+        self.history.is_some()
+    }
+
     /// The highest speed so far with the current settings
     pub fn best_wpm(&self) -> Option<u16> {
         let (_, history) = self.history.as_ref()?;
@@ -448,6 +553,12 @@ impl App {
 
     pub const fn is_practice(&self) -> bool {
         self.is_practice
+    }
+
+    pub(crate) fn is_saving_result(&self) -> bool {
+        self.pending_results
+            .iter()
+            .any(|pending| pending.test_id == self.test_id)
     }
 
     /// The words of the test that had mistakes
@@ -482,11 +593,19 @@ impl App {
 
     /// The one that is selected in the menu, or else the one in use
     pub fn shown_cursor_variant(&self) -> CursorVariant {
-        match self.menu.current_item().map(|item| &item.action) {
-            Some(MenuAction::Action(Action::SetCursorVariant(variant))) if self.menu.is_open() => {
-                *variant
-            }
+        match self.previewed() {
+            Some(Action::SetCursorVariant(variant)) => *variant,
             _ => self.config.current_cursor_variant(),
+        }
+    }
+
+    /// A hidden test waits for the next keystroke, just like closing a menu.
+    /// Restoring the window must not unpause a test still behind a dialog.
+    fn on_size_warning(&mut self, visible: bool) {
+        if visible {
+            self.tracker.pause();
+        } else if !self.is_anything_open() {
+            self.tracker.unpause();
         }
     }
 
@@ -496,6 +615,21 @@ impl App {
             || self.leaderboard.is_some()
             || self.stats.is_some()
             || self.menu.is_open()
+            || self.palette.is_some()
+    }
+
+    /// What is selected in the menu or in the command palette, if there is a way to show how that looks
+    fn previewed(&self) -> Option<&Action> {
+        if let Some(palette) = &self.palette {
+            return palette.previewed();
+        }
+        match self.menu.current_item() {
+            Some(item) if item.has_preview => match &item.action {
+                MenuAction::Action(action) => Some(action),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     fn did_notifications_change(&mut self) -> bool {
@@ -527,6 +661,17 @@ impl App {
         }
     }
 
+    pub fn use_own_words(&mut self, words: String) -> Result<(), AppError> {
+        let is_new = self.config.own_words() != Some(&words);
+        self.config.use_own_words(words);
+        self.restart()?;
+        if is_new {
+            // the text before this one says nothing about it
+            self.is_repeated = false;
+        }
+        Ok(())
+    }
+
     pub fn redo(&mut self) -> Result<(), AppError> {
         self.is_repeated = true;
         self.start_over();
@@ -553,13 +698,18 @@ impl App {
         let mode = if self.is_practice {
             Mode::with_words(self.lexicon.words.split(' ').count())
         } else {
-            self.config.current_mode()
+            self.lexicon.mode(&self.config)
         };
         self.tracker.reset(self.lexicon.words.clone(), mode);
         self.record = None;
         self.race = None;
         self.needs_race = true;
         self.test_id += 1;
+    }
+
+    /// Where the text is from, if it is a quote
+    pub fn quote_source(&self) -> Option<&'static str> {
+        self.lexicon.source.filter(|_| !self.is_practice)
     }
 
     pub const fn test_id(&self) -> u64 {
@@ -600,8 +750,7 @@ impl App {
             && self.config.introduce_replays()
         {
             notifications::explain(
-                "This test was saved with a replay of your mistakes, only on this computer. \
-                 To turn that off: menu, options, save replays",
+                "saved with a replay, only on this computer. options can turn that off",
             );
         }
         self.pending_results.push(PendingResult {
@@ -680,53 +829,37 @@ impl App {
         match self.config.current_mode() {
             Mode::Time(duration) => duration < MIN_TIME_FOR_SAVING,
             Mode::Words(count) => count < MIN_WORDS_FOR_SAVING,
+            // see `common::quote`
+            Mode::Quote(_) => false,
         }
     }
 
     // TODO: do this cleanly
     pub(crate) fn try_preview(&mut self) -> Result<(), AppError> {
-        let is_theme_preview = self
-            .menu
-            .current_item()
-            .map(|item| {
-                item.has_preview && matches!(item.action, MenuAction::Action(Action::SetTheme(_)))
-            })
-            .unwrap_or(false);
-
-        if !is_theme_preview {
-            theme::cancel_theme_preview();
+        let theme = match self.previewed() {
+            Some(Action::SetTheme(name)) => Some(name),
+            _ => None,
+        };
+        match theme {
+            Some(name) => theme::set_as_preview_theme(name)?,
+            None => theme::cancel_theme_preview(),
         }
-
-        if let Some(item) = self.menu.current_item()
-            && item.has_preview
-        {
-            match &item.action {
-                MenuAction::Action(Action::SetTheme(name)) => theme::set_as_preview_theme(name),
-                MenuAction::Action(Action::SetCursorVariant(variant)) => {
-                    let _ = execute!(stdout(), variant.to_crossterm());
-                    Ok(())
-                }
-                _ => Ok(()),
-            }?;
+        // in the command palette there may be something else next to a cursor
+        let variant = self.shown_cursor_variant();
+        if variant != self.terminal_cursor {
+            let _ = execute!(stdout(), variant.to_crossterm());
+            self.terminal_cursor = variant;
         }
         Ok(())
     }
 
-    pub(crate) fn restore_cursor_style(&self) {
+    pub(crate) fn restore_cursor_style(&mut self) {
         use crossterm::execute;
         use std::io::stdout;
 
         let current_variant = self.config.current_cursor_variant();
         let _ = execute!(stdout(), current_variant.to_crossterm());
-    }
-
-    fn sync_global_changes(&mut self) -> Result<(), AppError> {
-        // NOTE: sync the theme changes before quitting.
-        let theme = theme::current_theme();
-        log_debug!("The current theme: {theme:?}");
-        self.config.change_theme(theme.as_ref());
-        self.config.persist()?;
-        Ok(())
+        self.terminal_cursor = current_variant;
     }
 
     // NOTE(ema): this is order dependet which can be dangerous and confusing.
@@ -739,6 +872,8 @@ impl App {
             InputContext::Leaderboard
         } else if self.stats.is_some() {
             InputContext::Stats
+        } else if self.palette.is_some() {
+            InputContext::Palette
         } else if self.menu.is_open() {
             InputContext::Menu {
                 searching: self.menu.is_searching(),
@@ -778,9 +913,10 @@ impl App {
 mod tests {
     use super::*;
     use crate::{
-        config::Config,
-        config::Setting,
-        race::{Caste, Opponent},
+        config::{Config, ModeKind, Setting},
+        menu::MenuContext,
+        quotes::QuoteLength,
+        race::Caste,
         tracker::TypingStatus,
     };
     use crossterm::event::{KeyCode, KeyModifiers};
@@ -801,15 +937,11 @@ mod tests {
 
         app.handler.handle_command_palette_open(&mut app).unwrap();
         app.handler.handle_command_palette_open(&mut app).unwrap();
-        app.handler
-            .handle_menu_update_search(&mut app, "s".to_string())
-            .unwrap();
+        press(&mut app, KeyCode::Char('s'));
         assert!(app.tracker.is_paused());
 
-        // if we are in the command palette we can close by hitting `Esc`,
-        // and hitting `Esc` while searching a menu will trigger `Action::MenuExitSearch`
-        app.handler.handle_menu_exit_search(&mut app).unwrap();
-        assert!(app.tracker.is_resuming());
+        press(&mut app, KeyCode::Esc);
+        assert!(app.palette.is_none() && app.tracker.is_resuming());
 
         app.handler.handle_input(&mut app, ' ').unwrap();
     }
@@ -838,31 +970,90 @@ mod tests {
         assert!(app.stats.is_none() && app.leaderboard.is_some());
         app.handler.handle_leaderboard_toggle(&mut app).unwrap();
         assert!(app.stats.is_none() && app.leaderboard.is_none());
+        // and the other way around
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        assert!(app.stats.is_some() && app.leaderboard.is_none());
+    }
+
+    #[test]
+    fn test_the_leaderboard_closes_the_menu() {
+        let mut app = app_with_db("hello");
+        app.handler
+            .handle_menu_open(&mut app, MenuContext::Root)
+            .unwrap();
+        app.handler.handle_menu_shortcut(&mut app, 'l').unwrap();
+        assert!(app.leaderboard.is_some() && !app.menu.is_open());
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(!app.is_anything_open());
     }
 
     #[test]
     fn test_arrows_choose_the_test_until_it_starts() {
-        let mut input = Input::new();
         let mut app = App::new(&Config::default());
         app.config.change_mode(Mode::with_time(30)).unwrap();
         app.restart().unwrap();
         for (key, expected) in [
-            (KeyCode::Right, Mode::with_time(60)),
-            (KeyCode::Right, Mode::with_time(120)),
-            (KeyCode::Right, Mode::with_time(15)),
-            (KeyCode::Left, Mode::with_time(120)),
-            (KeyCode::Up, Mode::with_default_words()),
-            (KeyCode::Down, Mode::with_default_time()),
-            // a key of the test starts it, and from then on arrows must not throw it away
-            (KeyCode::Char('a'), Mode::with_default_time()),
-            (KeyCode::Right, Mode::with_default_time()),
-            (KeyCode::Up, Mode::with_default_time()),
+            (KeyCode::Up, Mode::Time(60)),
+            (KeyCode::Right, Mode::with_default_words()),
+            (KeyCode::Down, Mode::Words(25)),
+            (KeyCode::Right, Mode::Quote(QuoteLength::Any)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Short)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Medium)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Long)),
+            (KeyCode::Down, Mode::Quote(QuoteLength::Medium)),
+            // Modes wrap in both directions and remember their own lengths.
+            (KeyCode::Right, Mode::Time(60)),
+            (KeyCode::Left, Mode::Quote(QuoteLength::Medium)),
+            (KeyCode::Left, Mode::Words(25)),
+            (KeyCode::Left, Mode::Time(60)),
         ] {
-            let event = KeyEvent::new(key, KeyModifiers::NONE);
-            handle_key_event(&mut input, &mut app, event).unwrap();
+            press(&mut app, key);
             assert_eq!(app.config.current_mode(), expected, "{key}");
         }
+        press(&mut app, KeyCode::Char('a'));
+        for key in [KeyCode::Right, KeyCode::Left, KeyCode::Up, KeyCode::Down] {
+            press(&mut app, key);
+            assert_eq!(app.config.current_mode(), Mode::Time(60));
+        }
         assert!(app.tracker.is_typing());
+    }
+
+    #[test]
+    fn test_length_limits_keep_the_same_text() {
+        let mut app = App::new(&Config::default());
+        for (key, mode) in [
+            (KeyCode::Down, Mode::Time(15)),
+            (KeyCode::Up, Mode::Time(120)),
+            (KeyCode::Down, Mode::Words(10)),
+            (KeyCode::Up, Mode::Words(100)),
+            (KeyCode::Down, Mode::Quote(QuoteLength::Any)),
+            (KeyCode::Up, Mode::Quote(QuoteLength::Long)),
+        ] {
+            app.config.change_mode(mode).unwrap();
+            app.restart().unwrap();
+            let id = app.test_id();
+            press(&mut app, key);
+            assert_eq!(app.test_id(), id, "{mode:?}");
+            assert_eq!(app.config.current_mode(), mode);
+        }
+    }
+
+    #[test]
+    fn test_arrows_from_custom_lengths() {
+        let mut app = App::new(&Config::default());
+        for (mode, shorter, longer) in [
+            (Mode::Time(45), Mode::Time(30), Mode::Time(60)),
+            (Mode::Words(5), Mode::Words(5), Mode::Words(10)),
+            (Mode::Words(200), Mode::Words(100), Mode::Words(200)),
+        ] {
+            for (key, expected) in [(KeyCode::Down, shorter), (KeyCode::Up, longer)] {
+                app.config.change_mode(mode).unwrap();
+                app.restart().unwrap();
+                press(&mut app, key);
+                assert_eq!(app.config.current_mode(), expected, "{mode:?} {key}");
+            }
+        }
     }
 
     #[test]
@@ -877,6 +1068,167 @@ mod tests {
         // it takes a choice in the menu
         app.handler.handle_set_words(&mut app, 25).unwrap();
         assert_eq!(app.tracker.words.len(), 25);
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        let event = KeyEvent::new(code, KeyModifiers::NONE);
+        handle_key_event(&mut Input::new(), app, event).unwrap();
+    }
+
+    fn run_command(app: &mut App, name: &str) {
+        app.handler.handle_command_palette_open(app).unwrap();
+        for chr in name.chars() {
+            press(app, KeyCode::Char(chr));
+        }
+        press(app, KeyCode::Enter);
+    }
+
+    #[test]
+    fn test_enter_does_nothing_if_nothing_was_found() {
+        let mut app = app_with_db("one two");
+        run_command(&mut app, "klingon");
+        assert!(app.palette.is_some());
+        assert_eq!(app.lexicon.words, "one two");
+    }
+
+    #[test]
+    fn only_a_valid_duration_can_leave_the_menu_or_palette() {
+        for palette in [false, true] {
+            let mut app = App::new(&Config::default());
+            if palette {
+                run_command(&mut app, "time custom");
+            } else {
+                for key in [KeyCode::Esc, KeyCode::Char('t'), KeyCode::Char('c')] {
+                    press(&mut app, key);
+                }
+            }
+            for c in "600".chars() {
+                press(&mut app, KeyCode::Char(c));
+            }
+            press(&mut app, KeyCode::Enter);
+            assert!(app.is_anything_open());
+            assert_eq!(app.config.current_mode(), Mode::Time(30));
+            press(&mut app, KeyCode::Backspace);
+            press(&mut app, KeyCode::Enter);
+            assert!(!app.is_anything_open());
+            assert_eq!(app.config.current_mode(), Mode::Time(60));
+        }
+    }
+
+    #[test]
+    fn custom_lines_keep_the_current_test_and_results() {
+        for palette in [false, true] {
+            for completed in [false, true] {
+                let mut app = app_with_db("one two");
+                if completed {
+                    finish(&mut app, "one two");
+                    app.tracker.end_time = Instant::now().checked_sub(DEBOUNCE);
+                } else {
+                    app.type_char('o');
+                }
+                let id = app.test_id();
+                if palette {
+                    run_command(&mut app, "lines custom");
+                } else {
+                    for key in [KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('c')] {
+                        press(&mut app, key);
+                    }
+                }
+                press(&mut app, KeyCode::Char('8'));
+                press(&mut app, KeyCode::Enter);
+                assert!(!app.is_anything_open());
+                assert_eq!(app.config.current_line_count(), 8);
+                assert_eq!(app.test_id(), id);
+                assert_eq!(app.tracker.is_complete(), completed);
+                assert_eq!(
+                    app.tracker.typed_text,
+                    if completed { "one two" } else { "o" }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn custom_text_has_the_same_visible_words_from_cli_and_paste() {
+        let source = "cafe\u{301}\t\u{200b} が\r\n한";
+        let mut config = Config::default();
+        config.apply_cli_args(crate::cli::Cli {
+            words: Some(source.into()),
+            ..Default::default()
+        });
+        let mut runtime = App::new(&Config::default());
+        run_command(&mut runtime, "your own words");
+        for chr in source.chars() {
+            handle_pasted_char(&mut Input::new(), &mut runtime, chr).unwrap();
+        }
+        press(&mut runtime, KeyCode::Enter);
+        for app in [App::new(&config), runtime] {
+            assert_eq!(app.config.current_mode(), Mode::Words(3));
+            assert_eq!(app.tracker.text, "café が 한");
+            assert_eq!(app.lexicon.words, app.tracker.text);
+        }
+    }
+
+    #[test]
+    fn test_own_words_at_runtime() {
+        let mut app = app_with_db("one two");
+        app.config.change_mode(Mode::with_time(30)).unwrap();
+        app.restart().unwrap();
+        app.type_char('x');
+        run_command(&mut app, "your own words");
+        assert!(app.modal.is_some() && app.tracker.is_paused());
+        for chr in "zebra\nyak ñu".chars() {
+            handle_pasted_char(&mut Input::new(), &mut app, chr).unwrap();
+        }
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none());
+        assert_eq!(app.lexicon.words, "zebra yak ñu");
+        assert!(!app.is_repeated);
+
+        // the settings that change nothing do not throw away what is typed
+        app.type_char('z');
+        for setting in [Setting::Numbers, Setting::Symbols] {
+            app.handler
+                .handle_toggle_setting(&mut app, setting)
+                .unwrap();
+        }
+        let spanish = "spanish".to_string();
+        app.handler.handle_set_language(&mut app, spanish).unwrap();
+        assert!(app.tracker.is_typing());
+
+        // nothing entered, nothing changed
+        run_command(&mut app, "custom time");
+        press(&mut app, KeyCode::Enter);
+        assert!(app.modal.is_none() && app.config.has_own_words());
+        assert!(!app.tracker.is_paused());
+    }
+
+    #[test]
+    fn test_deleting_and_resetting_need_a_yes() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        let replays = |app: &App| app.db.as_ref().unwrap().replay_count();
+        let results = |app: &App| app.db.as_ref().unwrap().stats().unwrap().tests.len();
+        assert_eq!((results(&app), replays(&app)), (1, 1));
+        app.last_ignored_key = None;
+        app.tracker.reset("a".to_string(), Mode::with_words(1));
+
+        run_command(&mut app, "delete all replays");
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(replays(&app), 1);
+        run_command(&mut app, "delete all replays");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!((results(&app), replays(&app)), (1, 0));
+
+        run_command(&mut app, "reset everything");
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.should_quit && results(&app) == 1);
+        run_command(&mut app, "reset everything");
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(results(&app), 0);
+        assert!(app.should_quit && app.farewell.unwrap().starts_with("Deleted 1 result,"));
     }
 
     fn app_with_db(words: &str) -> App {
@@ -906,22 +1258,56 @@ mod tests {
             !app.prepare_race(false),
             "it must not wait for the database"
         );
+        assert!(!app.has_nobody_to_race(), "nobody knows yet");
         assert!(app.prepare_race(true));
         assert!(app.race.is_none(), "there is nobody yet");
+        assert!(app.has_nobody_to_race());
         assert!(!app.prepare_race(true));
 
         finish(&mut app, words);
         assert!(app.save_pending_results());
+        let record = app.record.expect("the first run should have been saved");
+        assert_eq!(record.previous, None);
         assert!(app.prepare_race(true));
-        assert!(app.best_wpm().is_some());
+        assert_eq!(app.best_wpm(), Some(record.wpm));
         assert_eq!(app.streak.days, 1);
 
         app.restart().unwrap();
         // now it is known already
         assert!(app.prepare_race(false));
+        assert!(!app.has_nobody_to_race());
         let race = app.race.as_ref().unwrap();
         assert_eq!(race.racers.len(), 1);
         assert!(race.racers[0].is_ghost && !race.has_track);
+    }
+
+    #[test]
+    fn test_quotes_are_saved_with_their_length_and_language() {
+        let mut app = app_with_db("one two");
+        app.config.change_language("german".to_string());
+        app.config.toggle(&Setting::Numbers).unwrap();
+        app.handler
+            .handle_set_quote(&mut app, QuoteLength::Short)
+            .unwrap();
+        assert!(app.quote_source().is_some());
+        let text = app.lexicon.words.clone();
+        assert!(!app.config.adds(Setting::Numbers), "it is as in the book");
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+
+        app.config.change_language("latin".to_string());
+        app.restart().unwrap();
+        let text = app.lexicon.words.clone();
+        finish(&mut app, &text);
+        assert!(app.save_pending_results());
+
+        let stats = app.db.as_ref().unwrap().stats().unwrap();
+        let tests = stats.tests.iter();
+        let results: Vec<_> = tests
+            .map(|test| (test.length, stats.languages[test.language].as_str()))
+            .collect();
+        let length = (ModeKind::Quote, QuoteLength::Short as usize);
+        assert_eq!(results, [(length, "german"), (length, "english")]);
     }
 
     #[test]
@@ -967,6 +1353,51 @@ mod tests {
     }
 
     #[test]
+    fn a_size_warning_waits_for_the_next_key_and_respects_the_menu() {
+        let mut app = app_with_db("one two");
+        app.on_size_warning(true);
+        app.on_size_warning(false);
+        assert!(app.tracker.is_idle());
+        app.type_char('o');
+        app.on_size_warning(true);
+        assert!(app.tracker.is_paused());
+        app.on_size_warning(false);
+        assert!(app.tracker.is_resuming());
+        app.type_char('n');
+        assert!(app.tracker.is_typing());
+        app.handler.handle_command_palette_open(&mut app).unwrap();
+        app.on_size_warning(true);
+        app.on_size_warning(false);
+        assert!(app.tracker.is_paused());
+    }
+
+    #[test]
+    fn size_warning_blocks_typing_and_hidden_controls() {
+        let mut app = app_with_db("one two");
+        let key = |code| Event::Key(KeyEvent::from(code));
+        let ctrl = |chr| Event::Key(KeyEvent::new(KeyCode::Char(chr), KeyModifiers::CONTROL));
+        for event in [key(KeyCode::Char('o')), key(KeyCode::Esc), ctrl('p')] {
+            assert!(!allowed_during_size_warning(&app, event));
+        }
+        assert!(allowed_during_size_warning(&app, ctrl('c')));
+        assert!(allowed_during_size_warning(
+            &app,
+            Event::CanShowImages(true)
+        ));
+        assert!(allowed_during_size_warning(
+            &app,
+            Event::Color(10, (1, 2, 3))
+        ));
+
+        app.type_char('o');
+        assert!(!allowed_during_size_warning(&app, key(KeyCode::Tab)));
+        app.handler.handle_command_palette_open(&mut app).unwrap();
+        assert!(!allowed_during_size_warning(&app, Event::Pasted('字')));
+        assert!(!allowed_during_size_warning(&app, key(KeyCode::Enter)));
+        assert!(allowed_during_size_warning(&app, ctrl('z')));
+    }
+
+    #[test]
     fn test_pasting_only_works_where_something_is_entered() {
         let mut input = Input::new();
         let mut app = app_with_db("one two");
@@ -980,10 +1411,23 @@ mod tests {
 
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         handle_key_event(&mut input, &mut app, ctrl_p).unwrap();
-        for chr in "dracula".chars() {
+        for chr in "theme\ndracu\tla".chars() {
             assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
         }
-        assert_eq!(app.menu.search_query(), "dracula");
+        assert_eq!(app.palette.unwrap().query(), "theme dracu la");
+    }
+
+    #[test]
+    fn deleting_replays_also_covers_results_waiting_to_be_saved() {
+        let words = "one two three four five six seven eight nine ten";
+        let mut app = app_with_db(words);
+        finish(&mut app, words);
+        assert!(app.pending_results[0].recording.is_some());
+        app.delete_replays();
+        assert!(app.save_pending_results());
+        let db = app.db.as_ref().unwrap();
+        assert_eq!(db.stats().unwrap().tests.len(), 1);
+        assert_eq!(db.replay_count(), 0);
     }
 
     #[test]
@@ -999,6 +1443,7 @@ mod tests {
         finish(&mut app, words);
         assert!(app.save_pending_results());
         assert_eq!(app.pending_results.len(), 1);
+        assert!(app.is_saving_result());
         assert!(
             app.time_to_next_change()
                 .is_some_and(|time| time <= SAVE_RETRY)
@@ -1007,6 +1452,7 @@ mod tests {
 
         // the next test goes on without any of that
         app.restart().unwrap();
+        assert!(!app.is_saving_result());
         app.type_char('o');
         app.retry_at = Some(Instant::now());
         assert!(!app.save_pending_results());
@@ -1076,7 +1522,7 @@ mod tests {
             app.is_repeated = false;
             finish(app, words);
             let all = notifications::get_active_notifications();
-            all.iter().any(|one| one.message.contains("save replays"))
+            all.iter().any(|one| one.message.contains("with a replay"))
         };
         let mut app = app_with_db(words);
         app.config.toggle(&Setting::SaveReplays).unwrap();

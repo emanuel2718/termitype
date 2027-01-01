@@ -6,6 +6,7 @@ pub mod leaderboard;
 pub mod modal_dialog;
 pub mod mode_bar;
 pub mod notifications;
+pub mod palette;
 pub mod picker;
 pub mod race_track;
 pub mod results;

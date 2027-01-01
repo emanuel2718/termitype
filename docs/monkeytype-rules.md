@@ -7,7 +7,8 @@ It describes Monkeytype as of December 2026.
 ## Results
 
 - **WPM** counts the characters of correct words with their spaces, and the word you are in if it is
-  right so far. Five characters are a word.
+  right so far. Five characters are a word. A Korean character counts as the letters that it is made of, so
+  `한` is three. A Chinese one is one, which means that the numbers are lower than in other languages.
 - **Raw WPM** counts everything that you typed, right or wrong.
 - **Accuracy** is the share of key presses that were right. Correcting a mistake does not undo it.
 - **Consistency** says how steady you were. It compares the raw speed of each second, with the same
@@ -40,15 +41,21 @@ A result is shown but not saved if
 - A word takes up to 20 extra letters, 21 if a space follows it. An extra letter that would push the word
   to the next line is ignored.
 - A word that you leave with a mistake is underlined, also if the only mistake is extra letters.
+- An accented letter such as `é` counts once whether the keyboard sends it in one piece or as `e`
+  followed by an accent. After composing letters, termitype omits any remaining zero-width marks
+  and formatting characters from the test and the score.
 - Characters that look the same are the same, such as `'` and `’` or `-` and `–`. Any kind of space is a
-  space.
+  space. The wide marks of Chinese and Japanese are the same as the narrow ones, so `，` and `,` are both
+  right. So is the character that their input methods and the Korean one type with the key of a symbol, such
+  as `【` for `[`. In Chinese there is no `^` and no `_`, as each of them would be two characters.
 
 ## Words
 
 - A word does not come again until there were two others.
 - A timed test never runs out of words.
 - Punctuation makes sentences: capital letters at the start, `.` `?` `!` at the end, and commas, quotes,
-  brackets, dashes, colons and contractions, as often as in Monkeytype. Spanish gets its `¿` and `¡`.
+  brackets, dashes, colons and contractions, as often as in Monkeytype. Spanish gets its `¿` and `¡`, Chinese and Japanese get
+  marks such as `。`, and in French some marks are words of their own.
 - Numbers replace one out of ten words and have one to four digits.
 - Without these settings there is no punctuation and there are no numbers in the text. Only code keeps
   its punctuation.
@@ -81,8 +88,11 @@ A result is shown but not saved if
 - **Symbols.** `--symbols` does not exist in Monkeytype.
 - **Spanish.** With punctuation, sentences can also end with a full stop.
 - **The caret.** It is faster: most of the way takes 40 ms. In Monkeytype it takes 85 to 100 ms.
+- **Quotes.** They are passages from books in the public domain, see [quotes.md](quotes.md). Short ones have up
+  to 100 letters, medium ones up to 300, and longer ones are long. In Monkeytype there is a fourth length for
+  more than 600.
 
-There are no difficulties, funboxes, quotes or zen mode, and no settings such as `strict space`,
+There are no difficulties, funboxes or zen mode, and no settings such as `strict space`,
 `stop on error`, `confidence mode` or `freedom mode`.
 
 ## For developers

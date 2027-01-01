@@ -13,12 +13,25 @@ homepage = "https://github.com/emanuel2718/termitype"
 authors = ["Emanuel Ramirez <eramirez2718@gmail.com>"]
 
 include = [
-    "**/*.rs",
-    "Cargo.toml",
-    "LICENSE",
-    "assets/themes/**/*",
-    "assets/languages/**/*",
-    "assets/ascii/**/*",
+    "/Cargo.toml",
+    "/LICENSE",
+    "/README.md",
+    "/build.rs",
+    "/src/**/*.rs",
+    "/tests/**/*.rs",
+    "/benches/**/*.rs",
+    "/examples/**/*.rs",
+    "/assets/themes/**/*",
+    "/assets/languages/**/*",
+    "/assets/ascii/**/*",
+    "/assets/quotes/**/*",
+    "/docs/ascii-art.md",
+    "/docs/command-palette.md",
+    "/docs/config.md",
+    "/docs/monkeytype-rules.md",
+    "/docs/performance.md",
+    "/docs/quotes.md",
+    "/docs/replays.md",
 ]
 
 [features]
@@ -77,7 +90,9 @@ serde_json = "1.0"
 chrono = { version = "0.4.41", default-features = false, features = ["now", "serde"] }
 # `fallible_uint` is for counts, which SQLite only knows as signed numbers
 rusqlite = { version = "0.41.0", features = ["bundled", "fallible_uint"] }
+unicode-normalization = { version = "0.1", default-features = false }
 unicode-width = "0.2"
+toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 
 # for keys and signals, see src/terminal.rs and src/desktop.rs. crossterm needs it anyway
 [target.'cfg(unix)'.dependencies]

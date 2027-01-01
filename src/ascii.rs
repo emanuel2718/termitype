@@ -1,14 +1,21 @@
 //! The pictures next to the results: the bundled ones, and those of the user.
 
+mod launch;
+mod lettering;
+mod speed;
+
 use crate::{
     assets,
     common::{
-        art::{Art, Picture, split_colors},
+        art::{Art, ArtColor, Picture, Shade, split_colors},
         filesystem::config_dir,
     },
     constants::DEFAULT_ASCII_ART,
     log_warn,
+    theme::Theme,
+    tracker::{Tracker, whole_wpm},
 };
+use speed::{Canvas, Palette, Rhythm, Run, Style};
 use std::{fs, path::Path, str::FromStr, sync::OnceLock};
 use unicode_width::UnicodeWidthStr;
 
@@ -17,13 +24,127 @@ const USER_ART_DIR: &str = "ascii";
 /// Larger files are not meant to be a picture. No screen has space for this many letters
 const MAX_USER_ART_SIZE: u64 = 256 * 1024;
 
-/// All names, sorted. An art of the user with the name of a bundled one replaces that
+/// Accepted by existing settings and command lines.
+pub const BY_SPEED: &str = "Speed";
+pub(crate) const SAMPLE_WPM: u32 = 81;
+const SPEED_PREFIX: &str = "Speed ";
+const OLD_STEPS: [u32; 6] = [0, 30, 60, 100, 150, 300];
+
+/// Keep the three result-dependent choices together, including when cycling with the arrows.
 pub fn list_ascii() -> Vec<String> {
     let mut names = assets::list_ascii();
     names.extend(user_arts().iter().map(|(name, _)| name.clone()));
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     names.dedup();
+    names.retain(|n| Style::named(n).is_none());
+    names.splice(0..0, Style::ALL.map(|s| s.name().to_owned()));
     names
+}
+
+fn step(name: &str) -> Option<u32> {
+    name.strip_prefix(SPEED_PREFIX)?.parse().ok()
+}
+
+/// Each numbered file replaces its interval, up to the next user or original step.
+fn speed_override(arts: &[(String, String)], wpm: u32) -> Option<&str> {
+    let lower = OLD_STEPS.into_iter().rev().find(|&s| s <= wpm)?;
+    arts.iter()
+        .filter_map(|(name, _)| Some((step(name)?, name.as_str())))
+        .filter(|&(n, _)| (lower..=wpm).contains(&n))
+        .max()
+        .map(|(_, name)| name)
+}
+
+pub fn find_ascii(name: &str) -> Option<String> {
+    let names = list_ascii();
+    let exact = names.iter().find(|other| *other == name);
+    let similar = || {
+        names
+            .iter()
+            .find(|n| n.to_lowercase() == name.to_lowercase())
+    };
+    exact.or_else(similar).cloned().or_else(|| {
+        let name = name.to_ascii_lowercase();
+        if name == "speed"
+            || name
+                .strip_prefix("speed ")
+                .and_then(|n| n.parse::<u32>().ok())
+                .is_some_and(|n| OLD_STEPS.contains(&n))
+        {
+            Some(Style::Launch.name().into())
+        } else if matches!(name.as_str(), "tier" | "tierlist" | "tier list") {
+            Some(Style::Tiers.name().into())
+        } else {
+            None
+        }
+    })
+}
+
+pub fn has_ascii(name: &str) -> bool {
+    find_ascii(name).is_some()
+}
+
+pub(crate) enum Artwork {
+    File(Picture<'static>),
+    Generated(Run),
+}
+
+pub(crate) enum Fitted {
+    File(Art<'static>),
+    Generated(Canvas),
+}
+
+impl Fitted {
+    pub fn size(&self) -> (u16, u16) {
+        match self {
+            Self::File(art) => (width(art), height(art)),
+            Self::Generated(canvas) => canvas.size(),
+        }
+    }
+}
+
+impl Artwork {
+    pub fn for_test(name: &str, tracker: &Tracker, preview: bool) -> Option<Self> {
+        // find_ascii resolves legacy names after checking for user files.
+        if let Some(file) = get_ascii(name) {
+            return Some(Self::File(file));
+        }
+        let style = Style::named(name)?;
+        let sample = preview && !tracker.is_complete();
+        let wpm = if sample {
+            SAMPLE_WPM
+        } else {
+            whole_wpm(tracker.wpm())
+        };
+        if style == Style::Launch
+            && let Some(file) = speed_override(user_arts(), wpm)
+        {
+            return get_ascii(file).map(Self::File);
+        }
+        Some(Self::Generated(Run::new(style, wpm, tracker, sample)))
+    }
+
+    /// Keep the grade and the next goal when there is no space for a picture.
+    pub fn compact_tier(&self) -> Option<String> {
+        match self {
+            Self::Generated(run) => run.compact_tier(),
+            _ => None,
+        }
+    }
+
+    pub fn fit(&self, width: u16, height: u16, theme: &Theme) -> Option<Fitted> {
+        match self {
+            Self::File(pic) => fitting(pic, width, height).map(Fitted::File),
+            Self::Generated(run) => run.draw(width, height, theme).map(Fitted::Generated),
+        }
+    }
+
+    pub fn accent(&self) -> Shade {
+        match self {
+            Self::File(pic) => pic.accent(),
+            Self::Generated(_) => Shade::new(ArtColor::Main),
+        }
+    }
 }
 
 pub fn get_ascii(name: &str) -> Option<Picture<'static>> {
@@ -234,7 +355,7 @@ impl FromStr for Ascii {
     type Err = String;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        if get_ascii(s).is_some() {
+        if has_ascii(s) {
             Ok(Ascii {
                 name: s.to_string(),
             })
@@ -289,6 +410,23 @@ mod tests {
         }
         assert!(get_ascii(get_art_by_distro_id("something else")).is_some());
         assert!(get_ascii(get_default_art_by_os()).is_some());
+    }
+
+    #[test]
+    fn test_arts_by_speed() {
+        let files = [
+            ("Speed 60".into(), String::new()),
+            ("Speed 200".into(), String::new()),
+        ];
+        assert_eq!(speed_override(&files, 59), None);
+        assert_eq!(speed_override(&files, 60), Some("Speed 60"));
+        assert_eq!(speed_override(&files, 100), None);
+        assert_eq!(speed_override(&files, 199), None);
+        assert_eq!(speed_override(&files, 200), Some("Speed 200"));
+        assert_eq!(speed_override(&files, 300), None);
+        assert_eq!(find_ascii(BY_SPEED).as_deref(), Some("Launch"));
+        assert_eq!(find_ascii("Speed 60").as_deref(), Some("Launch"));
+        assert_eq!(&list_ascii()[..3], ["Launch", "Slipstream", "Tiers"]);
     }
 
     fn lines(art: &Art) -> Vec<String> {

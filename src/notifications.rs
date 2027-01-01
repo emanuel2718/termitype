@@ -27,26 +27,6 @@ pub enum NotificationSeverity {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub enum NotificationPosition {
-    TopLeft,
-    #[default]
-    TopRight,
-    BottomLeft,
-    BottomRight,
-}
-
-impl NotificationPosition {
-    pub fn label(&self) -> &'static str {
-        match self {
-            NotificationPosition::TopLeft => "Top Left",
-            NotificationPosition::TopRight => "Top Right",
-            NotificationPosition::BottomLeft => "Bottom Left",
-            NotificationPosition::BottomRight => "Bottom Right",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct Notification {
     pub title: String,
@@ -148,6 +128,13 @@ pub fn explain(msg: impl Into<String>) {
     add_notification(notification);
 }
 
+/// The same for something that is wrong
+pub fn warn_at_length(msg: impl Into<String>) {
+    let mut notification = Notification::new("Warning", msg, NotificationSeverity::Warning);
+    notification.duration = LONG_DURATION;
+    add_notification(notification);
+}
+
 #[doc(hidden)]
 pub fn notify(severity: NotificationSeverity, msg: impl Into<String>) {
     let title = match severity {
@@ -228,22 +215,6 @@ mod tests {
         assert_eq!(notification.message, "random msg");
         assert_eq!(notification.severity, severity);
         assert_eq!(notification.duration, DEFAULT_DUATION);
-    }
-
-    #[test]
-    fn test_notification_position_default() {
-        assert_eq!(
-            NotificationPosition::default(),
-            NotificationPosition::TopRight
-        );
-    }
-
-    #[test]
-    fn test_notification_position_label() {
-        assert_eq!(NotificationPosition::TopLeft.label(), "Top Left");
-        assert_eq!(NotificationPosition::TopRight.label(), "Top Right");
-        assert_eq!(NotificationPosition::BottomLeft.label(), "Bottom Left");
-        assert_eq!(NotificationPosition::BottomRight.label(), "Bottom Right");
     }
 
     #[test]

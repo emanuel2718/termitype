@@ -78,9 +78,14 @@ impl Table<'_> {
             let widths = columns.iter().map(|(_, width)| width + MIN_GAP);
             names + widths.sum::<u16>()
         };
-        // the last one is what matters
+        // Keep the last value and the one the rows are sorted by, even for a very long word.
         while needed(&columns) > area.width && columns.len() > 1 {
-            columns.remove(columns.len() - 2);
+            let Some(remove) = columns.iter().rposition(|(idx, _)| {
+                *idx != self.columns.len() - 1 && Some(*idx) != self.sorted_by
+            }) else {
+                break;
+            };
+            columns.remove(remove);
         }
         let slack = area.width.saturating_sub(needed(&columns));
         let gap = MIN_GAP + (slack / columns.len().max(1) as u16).min(MAX_GAP - MIN_GAP);
@@ -92,7 +97,7 @@ impl Table<'_> {
         }
         let ends = columns;
 
-        let name_end = start.saturating_sub(1).max(area.x);
+        let name_end = start.saturating_sub(MIN_GAP).max(area.x);
         put_shortened(
             frame,
             area.x,
@@ -121,9 +126,20 @@ impl Table<'_> {
                 theme.fg()
             };
             let mut x = area.x;
+            // Colored letters still form a single word. Reserve the ellipsis before drawing
+            // the first part, otherwise the last visible letter can take its place.
+            let shortened = row.name_width() > name_end - x;
+            let end = name_end.saturating_sub(u16::from(shortened));
             for (part, own_color) in &row.name {
                 let style = Style::new().fg(own_color.unwrap_or(color));
-                x = put_shortened(frame, x, y, name_end, part, style);
+                let start = x;
+                x = put(frame, x, y, end, part, style);
+                if x - start < width(part) {
+                    break;
+                }
+            }
+            if shortened {
+                put(frame, x, y, name_end, "…", color);
             }
             for (idx, end) in &ends {
                 let is_last = *idx == self.columns.len() - 1;
@@ -134,6 +150,38 @@ impl Table<'_> {
         if self.rows.len() < count {
             let y = area.y + self.rows.len() as u16;
             put(frame, area.x, y, area.right(), &self.note, theme.sub());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::screen::Screen;
+
+    #[test]
+    fn long_words_leave_room_for_the_sort_column_and_the_last_value() {
+        let theme = Theme::fallback();
+        let mut screen = Screen::new(33, 3);
+        for name in ["a".repeat(36), "中文".repeat(10)] {
+            let letters = name.chars().map(|c| (c.to_string(), Some(theme.main())));
+            let values = ["24", "17%", "68", "20s"].map(String::from);
+            let table = Table {
+                columns: &["word", "typed", "missed", "wpm", "lost"],
+                rows: vec![Row::with_parts(letters.collect(), values.into())],
+                sorted_by: Some(3),
+                ..Table::default()
+            };
+            let area = screen.area();
+            screen.draw(|frame| table.render(frame, &theme, area));
+            let row = |y| -> String {
+                (0..area.width)
+                    .map(|x| screen.buffer()[(x, y)].symbol())
+                    .collect()
+            };
+            assert!(row(1).ends_with("wpm  lost"));
+            assert!(row(2).contains('…'));
+            assert!(row(2).ends_with("68   20s"));
         }
     }
 }

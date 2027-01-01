@@ -30,6 +30,15 @@ pub fn list_ascii() -> Vec<String> {
     names(ASCII_ARTS)
 }
 
+/// Returns the quotes in a language, for `quote::parse`
+pub fn get_quotes(language: &str) -> Option<&'static str> {
+    find(QUOTES, language)
+}
+
+pub fn list_quotes() -> Vec<String> {
+    names(QUOTES)
+}
+
 fn find(table: &'static [(&str, &str)], name: &str) -> Option<&'static str> {
     table
         .iter()

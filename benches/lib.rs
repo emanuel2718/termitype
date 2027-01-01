@@ -6,7 +6,8 @@ use termitype::{
     app::App,
     builders::lexicon_builder::LexiconBuilder,
     config::{Config, Mode},
-    menu::{MenuContext, MenuMotion},
+    menu::MenuMotion,
+    palette::Palette,
     theme,
     tui::{renderer::Renderer, screen::Screen},
 };
@@ -94,23 +95,38 @@ fn bench_pictures(c: &mut Criterion) {
 fn bench_menu_search(c: &mut Criterion) {
     let config = config(Mode::with_time(30));
     let mut app = App::new(&config);
-    app.menu.open(MenuContext::CommandPalette, &config).unwrap();
+    let has_result = false;
+    app.palette = Some(Palette::new(&config, has_result));
     let mut screen = Screen::new(80, 24);
     let mut renderer = Renderer::default();
     let mut group = c.benchmark_group("menu_search");
-    let mut queries = ["d", "da", "dar", "dark", "dar", "da", "d", ""]
-        .iter()
-        .cycle();
+    // one key press after the other, there and back again
+    let mut keys = "dark\u{8}\u{8}\u{8}\u{8}".chars().cycle();
     group.bench_function("typing", |b| {
         b.iter(|| {
-            app.menu.update_search(queries.next().unwrap().to_string());
+            let palette = app.palette.as_mut().unwrap();
+            match keys.next().unwrap() {
+                '\u{8}' => palette.backspace(),
+                chr => palette.type_char(chr),
+            }
             renderer.render(&mut screen, &mut app);
         })
     });
-    app.menu.update_search("e".to_string());
+    group.bench_function("typo", |b| {
+        b.iter(|| {
+            let palette = app.palette.as_mut().unwrap();
+            palette.clear();
+            "catpuccin mocah"
+                .chars()
+                .for_each(|chr| palette.type_char(chr));
+        })
+    });
+    group.bench_function("opening", |b| b.iter(|| Palette::new(&config, has_result)));
+    app.palette.as_mut().unwrap().clear();
+    app.palette.as_mut().unwrap().type_char('e');
     group.bench_function("moving", |b| {
         b.iter(|| {
-            app.menu.navigate(MenuMotion::Down);
+            app.palette.as_mut().unwrap().navigate(MenuMotion::Down);
             renderer.render(&mut screen, &mut app);
         })
     });
