@@ -27,9 +27,11 @@ pub enum Page {
     Keys,
     Words,
     Habits,
+    Badges,
 }
 
 impl Page {
+    /// Left and right cycle through the reports. The case has its own navigation.
     pub const ALL: [Self; 4] = [Self::Overview, Self::Keys, Self::Words, Self::Habits];
 
     pub const fn name(self) -> &'static str {
@@ -38,6 +40,7 @@ impl Page {
             Self::Keys => "keys",
             Self::Words => "words",
             Self::Habits => "habits",
+            Self::Badges => "badges",
         }
     }
 }
@@ -168,6 +171,8 @@ impl Test {
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     pub page: Page,
+    /// A visit from Stats preserves the current report, filters and selected key.
+    pub(crate) before_case: Option<Page>,
     pub filter: Filter,
     pub today: Day,
     /// From the first one to the last one
@@ -218,10 +223,15 @@ impl Stats {
     }
 
     pub fn change_page(&mut self, is_next: bool) {
-        self.page = neighbor(&Page::ALL, &self.page, is_next);
+        if self.page != Page::Badges {
+            self.page = neighbor(&Page::ALL, &self.page, is_next);
+        }
     }
 
     pub fn change_filter(&mut self, part: FilterPart, is_next: bool) {
+        if self.page == Page::Badges {
+            return;
+        }
         match part {
             FilterPart::Range => {
                 self.filter.range = neighbor(&Range::ALL, &self.filter.range, is_next);

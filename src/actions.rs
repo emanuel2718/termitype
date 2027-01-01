@@ -1,5 +1,6 @@
 use crate::{
     app::App,
+    badges::Badge,
     config::Setting,
     error::AppError,
     leaderboard::{LeaderboardMotion, SortColumn},
@@ -88,6 +89,14 @@ pub enum Action {
     /// Looks at the next key, or at the one before
     StatsKey(bool),
     StatsOrder,
+    OpenBadges,
+    BadgeGroup,
+    Challenge,
+    StartChallenge(Badge),
+    PinBadge(Option<usize>),
+    FollowBadge,
+    FlipBanner,
+    ShareBanner,
 
     /// A test with the words that had mistakes
     PracticeMissedWords,
@@ -163,6 +172,13 @@ pub fn handle_action(app: &mut App, action: Action) -> Result<(), AppError> {
         Action::StatsPage(is_next) => app.handler.handle_stats_page(&mut *app, is_next),
         Action::StatsKey(is_next) => app.handler.handle_stats_key(&mut *app, is_next),
         Action::StatsOrder => app.handler.handle_stats_order(&mut *app),
+        Action::OpenBadges => app.handler.open_badges(app),
+        Action::StartChallenge(badge) => app.start_challenge(badge),
+        Action::BadgeGroup | Action::Challenge | Action::PinBadge(_) | Action::FollowBadge => {
+            app.handler.badge_action(app, action)
+        }
+        Action::FlipBanner => app.handler.flip_banner(app),
+        Action::ShareBanner => app.handler.share_banner(app),
         Action::StatsFilter(part, is_next) => {
             app.handler.handle_stats_filter(&mut *app, part, is_next)
         }

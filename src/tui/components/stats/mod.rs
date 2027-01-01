@@ -3,6 +3,7 @@
 //!
 //! It looks like the results: gray labels, plain values, and a single color for what is worth a look.
 
+mod badges;
 mod habits;
 mod keys;
 mod overview;
@@ -11,6 +12,7 @@ mod words;
 
 use crate::{
     actions::Action,
+    app::App,
     common::color::mix,
     config::ModeKind,
     input::InputContext,
@@ -64,7 +66,15 @@ fn layout(area: Rect) -> (Rect, Rect, Option<Rect>) {
 }
 
 /// Draw the report and return the row to keep free for its shortcuts.
-pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) -> Option<Rect> {
+pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) -> Option<Rect> {
+    let stats = app.stats.as_ref()?;
+    let show_report = match stats.page {
+        Page::Overview => overview::render,
+        Page::Keys => keys::render,
+        Page::Words => words::render,
+        Page::Habits => habits::render,
+        Page::Badges => return Some(badges::render(frame, app, theme, area)),
+    };
     let (header, content, hints) = layout(area);
     render_header(frame, stats, theme, header);
     if let Some(row) = hints {
@@ -82,12 +92,7 @@ pub fn render(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) -> Op
     } else if stats.page == Page::Keys && report.keys.is_empty() {
         "A few more tests, and your keys will be here"
     } else {
-        match stats.page {
-            Page::Overview => overview::render(frame, stats, theme, content),
-            Page::Keys => keys::render(frame, stats, theme, content),
-            Page::Words => words::render(frame, stats, theme, content),
-            Page::Habits => habits::render(frame, stats, theme, content),
-        }
+        show_report(frame, stats, theme, content);
         return hints;
     };
     let lines = wrap_text(message, content.width);
@@ -180,6 +185,7 @@ fn render_hints(frame: &mut Frame, theme: &Theme, area: Rect, page: Page) {
         .then(|| hint(&[Action::StatsKey(false), Action::StatsKey(true)], "key"))
         .filter(|hint| !hint.key.is_empty());
     let limit = end.saturating_sub(key.as_ref().map_or(0, |hint| hint.width() + GAP));
+    add(hint(&[Action::OpenBadges], "badges"), limit);
     for (part, label) in [
         (FilterPart::Range, "time"),
         (FilterPart::Length, "tests"),
@@ -433,11 +439,13 @@ mod tests {
     #[test]
     fn empty_reports_are_centered_on_the_screen() {
         let theme = Theme::fallback();
+        let mut app = App::new(&crate::config::Config::default());
+        app.stats = Some(Stats::default());
         for (width, height) in [(35, 8), (80, 24), (81, 25), (140, 50), (141, 51)] {
             let mut screen = Screen::new(width, height);
             let area = screen.area();
             screen.draw(|frame| {
-                render(frame, &Stats::default(), &theme, area);
+                render(frame, &app, &theme, area);
             });
             let mut lines = Vec::new();
             let content = layout(area).1;

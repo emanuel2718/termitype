@@ -1,5 +1,6 @@
 use crate::{
     actions::{self, Action},
+    badges::{Attempt, Awards, Badge, BadgeState, Collection, Miss},
     builders::lexicon_builder::Lexicon,
     common::script::strokes_per_char,
     config::{Config, Mode},
@@ -67,7 +68,11 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
 
     let mut input = Input::new();
     let mut app = App::new(config);
-    if config.cli.stats {
+    if let Some(badge) = config.cli.challenge {
+        app.start_challenge(badge)?;
+    } else if config.cli.badges {
+        app.handler.open_badges(&mut app)?;
+    } else if config.cli.stats {
         app.handler.handle_stats_toggle(&mut app)?;
     } else if config.cli.leaderboard {
         app.handler.handle_leaderboard_toggle(&mut app)?;
@@ -252,6 +257,7 @@ struct PendingResult {
     /// None if replays are turned off
     recording: Option<Recording>,
     settings: TestSettings,
+    attempt: Option<Attempt>,
     test_id: u64,
 }
 
@@ -279,6 +285,7 @@ pub struct App {
     pub leaderboard: Option<Leaderboard>,
     /// The stats are open if there are any
     pub stats: Option<Stats>,
+    pub badges: BadgeState,
     pub handler: AppHandler,
     pub lexicon: Lexicon,
     pub tracker: Tracker,
@@ -287,6 +294,8 @@ pub struct App {
     should_quit: bool,
     /// Something about the end, when there is no other place left for it
     farewell: Option<String>,
+    /// Preserve the eligibility of custom text while a challenge is active.
+    prior_text_seen: bool,
     /// The current test is not the first one with this text
     is_repeated: bool,
     /// How the last result compares to the ones before it. None if it does not count
@@ -330,6 +339,7 @@ impl App {
             modal: None,
             leaderboard: None,
             stats: None,
+            badges: BadgeState::default(),
             handler: AppHandler,
             tracker,
             lexicon,
@@ -338,6 +348,7 @@ impl App {
             should_quit: false,
             farewell: None,
             is_repeated: false,
+            prior_text_seen: false,
             record: None,
             is_practice: false,
             race: None,
@@ -530,6 +541,10 @@ impl App {
         };
         let streak = db.streak(known_streak);
         let history = db.history(settings);
+        match db.badges() {
+            Ok(book) => self.update_badges(book),
+            Err(err) => log_error!("DB: Could not read badges: {err}"),
+        }
         for err in [streak.as_ref().err(), history.as_ref().err()]
             .into_iter()
             .flatten()
@@ -662,7 +677,7 @@ impl App {
     }
 
     pub fn use_own_words(&mut self, words: String) -> Result<(), AppError> {
-        let is_new = self.config.own_words() != Some(&words);
+        let is_new = self.config.cli.words.as_ref() != Some(&words);
         self.config.use_own_words(words);
         self.restart()?;
         if is_new {
@@ -672,6 +687,129 @@ impl App {
         Ok(())
     }
 
+    /// Start a fresh challenge without editing the normal test setup, even on quit.
+    pub fn start_challenge(&mut self, badge: Badge) -> Result<(), AppError> {
+        if !self.config.can_save_results() {
+            notify_info!("enable saving to earn badges");
+            return Ok(());
+        }
+        if self.config.challenge.is_none() {
+            self.prior_text_seen =
+                self.config.has_own_words() && (self.is_repeated || !self.tracker.is_idle());
+        }
+        self.config.challenge = Some(badge);
+        self.badges.focus(badge);
+        self.stats = None;
+        self.is_repeated = false;
+        self.is_practice = false;
+        self.lexicon.regenerate(&self.config)?;
+        self.start_over();
+        Ok(())
+    }
+
+    /// Another session or a delayed save can finish the goal too. Explicit
+    /// challenges are independent and can still be tried as often as desired.
+    pub(crate) fn update_badges(&mut self, book: Collection) {
+        if self
+            .config
+            .badge_goal()
+            .is_some_and(|goal| book.earned(goal))
+        {
+            self.config.finish_badge_goal();
+        }
+        self.badges.collection = book;
+    }
+
+    /// Only announce a goal on a test that can advance it.
+    pub(crate) fn active_badge(&self) -> Option<Badge> {
+        if self.is_repeated
+            || self.is_practice
+            || !self.config.can_save_results()
+            || self.config.has_own_words()
+        {
+            return None;
+        }
+        self.badge_target()
+    }
+
+    fn badge_target(&self) -> Option<Badge> {
+        self.config
+            .challenge
+            .or(self.config.badge_goal())
+            .filter(|badge| badge.matches(&self.config, self.tracker.length()))
+    }
+
+    /// Save every improvement in the case. Only a first or closer near miss
+    /// earns a quiet hint outside a challenge or a followed goal.
+    pub(crate) fn badge_gap(&self) -> Option<(Badge, Miss)> {
+        let result = &self.badges.result;
+        if !result.unlocked.is_empty()
+            || !self.tracker.is_complete()
+            || self.is_practice
+            || self.is_saving_result()
+        {
+            return None;
+        }
+        let chosen = self.badge_target();
+        if let Some(attempt) = &result.attempt {
+            let badge = chosen.or_else(|| {
+                if self.config.should_hide_notifications() {
+                    return None;
+                }
+                result.improved.iter().copied().find(|&badge| {
+                    !self.badges.collection.earned(badge)
+                        && badge.gap(&attempt.evidence).is_close(badge)
+                })
+            })?;
+            let gap = badge.gap(&attempt.evidence);
+            if gap.earned() {
+                return None;
+            }
+            return Some((badge, Miss::Target(gap)));
+        }
+        let badge = chosen?;
+        let reason = if self.is_repeated {
+            "repeat"
+        } else if self.tracker.was_paused() {
+            "paused"
+        } else {
+            "not saved"
+        };
+        Some((badge, Miss::Ineligible(reason)))
+    }
+
+    pub fn visible_pins(&self) -> Vec<Badge> {
+        self.config.pins().visible(&self.badges.collection)
+    }
+
+    /// Before the first pin, this run's awards can be flipped and shared just
+    /// like the permanent banner. They never change the user's pin order.
+    pub(crate) fn banner_badges(&self) -> Vec<Badge> {
+        let mut pins = self.visible_pins();
+        if pins.is_empty() {
+            pins.extend(
+                self.badges
+                    .result
+                    .unlocked
+                    .iter()
+                    .copied()
+                    .filter(|&badge| self.badges.collection.earned(badge)),
+            );
+            // The highest award comes first in the announcement. Give it
+            // the featured middle slot on a full, unpinned banner.
+            if pins.len() == 3 {
+                pins.swap(0, 1);
+            }
+        }
+        pins
+    }
+
+    /// The middle of a full banner takes pride of place, otherwise the first pin.
+    pub fn featured_badge(&self) -> Option<Badge> {
+        let pins = self.visible_pins();
+        pins.get(usize::from(pins.len() == 3)).copied()
+    }
+
     pub fn redo(&mut self) -> Result<(), AppError> {
         self.is_repeated = true;
         self.start_over();
@@ -679,14 +817,13 @@ impl App {
     }
 
     pub fn restart(&mut self) -> Result<(), AppError> {
-        // NOTE: if we start a new test we want to clear the custom words flag as starting a new
-        //       test is designed to generate a completely new test. If the user want to keep
-        //       the custom words then a `Redo` is the option.
-        // if self.config.cli.words.is_some() {
-        //     self.config.cli.clear_custom_words_flag();
-        // }
-        // your own words are the same every time, so they only count until you have typed any of them
-        let has_seen_text = self.is_repeated || !self.tracker.is_idle();
+        // A challenge has its own text. Leaving it must neither spend nor renew
+        // the first attempt at somebody's custom passage.
+        let has_seen_text = if self.config.challenge.take().is_some() {
+            self.prior_text_seen
+        } else {
+            self.is_repeated || !self.tracker.is_idle()
+        };
         self.is_repeated = self.config.has_own_words() && has_seen_text;
         self.is_practice = false;
         self.lexicon.regenerate(&self.config)?;
@@ -702,6 +839,7 @@ impl App {
         };
         self.tracker.reset(self.lexicon.words.clone(), mode);
         self.record = None;
+        self.badges.result = Default::default();
         self.race = None;
         self.needs_race = true;
         self.test_id += 1;
@@ -740,7 +878,9 @@ impl App {
             notify_info!("not saved, repeated test");
             return;
         }
-        let result = Db::build_result(&self.config, &self.tracker);
+        let summary = self.tracker.summary();
+        let result = Db::result_from_summary(&self.config, &summary);
+        let attempt = Attempt::capture(&self.config, &summary);
         let recording = self
             .config
             .can_save_replays()
@@ -756,6 +896,7 @@ impl App {
         self.pending_results.push(PendingResult {
             result,
             recording,
+            attempt,
             settings: TestSettings::new(&self.config),
             test_id: self.test_id,
         });
@@ -775,7 +916,15 @@ impl App {
         let is_first_try = self.retry_at.take().is_none();
         for pending in std::mem::take(&mut self.pending_results) {
             match self.save(&pending, is_urgent.then_some(PATIENT_TIMEOUT)) {
-                Ok(record) => {
+                Ok((record, awards)) => {
+                    if let Some(awards) = awards {
+                        self.update_badges(awards.collection);
+                        if pending.test_id == self.test_id {
+                            self.badges.result.unlocked = awards.unlocked;
+                            self.badges.result.improved = awards.improved;
+                            self.badges.result.attempt = pending.attempt;
+                        }
+                    }
                     // the next race is against this one, if it was good enough
                     self.history = None;
                     if pending.test_id == self.test_id {
@@ -803,7 +952,7 @@ impl App {
         &mut self,
         pending: &PendingResult,
         timeout: Option<Duration>,
-    ) -> AppResult<Option<Record>> {
+    ) -> AppResult<(Option<Record>, Option<Awards>)> {
         let db = self.try_open_db(timeout)?;
         let wpm = pending.result.wpm;
         let record = match db.best_wpm(&pending.settings) {
@@ -811,8 +960,12 @@ impl App {
             Err(err) if err.is_busy() => return Err(err),
             Err(_) => None,
         };
-        db.save(pending.result.clone(), pending.recording.as_ref())?;
-        Ok(record)
+        let awards = db.save_run(
+            pending.result.clone(),
+            pending.recording.as_ref(),
+            pending.attempt.as_ref(),
+        )?;
+        Ok((record, awards))
     }
 
     fn is_too_short(&self) -> bool {
@@ -1428,6 +1581,399 @@ mod tests {
         let db = app.db.as_ref().unwrap();
         assert_eq!(db.stats().unwrap().tests.len(), 1);
         assert_eq!(db.replay_count(), 0);
+    }
+
+    fn badge_run(app: &mut App, count: usize) {
+        let seconds = app.tracker.mode.value() as u64;
+        let text = "word ".repeat(count / 5 + 100);
+        app.tracker
+            .reset(text.clone(), Mode::Time(seconds as usize));
+        for c in text.chars().take(count - 1) {
+            app.tracker.type_char(c).unwrap();
+        }
+        app.tracker.start_time = Some(Instant::now() - Duration::from_millis(seconds * 1000 - 500));
+        app.tracker
+            .type_char(text.chars().nth(count - 1).unwrap())
+            .unwrap();
+        app.tracker.start_time = Some(Instant::now() - Duration::from_secs(seconds));
+        assert!(app.tracker.check_completion());
+        assert_eq!(app.tracker.summary().counted_strokes, count);
+        app.collect_result();
+    }
+
+    #[test]
+    fn badge_challenge_restores_settings_and_only_rewards_saved_runs() {
+        let mut cfg = Config::default();
+        cfg.use_own_words("these words must still be here".into());
+        cfg.change_language("french".into());
+        cfg.toggle(&Setting::Symbols).unwrap();
+        cfg.toggle(&Setting::SaveReplays).unwrap();
+        let mut app = App::new(&cfg);
+        app.db = Some(Db::new_in_memory().unwrap());
+        app.start_challenge(Badge::OneK).unwrap();
+        assert!(Badge::OneK.matches(&app.config, app.tracker.length()));
+        assert_ne!(app.lexicon.words, cfg.own_words().unwrap());
+        badge_run(&mut app, 999);
+        assert!(app.save_pending_results());
+        assert!(!app.badges.collection.earned(Badge::OneK));
+        assert_eq!(app.record.unwrap().wpm, 200);
+        app.start_challenge(Badge::OneK).unwrap();
+        badge_run(&mut app, 1000);
+        assert!(app.save_pending_results());
+        assert_eq!(app.badges.result.unlocked, [Badge::OneK]);
+        assert_eq!(app.db.as_ref().unwrap().replay_count(), 0);
+        app.restart().unwrap();
+        assert_eq!(app.config.current_mode(), cfg.current_mode());
+        assert!(app.config.is_enabled(Setting::Symbols));
+        assert_eq!(app.lexicon.words, cfg.own_words().unwrap());
+        assert!(!app.is_repeated);
+        assert!(app.badges.result.unlocked.is_empty());
+        app.type_char('t');
+        app.start_challenge(Badge::Shift).unwrap();
+        assert!(Badge::Shift.matches(&app.config, app.tracker.length()));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, KeyCode::Down);
+        assert_eq!(app.active_badge(), Some(Badge::Shift));
+        app.restart().unwrap();
+        assert!(app.is_repeated);
+        app.start_challenge(Badge::Anchor).unwrap();
+        app.redo().unwrap();
+        badge_run(&mut app, 900);
+        assert!(!app.save_pending_results());
+        app.start_challenge(Badge::Anchor).unwrap();
+        app.config.toggle(&Setting::SaveResults).unwrap();
+        badge_run(&mut app, 900);
+        assert!(!app.save_pending_results());
+        assert!(!app.badges.collection.earned(Badge::Anchor));
+    }
+
+    #[test]
+    fn the_palette_can_start_each_badge_challenge_by_id() {
+        let mut app = App::new(&Config::default());
+        for badge in Badge::all() {
+            run_command(&mut app, &format!("challenge {}", badge.id()));
+            assert_eq!(app.active_badge(), Some(badge));
+            assert!(app.palette.is_none());
+            press(&mut app, KeyCode::Tab);
+            assert!(app.config.challenge.is_none());
+        }
+    }
+
+    #[test]
+    fn followed_quill_uses_the_passage_not_the_quote_length_setting() {
+        let mut cfg = Config::default();
+        cfg.change_mode(Mode::Quote(QuoteLength::Any)).unwrap();
+        cfg.change_language("french".into());
+        cfg.follow_badge(Some(Badge::Quill));
+        let mut app = App::new(&cfg);
+        for (n, active) in [(300, None), (301, Some(Badge::Quill))] {
+            app.tracker.reset("é".repeat(n), Mode::Words(1));
+            assert_eq!(app.active_badge(), active);
+        }
+        app.redo().unwrap();
+        assert_eq!(app.active_badge(), None);
+        app.start_challenge(Badge::Quill).unwrap();
+        assert_eq!(app.config.current_mode(), Mode::Quote(QuoteLength::Long));
+        assert_eq!(app.config.test_language(), "french");
+        assert_eq!(app.active_badge(), Some(Badge::Quill));
+        assert!(app.quote_source().is_some());
+    }
+
+    #[test]
+    fn from_trials_to_a_fresh_prompt_and_back_to_the_original_text() {
+        use KeyCode::{Char, Enter, Left, Tab, Up};
+        let mut app = app_with_db("keep this text");
+        app.config.change_language("french".into());
+        app.config.toggle(&Setting::SaveReplays).unwrap();
+        app.handler.open_badges(&mut app).unwrap();
+        press(&mut app, Up);
+        assert_eq!(app.badges.selected, Badge::Pulse);
+        press(&mut app, Left);
+        assert_eq!(app.badges.selected, Badge::Prompt);
+        press(&mut app, Char('f'));
+        press(&mut app, Enter);
+        assert_eq!(app.config.badge_goal(), Some(Badge::Prompt));
+        assert_eq!(app.active_badge(), Some(Badge::Prompt));
+        let text = app.lexicon.words.clone();
+        assert_eq!(text.len(), 300);
+        app.redo().unwrap();
+        finish(&mut app, &text);
+        assert!(!app.save_pending_results());
+        assert_eq!(
+            app.badge_gap(),
+            Some((Badge::Prompt, Miss::Ineligible("repeat")))
+        );
+        app.tracker.end_time = Some(Instant::now() - DEBOUNCE);
+        press(&mut app, Char('t'));
+        assert_ne!(app.lexicon.words, text);
+        let fresh = app.lexicon.words.clone();
+        finish(&mut app, &fresh);
+        assert!(app.save_pending_results());
+        assert_eq!(app.badges.result.unlocked, [Badge::Prompt]);
+        assert_eq!(app.config.badge_goal(), None);
+        assert_eq!(app.badges.collection.completed(), 0);
+        assert!(app.visible_pins().is_empty());
+        assert_eq!(app.banner_badges(), [Badge::Prompt]);
+        app.tracker.end_time = Some(Instant::now() - DEBOUNCE);
+        press(&mut app, Tab);
+        assert_eq!(app.lexicon.words, "keep this text");
+        assert!(!app.is_repeated);
+        app.start_challenge(Badge::Quill).unwrap();
+        assert_eq!(app.config.test_language(), "french");
+        assert!(app.quote_source().is_some());
+        app.start_challenge(Badge::Prompt).unwrap();
+        assert!(app.quote_source().is_none());
+        press(&mut app, Tab);
+        assert_eq!(app.lexicon.words, "keep this text");
+    }
+
+    #[test]
+    fn open_badges_inspects_the_near_miss_from_an_ordinary_test() {
+        let mut cfg = Config::default();
+        cfg.change_mode(Mode::Time(60)).unwrap();
+        let mut app = App::new(&cfg);
+        app.db = Some(Db::new_in_memory().unwrap());
+        badge_run(&mut app, 349);
+        assert!(app.save_pending_results());
+        assert!(app.badges.result.unlocked.is_empty());
+        assert_eq!(app.badge_gap().unwrap().0, Badge::Iris);
+        app.handler.open_badges(&mut app).unwrap();
+        assert_eq!(app.badges.selected, Badge::Iris);
+    }
+
+    #[test]
+    fn badge_hints_only_mark_improvements_and_chosen_targets() {
+        let mut cfg = Config::default();
+        cfg.change_mode(Mode::Time(15)).unwrap();
+        let mut app = App::new(&cfg);
+        app.db = Some(Db::new_in_memory().unwrap());
+        let run = |app: &mut App, count| {
+            badge_run(app, count);
+            assert!(app.save_pending_results());
+            app.badge_gap().map(|(badge, miss)| {
+                assert_eq!(badge, Badge::Bolt);
+                miss.describe()
+            })
+        };
+        for (count, expected) in [
+            (145, None),
+            (147, Some("3 strokes short")),
+            (147, None),
+            (146, None),
+            (148, Some("2 strokes short")),
+        ] {
+            app.restart().unwrap();
+            assert_eq!(run(&mut app, count).as_deref(), expected);
+        }
+        app.config.toggle(&Setting::ShowNotifications).unwrap();
+        app.restart().unwrap();
+        assert_eq!(run(&mut app, 149), None);
+        app.config.follow_badge(Some(Badge::Bolt));
+        app.restart().unwrap();
+        assert_eq!(run(&mut app, 106).as_deref(), Some("44 strokes short"));
+        app.restart().unwrap();
+        assert_eq!(run(&mut app, 156), None);
+        assert_eq!(app.config.badge_goal(), None);
+        assert_eq!(app.banner_badges(), [Badge::Bolt]);
+        assert!(app.visible_pins().is_empty());
+        app.handler.share_banner(&mut app).unwrap();
+        assert!(
+            app.badges
+                .result
+                .preview
+                .as_deref()
+                .unwrap()
+                .ends_with("Bolt  124.8 wpm · 15s en")
+        );
+
+        app.restart().unwrap();
+        assert_eq!(app.active_badge(), None);
+        assert!(app.banner_badges().is_empty());
+        assert_eq!(run(&mut app, 106), None);
+        app.start_challenge(Badge::Bolt).unwrap();
+        assert_eq!(app.active_badge(), Some(Badge::Bolt));
+        assert_eq!(run(&mut app, 106).as_deref(), Some("44 strokes short"));
+        assert_eq!(app.badges.collection.0[&Badge::Bolt].evidence.strokes, 156);
+    }
+
+    #[test]
+    fn unpinned_badges_can_be_flipped_and_shared_in_banner_order() {
+        use crate::variants::ResultsVariant;
+        use Badge::*;
+
+        let mut app = App::new(&Config::default());
+        app.db = Some(Db::new_in_memory().unwrap());
+        app.config.change_results_variant(ResultsVariant::Banner);
+        app.start_challenge(Bolt).unwrap();
+        badge_run(&mut app, 375);
+        assert!(app.save_pending_results());
+        assert_eq!(app.badges.result.unlocked, [Eclipse, Rocket, Bolt]);
+        assert_eq!(app.banner_badges(), [Rocket, Eclipse, Bolt]);
+        assert!(app.visible_pins().is_empty());
+        app.handler.flip_banner(&mut app).unwrap();
+        assert!(app.badges.result.flipped);
+        assert!(crate::share::describe_banner(&app).ends_with(
+            "Rocket  300.0 wpm · 15s en\nEclipse  300.0 wpm · 15s en\nBolt  300.0 wpm · 15s en"
+        ));
+        app.handler.open_badges(&mut app).unwrap();
+        assert_eq!(app.badges.selected, Eclipse);
+        app.config.set_pins("bolt".parse().unwrap());
+        assert_eq!(app.banner_badges(), [Bolt]);
+        assert!(!crate::share::describe_banner(&app).contains("Eclipse"));
+    }
+
+    #[test]
+    fn a_full_banner_only_changes_after_an_explicit_badge_replacement() {
+        use Badge::*;
+        use KeyCode::{Char, Down, Enter, Esc, Left, Right};
+        let mut app = App::new(&Config::default());
+        app.db = Some(Db::new_in_memory().unwrap());
+        app.start_challenge(OneK).unwrap();
+        badge_run(&mut app, 1000);
+        assert!(app.save_pending_results());
+        app.config.set_pins("1k,zero,iris".parse().unwrap());
+        app.start_challenge(Bolt).unwrap();
+        badge_run(&mut app, 150);
+        assert!(app.save_pending_results());
+        app.tracker.end_time = Some(Instant::now() - DEBOUNCE);
+        assert_eq!(app.visible_pins(), [OneK, Zero, Iris]);
+        assert_eq!(app.banner_badges(), [OneK, Zero, Iris]);
+        press(&mut app, Char('a'));
+        assert_eq!(app.badges.selected, Bolt);
+        for key in [Char('p'), Char('p'), Down, Char('f'), Left] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.badges.selected, Bolt);
+        assert_eq!(app.config.badge_goal(), None);
+        assert_eq!(app.badges.slot, Some(2));
+        press(&mut app, Esc);
+        assert!(app.badges.slot.is_none());
+        assert_eq!(app.visible_pins(), [OneK, Zero, Iris]);
+        for key in [Char('p'), Right, Enter] {
+            press(&mut app, key);
+        }
+        assert_eq!(app.visible_pins(), [OneK, Bolt, Iris]);
+        assert_eq!(app.featured_badge(), Some(Bolt));
+        assert!(app.tracker.is_complete());
+        press(&mut app, Esc);
+        assert!(app.stats.is_none());
+    }
+
+    #[test]
+    fn badge_case_to_banner_to_a_slower_run() {
+        use crate::{stats::Page, variants::ResultsVariant};
+        use KeyCode::{Char, Down, Enter, Esc, Tab};
+        let mut cfg = Config::default();
+        cfg.change_mode(Mode::Time(60)).unwrap();
+        let mut app = App::new(&cfg);
+        app.db = Some(Db::new_in_memory().unwrap());
+        let finish = |app: &mut App, count| {
+            badge_run(app, count);
+            assert!(app.save_pending_results());
+            // The last keystrokes of the test no longer debounce the results.
+            app.tracker.end_time = Some(Instant::now() - DEBOUNCE);
+        };
+
+        run_command(&mut app, "banner name");
+        for c in "Mo".chars() {
+            press(&mut app, Char(c));
+        }
+        press(&mut app, Enter);
+        assert_eq!(app.config.banner_name(), "Mo");
+        run_command(&mut app, "badges");
+        assert_eq!(app.stats.as_ref().unwrap().page, Page::Badges);
+        press(&mut app, Char(' '));
+        assert_eq!(app.badges.selected, Badge::OneK);
+        press(&mut app, Char('f'));
+        press(&mut app, Enter);
+        assert_eq!(app.active_badge(), Some(Badge::OneK));
+        assert!(app.stats.is_none());
+        finish(&mut app, 999);
+        assert!(app.badge_gap().is_none());
+        assert_eq!(app.banner_badges(), [Badge::Zero, Badge::Iris]);
+        assert_eq!(app.config.badge_goal(), Some(Badge::OneK));
+        let closest = &app.badges.collection.0[&Badge::OneK];
+        assert_eq!(
+            Badge::OneK.gap(&closest.evidence).describe(),
+            "1 stroke short"
+        );
+        press(&mut app, Char('t'));
+        assert!(app.tracker.is_idle());
+        finish(&mut app, 1000);
+        assert_eq!(app.badges.result.unlocked, [Badge::OneK]);
+        assert_eq!(app.config.badge_goal(), None);
+        assert!(app.visible_pins().is_empty());
+        press(&mut app, Char('a'));
+        press(&mut app, Char('p'));
+        press(&mut app, KeyCode::Right);
+        press(&mut app, Char('p'));
+        press(&mut app, Char('1'));
+        assert_eq!(app.visible_pins(), [Badge::Zero, Badge::OneK]);
+        assert_eq!(app.config.badge_goal(), None);
+        press(&mut app, KeyCode::Right);
+        assert_eq!(app.badges.selected, Badge::Rocket);
+        press(&mut app, KeyCode::Up);
+        press(&mut app, Down);
+        assert_eq!(app.badges.selected, Badge::Rocket);
+        assert_eq!(app.stats.as_ref().unwrap().page, Page::Badges);
+        press(&mut app, Esc);
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        press(&mut app, KeyCode::Right);
+        press(&mut app, Char('b'));
+        assert_eq!(app.stats.as_ref().unwrap().page, Page::Badges);
+        press(&mut app, Esc);
+        let report = app.stats.as_ref().unwrap();
+        assert_eq!(report.page, Page::Keys);
+        assert_eq!(report.tests.len(), 2);
+        press(&mut app, Esc);
+        press(&mut app, Char('b'));
+        assert_eq!(app.config.current_results_variant(), ResultsVariant::Banner);
+        press(&mut app, Char('f'));
+        assert!(app.badges.result.flipped);
+        press(&mut app, Tab);
+        assert!(!app.badges.result.flipped);
+        assert!(app.config.challenge.is_none());
+        finish(&mut app, 640);
+        assert_eq!(app.badge_gap(), None);
+        assert!(app.badges.result.unlocked.is_empty());
+        assert_eq!(app.badges.collection.0[&Badge::OneK].evidence.strokes, 1000);
+        assert_eq!(app.record.unwrap().wpm, 128);
+        assert_eq!(app.record.unwrap().previous, Some(200));
+
+        // No personal info, unrelated records, test text or local dates.
+        press(&mut app, Char('s'));
+        let expected = "termitype · local records\nMo\nnow  128 wpm · 100% accuracy\nZero  199.8 wpm · 60s en\n1K  200.0 wpm · 60s en";
+        assert_eq!(app.badges.result.preview.as_deref(), Some(expected));
+        app.config.set_banner_name("Different".into());
+        assert_eq!(app.badges.result.preview.as_deref(), Some(expected));
+        press(&mut app, Esc);
+        assert!(app.badges.result.preview.is_none() && !app.menu.is_open());
+    }
+
+    #[test]
+    fn delayed_badge_save_after_tab_has_no_late_reveal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = App::new(&Config::default());
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        app.config.follow_badge(Some(Badge::Anchor));
+        app.start_challenge(Badge::Anchor).unwrap();
+        badge_run(&mut app, 900);
+        assert!(app.save_pending_results());
+        assert!(app.is_saving_result());
+        assert!(!app.badges.collection.earned(Badge::Anchor));
+        assert_eq!(app.config.badge_goal(), Some(Badge::Anchor));
+        app.restart().unwrap();
+        other.execute_batch("ROLLBACK").unwrap();
+        app.retry_at = Some(Instant::now());
+        assert!(app.save_pending_results());
+        assert!(app.badges.collection.earned(Badge::Anchor));
+        assert_eq!(app.config.badge_goal(), None);
+        assert!(app.badges.result.unlocked.is_empty());
+        assert!(app.badges.result.attempt.is_none());
+        assert_eq!(app.db.as_ref().unwrap().stats().unwrap().tests.len(), 1);
     }
 
     #[test]

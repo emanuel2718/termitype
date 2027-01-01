@@ -38,7 +38,10 @@ impl QuoteLength {
 
     /// The same limits as in Monkeytype, where there is one more for what is longer than 600
     fn includes(self, text: &str) -> bool {
-        let chars = text.chars().count();
+        self.includes_chars(text.chars().count())
+    }
+
+    pub(crate) fn includes_chars(self, chars: usize) -> bool {
         match self {
             Self::Any => true,
             Self::Short => chars <= 100,

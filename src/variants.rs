@@ -209,6 +209,8 @@ pub enum ResultsVariant {
     Graph,
     /// Neofetch-style display.
     Neofetch,
+    /// This test and up to three personal badges.
+    Banner,
 }
 
 impl std::str::FromStr for ResultsVariant {
@@ -218,6 +220,7 @@ impl std::str::FromStr for ResultsVariant {
         match s.to_lowercase().as_str() {
             "graph" => Ok(Self::Graph),
             "neofetch" => Ok(Self::Neofetch),
+            "banner" => Ok(Self::Banner),
             "minimal" => Ok(Self::Minimal),
             _ => Err(Error),
         }
@@ -225,7 +228,7 @@ impl std::str::FromStr for ResultsVariant {
 }
 
 impl ResultsVariant {
-    pub const ALL: &'static [Self] = &[Self::Graph, Self::Neofetch, Self::Minimal];
+    pub const ALL: &'static [Self] = &[Self::Graph, Self::Neofetch, Self::Minimal, Self::Banner];
     pub const NAME: &'static str = "results";
 
     pub fn all() -> &'static [Self] {
@@ -240,6 +243,7 @@ impl ResultsVariant {
         match self {
             Self::Graph => "graph",
             Self::Neofetch => "neofetch",
+            Self::Banner => "banner",
             Self::Minimal => "minimal",
         }
     }
@@ -248,6 +252,7 @@ impl ResultsVariant {
         match self {
             Self::Graph => "Graph",
             Self::Neofetch => "Neofetch",
+            Self::Banner => "Banner",
             Self::Minimal => "Minimal",
         }
     }
@@ -299,6 +304,6 @@ mod tests {
     fn test_all_variants() {
         assert_eq!(CursorVariant::all().len(), 6);
         assert_eq!(PickerVariant::all().len(), 4);
-        assert_eq!(ResultsVariant::all().len(), 3);
+        assert_eq!(ResultsVariant::all().len(), 4);
     }
 }

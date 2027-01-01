@@ -25,17 +25,39 @@ fn group_width(hints: &[&Hint]) -> u16 {
 }
 
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
+    if app.badges.result.preview.is_some() {
+        let copy = Hint::new(Completed, &[Action::CopyResult], "copy banner");
+        let cancel = Hint::new(Completed, &[Action::MenuOpen(MenuContext::Root)], "cancel");
+        crate::tui::helpers::render_hints(
+            frame,
+            area,
+            theme.shortcut(),
+            theme.sub(),
+            &[copy, cancel],
+        );
+        return;
+    }
     let done = app.tracker.is_complete();
     let context = if done { Completed } else { Idle };
-    let own = !done && app.config.has_own_words();
+    let own = !done && app.config.cli.words.is_some();
     let next = Hint::new(
         context,
         &[Action::Restart],
-        if own { "redo" } else { "next" },
+        if app.config.challenge.is_some() {
+            "back"
+        } else if own {
+            "redo"
+        } else {
+            "next"
+        },
     );
     let menu = Hint::new(context, &[Action::MenuOpen(MenuContext::Root)], "menu");
     let mut commands = Hint::new(context, &[Action::CommandPaletteOpen], "commands");
-    let repeat = Hint::new(Completed, &[Action::Redo], "repeat");
+    let repeat = if app.config.challenge.is_some() {
+        Hint::new(Completed, &[Action::Challenge], "retry")
+    } else {
+        Hint::new(Completed, &[Action::Redo], "repeat")
+    };
     let practice = Hint::new(Completed, &[Action::PracticeMissedWords], "practice");
 
     // Use the same label before and after a test so both navigation keys stay put.

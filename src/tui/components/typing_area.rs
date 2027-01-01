@@ -6,6 +6,7 @@
 use super::{mode_bar, race_track};
 use crate::{
     app::App,
+    badges::Badge,
     common::color::mix,
     config::Mode,
     constants::DEFAULT_LINE_COUNT,
@@ -57,6 +58,13 @@ struct Progress {
     wpm: f64,
     standing: Option<(i64, usize)>,
     clipped: bool,
+    trial: Option<LiveTrial>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum LiveTrial {
+    Split(usize, i64),
+    Elapsed(u64),
 }
 
 impl Progress {
@@ -69,6 +77,14 @@ impl Progress {
                 Mode::Words(_) | Mode::Quote(_) => tracker.completed_words(),
             },
             wpm: tracker.wpm(),
+            trial: match app.active_badge() {
+                Some(Badge::Pulse) => {
+                    let (number, gain) = tracker.current_split();
+                    Some(LiveTrial::Split(number, gain))
+                }
+                Some(Badge::Prompt) => Some(LiveTrial::Elapsed(tracker.elapsed_time().as_secs())),
+                _ => None,
+            },
             standing: app.race.as_ref().map(|race| race.summary),
             clipped: app
                 .race
@@ -508,11 +524,26 @@ fn render_header(
 /// What this test is going to be about
 fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area: Rect) -> u16 {
     let ink = Ink::new(theme.sub());
+    let goal = app.active_badge();
     let end = match app.quote_source() {
         Some(source) => {
+            let start = if goal == Some(Badge::Quill) {
+                let label = if area.width >= 22 {
+                    "Quill · 90 wpm · exact"
+                } else {
+                    "Quill · 90 wpm"
+                };
+                let end = put_str(canvas, area.x, area, label, Ink::new(theme.main()));
+                if end + 15 > area.right() {
+                    return end;
+                }
+                end + 3
+            } else {
+                area.x
+            };
             // it is a sentence like the text below, so it must not look like the start of it
             let ink = Ink::new(mix(theme.sub(), theme.bg(), 0.35));
-            let x = put_str(canvas, area.x, area, "from ", ink);
+            let x = put_str(canvas, start, area, "from ", ink);
             // Prefer the title to a cut-off author. Mark a title that still doesn't fit.
             let room = usize::from(area.right() - x);
             let caption = if source.width() <= room {
@@ -532,13 +563,36 @@ fn render_announcement(canvas: &mut impl Canvas, app: &App, theme: &Theme, area:
             }
         }
         None if app.is_practice() => put_str(canvas, area.x, area, "missed words", ink),
-        None => put_str(
-            canvas,
-            area.x,
-            area,
-            &app.config.test_language().to_lowercase(),
-            ink,
-        ),
+        None => {
+            let language = app.config.test_language().to_lowercase();
+            if let Some(badge) = goal {
+                let full = format!("{} · {}", badge.name(), badge.rule());
+                let short = format!("{} · {}", badge.name(), badge.short_rule());
+                let tiny = match badge {
+                    Badge::Pulse => "Pulse 100 each 10s",
+                    Badge::Seal => "Seal 100 wpm 1 pass",
+                    Badge::Prompt => "Prompt 45s exact",
+                    _ => badge.name(),
+                };
+                // Keep a trial's target visible when the mode shares this row.
+                let show_language = badge != Badge::Prompt
+                    && (!badge.is_trial()
+                        || language.width() + 3 + short.width() <= usize::from(area.width));
+                let start = if show_language {
+                    put_str(canvas, area.x, area, &language, ink) + 3
+                } else {
+                    area.x
+                };
+                let room = usize::from(area.right().saturating_sub(start));
+                let label = [full.as_str(), short.as_str(), tiny, badge.name()]
+                    .into_iter()
+                    .find(|s| s.width() <= room)
+                    .unwrap_or_default();
+                put_str(canvas, start, area, label, Ink::new(theme.main()))
+            } else {
+                put_str(canvas, area.x, area, &language, ink)
+            }
+        }
     };
     let opponent = app.config.current_opponent().full_name();
     let name = match &app.race {
@@ -570,6 +624,7 @@ fn render_progress(
         wpm,
         standing,
         clipped,
+        trial,
     } = progress;
     let mut text = [0; 64];
     let mut rest = &mut text[..];
@@ -599,6 +654,29 @@ fn render_progress(
         let length = 64 - rest.len();
         let wpm = str::from_utf8(&text[..length]).unwrap_or_default();
         put_str(canvas, x, area, wpm, Ink::new(theme.sub()))
+    };
+    // Keep ordinary typing quiet, and leave room for an active race.
+    let x = if let Some(trial) = trial {
+        let mut rest = &mut text[..];
+        let _ = match trial {
+            LiveTrial::Split(index, gain) => write!(rest, "  split {index}/3  {gain:>3}/100"),
+            LiveTrial::Elapsed(seconds) => write!(rest, "  {seconds:>2}s / 45s"),
+        };
+        let length = 64 - rest.len();
+        let reserve = if standing.is_some() { 12 } else { 0 };
+        if x + length as u16 + reserve <= area.right() {
+            put_str(
+                canvas,
+                x,
+                area,
+                str::from_utf8(&text[..length]).unwrap_or_default(),
+                Ink::new(theme.sub()),
+            )
+        } else {
+            x
+        }
+    } else {
+        x
     };
     let (Some(race), Some((lead, place))) = (&app.race, standing) else {
         return x;

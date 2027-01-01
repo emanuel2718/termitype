@@ -22,6 +22,7 @@ pub mod actions;
 pub mod app;
 pub mod ascii;
 pub mod assets;
+pub mod badges;
 pub mod builders;
 pub mod cli;
 pub mod common;
@@ -99,6 +100,9 @@ pub fn start() -> anyhow::Result<()> {
     }
 
     let (config, keys, problems) = Config::new(args)?;
+    if config.cli.challenge.is_some() && !config.can_save_results() {
+        anyhow::bail!("A badge challenge needs saving. Use --save to enable it for this session.");
+    }
     keymap::init(&keys);
     // it stays there after the app is gone
     for problem in &problems {
@@ -139,9 +143,11 @@ fn parse_args() -> Cli {
 /// Nobody gets the results back, so this is not for those who only wanted other settings
 fn confirm_reset() -> anyhow::Result<bool> {
     if !io::stdin().is_terminal() {
-        anyhow::bail!("`--reset` deletes all of your results. Add `--yes` if that is fine");
+        anyhow::bail!(
+            "`--reset` deletes all of your results and badges. Add `--yes` if that is fine"
+        );
     }
-    print!("This deletes all of your results, replays and settings. Go on? [y/N] ");
+    print!("This deletes all of your results, badges, replays and settings. Go on? [y/N] ");
     io::stdout().flush()?;
     let mut answer = String::new();
     io::stdin().read_line(&mut answer)?;
@@ -153,7 +159,7 @@ fn describe_reset(results: usize, backup: Option<&Path>) -> String {
         1 => "1 result".to_string(),
         count => format!("{count} results"),
     };
-    let mut text = format!("Deleted {results}, all replays and the settings.");
+    let mut text = format!("Deleted {results}, all badges, replays and the settings.");
     if let Some(path) = backup {
         text.push_str(&format!(" The old settings are in {}", path.display()));
     }

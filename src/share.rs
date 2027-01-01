@@ -1,6 +1,9 @@
 //! Results as text, to show them to others
 
-use crate::{app::App, race::ordinal, tracker::whole_wpm, tui::components::results::describe_test};
+use crate::{
+    app::App, badges::Trial, race::ordinal, tracker::whole_wpm,
+    tui::components::results::describe_test,
+};
 use std::{
     env,
     io::{self, Write, stdout},
@@ -35,6 +38,40 @@ pub fn describe_result(app: &App) -> String {
         text.push_str(&bars(&speeds, MAX_BARS));
     }
     text
+}
+
+/// Exactly what the copy preview shows. Do not use the Neofetch header, a
+/// system name, private text, or records outside the displayed banner.
+pub fn describe_banner(app: &App) -> String {
+    let mut lines = vec![
+        "termitype · local records".to_string(),
+        app.config.banner_name().to_string(),
+        format!(
+            "now  {} wpm · {:.0}% accuracy",
+            whole_wpm(app.tracker.wpm()),
+            (app.tracker.accuracy() * 100.0).floor()
+        ),
+    ];
+    for badge in app.banner_badges() {
+        let run = &app.badges.collection.0[&badge].evidence;
+        let mode = match &run.trial {
+            Some(Trial::Pulse { .. }) => run.split_label("/").unwrap(),
+            Some(Trial::Seal { .. }) => "50w en".to_owned(),
+            Some(Trial::Quill { language, .. }) => format!("long {language}"),
+            Some(trial @ Trial::Prompt { .. }) => trial.clock(),
+            None => format!(
+                "{} {}",
+                badge.test_label(),
+                if badge.punctuation() { "en+p" } else { "en" }
+            ),
+        };
+        lines.push(format!(
+            "{}  {:.1} wpm · {mode}",
+            badge.name(),
+            run.speed(badge),
+        ));
+    }
+    lines.join("\n")
 }
 
 /// A tiny chart of the values, or of averages of them if there are too many

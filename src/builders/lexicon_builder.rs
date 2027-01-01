@@ -205,7 +205,10 @@ impl LexiconBuilder {
     /// Generates the lexicon used in the typing test.
     pub fn generate_test(&mut self, config: &Config) -> Result<String, AppError> {
         let previous_quote = self.quote.take();
-        if let Some(custom_words) = &config.cli.words {
+        if config.challenge == Some(crate::badges::Badge::Prompt) {
+            return Ok(super::prompt::generate(&mut self.rng));
+        }
+        if let Some(custom_words) = config.own_words() {
             // every word takes one space to get to the next one, however the text was formatted
             let words: Vec<&str> = custom_words.split_whitespace().collect();
             return Ok(words.join(" "));

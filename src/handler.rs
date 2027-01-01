@@ -1,5 +1,5 @@
 use crate::{
-    actions::{self},
+    actions::{self, Action},
     app::App,
     ascii,
     config::{self, Mode, ModeKind, Setting},
@@ -13,7 +13,7 @@ use crate::{
     quotes::QuoteLength,
     race::Opponent,
     share::{self, copy_to_clipboard},
-    stats::FilterPart,
+    stats::{FilterPart, Page, Stats},
     theme,
     variants::{CursorVariant, PickerVariant, ResultsVariant},
 };
@@ -138,6 +138,10 @@ impl AppHandler {
     }
 
     pub fn handle_menu_open(self, app: &mut App, ctx: MenuContext) -> Result<(), AppError> {
+        if app.badges.result.preview.is_some() && ctx == MenuContext::Root {
+            app.badges.result.preview = None;
+            return Ok(());
+        }
         app.menu.open(ctx, &app.config)?;
         app.try_preview()?;
         Self::update_pause(app);
@@ -155,6 +159,11 @@ impl AppHandler {
     pub fn handle_menu_toggle(self, app: &mut App) -> Result<(), AppError> {
         if app.palette.is_some() {
             return self.handle_palette_close(app);
+        }
+        // The reports and the case take over the entire screen. Never open
+        // the menu behind them or confirm a pending pin on the way out.
+        if app.stats.take().is_some() {
+            app.badges.slot = None;
         }
         if app.menu.is_open() {
             return AppHandler.handle_menu_close(app);
@@ -282,6 +291,10 @@ impl AppHandler {
             (ModalContext::CustomLineCount, Some(count)) => {
                 self.handle_set_line_count(app, count as u8)
             }
+            (ModalContext::BannerName, _) => {
+                app.config.set_banner_name(text.trim().to_string());
+                Ok(())
+            }
             (ModalContext::OwnWords, _) if !text.is_empty() => app.use_own_words(text),
             (ModalContext::DeleteReplays, _) => {
                 app.delete_replays();
@@ -299,11 +312,7 @@ impl AppHandler {
 
     /// A test waits as long as something covers it
     fn update_pause(app: &mut App) {
-        let is_covered = app.menu.is_open()
-            || app.palette.is_some()
-            || app.modal.is_some()
-            || app.stats.is_some()
-            || app.leaderboard.is_some();
+        let is_covered = app.is_anything_open();
         if is_covered != app.tracker.is_paused() {
             app.tracker.toggle_pause();
         }
@@ -337,6 +346,8 @@ impl AppHandler {
     }
 
     pub fn handle_set_result(self, app: &mut App, variant: ResultsVariant) -> Result<(), AppError> {
+        app.badges.result.flipped = false;
+        app.badges.result.preview = None;
         app.config.change_results_variant(variant);
         Ok(())
     }
@@ -374,6 +385,8 @@ impl AppHandler {
     fn explain_text(app: &App) {
         if app.config.has_own_words() {
             notify_info!("your words stay as they are, this is for other tests");
+        } else if app.config.challenge == Some(crate::badges::Badge::Prompt) {
+            notify_info!("Prompt keeps the same mix of numbers and symbols");
         } else if !app.config.makes_up_text() {
             notify_info!("quotes stay as they are, this is for other tests");
         }
@@ -410,7 +423,9 @@ impl AppHandler {
 
     /// A key that is so easy to press must not replace a text that nobody can bring back
     fn has_own_words(app: &App) -> bool {
-        let has_own_words = app.config.has_own_words();
+        // A challenge temporarily hides the custom text. The arrows must
+        // still protect it until the user deliberately chooses a new test.
+        let has_own_words = app.config.cli.words.is_some();
         if has_own_words {
             notify_info!("your words stay, the menu has other tests");
         }
@@ -432,7 +447,7 @@ impl AppHandler {
         // NOTE(ema): this feels a little bit to "side-effecty", but selecting an ascii art without
         // having the `ResultsVariant::Neofetch` as the current variant feels pointless, so yeah.
         if app.config.current_results_variant() != ResultsVariant::Neofetch {
-            app.config.change_results_variant(ResultsVariant::Neofetch);
+            self.handle_set_result(app, ResultsVariant::Neofetch)?;
         }
         app.config.change_ascii_art(art);
         Ok(())
@@ -444,11 +459,7 @@ impl AppHandler {
     }
 
     pub fn handle_cycle_result(self, app: &mut App, is_forward: bool) -> Result<(), AppError> {
-        let all = [
-            ResultsVariant::Graph,
-            ResultsVariant::Neofetch,
-            ResultsVariant::Minimal,
-        ];
+        let all = ResultsVariant::ALL;
         let current = app.config.current_results_variant();
         let current = all.iter().position(|variant| *variant == current);
         let step = if is_forward { 1 } else { all.len() - 1 };
@@ -461,8 +472,12 @@ impl AppHandler {
             notify_info!("no result to copy yet");
             return Ok(());
         }
-        if copy_to_clipboard(&share::describe_result(app))? {
-            notify_info!("result copied");
+        let (text, message) = match app.badges.result.preview.take() {
+            Some(text) => (text, "banner copied"),
+            None => (share::describe_result(app), "result copied"),
+        };
+        if copy_to_clipboard(&text)? {
+            notify_info!(message);
         } else {
             notify_info!("asked the terminal to copy it");
         }
@@ -476,23 +491,139 @@ impl AppHandler {
         if app.modal.is_some() {
             return Ok(());
         }
-        // the leaderboard leads to the stats, as they do to the leaderboard
-        app.leaderboard = None;
-        let stats = app.open_db().map(|db| db.stats());
-        match stats {
-            Some(Ok(stats)) => {
-                app.stats = Some(stats);
-                Self::update_pause(app);
-            }
-            Some(Err(err)) => log_error!("DB: Failed to read the stats: {err}"),
-            None => {}
+        self.open_stats(app, Page::Overview);
+        Ok(())
+    }
+
+    fn open_stats(self, app: &mut App, page: Page) {
+        let Some(db) = app.open_db() else { return };
+        let mut stats = if page == Page::Badges {
+            // Opening the case directly needs no history or replay analysis.
+            Stats::default()
+        } else {
+            let Ok(stats) = db
+                .stats()
+                .inspect_err(|err| log_error!("DB: Failed to read the stats: {err}"))
+            else {
+                return;
+            };
+            stats
+        };
+        stats.page = page;
+        match db.badges() {
+            Ok(book) => app.update_badges(book),
+            Err(err) => log_error!("DB: Could not read badges: {err}"),
         }
+        app.leaderboard = None;
+        app.stats = Some(stats);
+        Self::update_pause(app);
+    }
+
+    pub fn open_badges(self, app: &mut App) -> Result<(), AppError> {
+        if app.modal.is_some() {
+            return Ok(());
+        }
+        if let Some(stats) = &mut app.stats {
+            if stats.page == Page::Badges {
+                return self.handle_stats_close(app);
+            }
+            stats.before_case = Some(stats.page);
+            stats.page = Page::Badges;
+        } else {
+            self.open_stats(app, Page::Badges);
+        }
+        app.badges.result.preview = None;
+        let focus = app
+            .badges
+            .result
+            .unlocked
+            .first()
+            .copied()
+            .or(app.config.challenge)
+            .or_else(|| app.badge_gap().map(|(badge, _)| badge))
+            .or(app.config.badge_goal())
+            .unwrap_or(app.badges.selected);
+        app.badges.focus(focus);
+        Ok(())
+    }
+
+    pub fn badge_action(self, app: &mut App, action: Action) -> Result<(), AppError> {
+        if !app.stats.as_ref().is_some_and(|s| s.page == Page::Badges) {
+            if app.stats.is_none()
+                && action == Action::Challenge
+                && app.tracker.is_complete()
+                && let Some(badge) = app.config.challenge
+            {
+                return app.start_challenge(badge);
+            }
+            return Ok(());
+        }
+        let chosen = app.badges.selected;
+        let action = match (action, app.badges.slot) {
+            // Only Enter or an explicit slot can commit a replacement. In
+            // particular, holding the pin key cannot overwrite the first pin.
+            (Action::Challenge, Some(i)) => Action::PinBadge(Some(i)),
+            (Action::PinBadge(Some(i)), _) => Action::PinBadge(Some(i)),
+            (_, Some(_)) => return Ok(()),
+            (other, None) => other,
+        };
+        match action {
+            Action::Challenge => return app.start_challenge(chosen),
+            Action::BadgeGroup => app.badges.select_row(true),
+            Action::FollowBadge if !app.badges.collection.earned(chosen) => {
+                let follow = (app.config.badge_goal() != Some(chosen)).then_some(chosen);
+                app.config.follow_badge(follow);
+            }
+            Action::PinBadge(slot) => {
+                let pins = app.visible_pins();
+                if slot.is_none()
+                    && pins.len() == 3
+                    && !pins.contains(&chosen)
+                    && app.badges.collection.earned(chosen)
+                {
+                    app.badges.slot = Some(0);
+                    return Ok(());
+                }
+                app.badges.slot = None;
+                match app
+                    .config
+                    .pins()
+                    .change(chosen, slot, &app.badges.collection)
+                {
+                    Ok(pins) => app.config.set_pins(pins),
+                    Err(reason) => notify_info!(reason),
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    pub fn flip_banner(self, app: &mut App) -> Result<(), AppError> {
+        if app.config.current_results_variant() == ResultsVariant::Banner
+            && !app.banner_badges().is_empty()
+        {
+            app.badges.result.preview = None;
+            app.badges.result.flipped = !app.badges.result.flipped;
+        }
+        Ok(())
+    }
+
+    pub fn share_banner(self, app: &mut App) -> Result<(), AppError> {
+        if !app.tracker.is_complete() {
+            return Ok(());
+        }
+        app.badges.result.preview = Some(share::describe_banner(app));
         Ok(())
     }
 
     pub fn handle_stats_page(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
         if let Some(stats) = &mut app.stats {
-            stats.change_page(is_next);
+            if stats.page == Page::Badges {
+                app.badges.select(is_next);
+            } else {
+                stats.change_page(is_next);
+            }
         }
         Ok(())
     }
@@ -511,7 +642,11 @@ impl AppHandler {
 
     pub fn handle_stats_key(self, app: &mut App, is_next: bool) -> Result<(), AppError> {
         if let Some(stats) = &mut app.stats {
-            stats.change_key(is_next);
+            if stats.page == Page::Badges {
+                app.badges.select_row(is_next);
+            } else {
+                stats.change_key(is_next);
+            }
         }
         Ok(())
     }
@@ -524,6 +659,17 @@ impl AppHandler {
     }
 
     pub fn handle_stats_close(self, app: &mut App) -> Result<(), AppError> {
+        if let Some(stats) = app.stats.as_mut()
+            && stats.page == Page::Badges
+        {
+            if app.badges.slot.take().is_some() {
+                return Ok(());
+            }
+            if let Some(page) = stats.before_case.take() {
+                stats.page = page;
+                return Ok(());
+            }
+        }
         app.stats = None;
         Self::update_pause(app);
         Ok(())
@@ -578,6 +724,7 @@ impl AppHandler {
         }
         // the stats lead to the leaderboard
         app.stats = None;
+        app.badges.slot = None;
 
         if app.leaderboard.take().is_some() {
             Self::update_pause(app);

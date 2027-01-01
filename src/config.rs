@@ -1,5 +1,6 @@
 use crate::{
     ascii,
+    badges::{Badge, Pins},
     builders::lexicon_builder::LexiconBuilder,
     cli::Cli,
     common::script::typing_text,
@@ -31,6 +32,7 @@ pub enum Setting {
     LiveWPM,
     ShowNotifications,
     ShowHostname,
+    ShowBadges,
     SaveResults,
     SaveReplays,
     Animations,
@@ -54,6 +56,7 @@ impl Setting {
             Setting::LiveWPM => "live_wpm",
             Setting::ShowNotifications => "notifications",
             Setting::ShowHostname => "hostname",
+            Setting::ShowBadges => "show_badges",
             Setting::SaveResults => "save_results",
             Setting::SaveReplays => "save_replays",
             Setting::Animations => "animations",
@@ -336,6 +339,14 @@ pub struct ConfigState {
     #[serde(default)]
     pub hide_hostname: bool,
     #[serde(default)]
+    pub hide_badges: bool,
+    #[serde(default)]
+    pub badge_pins: Pins,
+    #[serde(default)]
+    pub badge_goal: Option<Badge>,
+    #[serde(default)]
+    pub banner_name: String,
+    #[serde(default)]
     pub no_save: bool,
     #[serde(default)]
     pub no_replays: bool,
@@ -415,6 +426,10 @@ impl Default for ConfigState {
             hide_live_wpm: false,
             hide_notifications: false,
             hide_hostname: true,
+            hide_badges: false,
+            badge_pins: Pins::default(),
+            badge_goal: None,
+            banner_name: String::new(),
             no_save: false,
             no_replays: false,
             knows_replays: false,
@@ -494,6 +509,8 @@ pub struct Config {
     persistence: Persistence,
     /// As long as there are words from the command line. It is not what the next session starts with
     own_words_mode: Option<Mode>,
+    /// Overlay for one fresh test. Never writes the challenge's test settings to disk.
+    pub(crate) challenge: Option<Badge>,
 }
 
 /// In the file of `persistence`: where the settings used to be, and what is still there
@@ -532,6 +549,7 @@ impl Config {
         let mut config = Self {
             cli: cli.clone(),
             own_words_mode: None,
+            challenge: None,
             state: settings.state,
             file,
             changed: BTreeSet::new(),
@@ -607,6 +625,16 @@ impl Config {
             self.state.lines = lines;
         }
 
+        if let Some(pins) = cli.badge_pins {
+            self.state.badge_pins = pins;
+        }
+        if let Some(name) = cli.banner_name {
+            self.state.banner_name = name;
+        }
+        if let Some(Ok(goal)) = cli.badge_goal.as_deref().map(crate::badges::goal) {
+            self.state.badge_goal = goal;
+        }
+
         // neither of the two means that it stays as it is in the file
         let state = &mut self.state;
         for (value, is_true, is_false) in [
@@ -632,6 +660,7 @@ impl Config {
                 cli.hide_hostname,
                 cli.show_hostname,
             ),
+            (&mut state.hide_badges, cli.hide_badges, cli.show_badges),
             (&mut state.hide_animations, false, cli.animations),
             (&mut state.no_save, false, cli.save),
             (&mut state.no_replays, false, cli.replays),
@@ -651,16 +680,22 @@ impl Config {
     }
 
     pub fn current_mode(&self) -> Mode {
+        if let Some(badge) = self.challenge {
+            return badge.mode();
+        }
         self.own_words_mode.unwrap_or(self.state.mode())
     }
 
     /// Whether the text of the test is from the user
     pub const fn has_own_words(&self) -> bool {
-        self.cli.words.is_some()
+        self.challenge.is_none() && self.cli.words.is_some()
     }
 
     pub fn own_words(&self) -> Option<&str> {
-        self.cli.words.as_deref()
+        self.cli
+            .words
+            .as_deref()
+            .filter(|_| self.challenge.is_none())
     }
 
     /// They are the text of all tests until another kind of test is chosen, and never saved
@@ -683,14 +718,62 @@ impl Config {
         Ok(backup)
     }
 
-    pub fn current_language(&self) -> String {
-        if self.has_own_words() {
-            CUSTOM_LANGUAGE.to_string()
+    pub fn pins(&self) -> &Pins {
+        &self.state.badge_pins
+    }
+
+    pub fn set_pins(&mut self, pins: Pins) {
+        self.state.badge_pins = pins;
+        self.changed.insert("badge_pins");
+    }
+
+    pub fn badge_goal(&self) -> Option<Badge> {
+        self.state.badge_goal
+    }
+
+    pub fn follow_badge(&mut self, goal: Option<Badge>) {
+        self.state.badge_goal = goal;
+        self.changed.insert("badge_goal");
+    }
+
+    /// A session-only --badge-goal must not clear a different goal on disk.
+    pub(crate) fn finish_badge_goal(&mut self) {
+        self.state.badge_goal = None;
+        if self.cli.badge_goal.is_none() {
+            self.changed.insert("badge_goal");
+        }
+    }
+
+    pub fn banner_name(&self) -> &str {
+        if self.state.banner_name.is_empty() {
+            "typist"
         } else {
-            self.state
-                .language
-                .clone()
-                .unwrap_or_else(|| DEFAULT_LANGUAGE.to_string())
+            &self.state.banner_name
+        }
+    }
+
+    pub(crate) fn chosen_banner_name(&self) -> &str {
+        &self.state.banner_name
+    }
+
+    pub fn set_banner_name(&mut self, name: String) {
+        self.state.banner_name = name;
+        self.changed.insert("banner_name");
+    }
+
+    pub fn current_language(&self) -> String {
+        self.language_name().to_owned()
+    }
+
+    /// Matching a live goal runs on every key. Borrow the active list name.
+    pub(crate) fn language_name(&self) -> &str {
+        let selected = self.state.language.as_deref().unwrap_or(DEFAULT_LANGUAGE);
+        match self.challenge {
+            Some(Badge::Prompt) => "prompt",
+            Some(Badge::Quill) => quotes::language_for(selected),
+            Some(_) => DEFAULT_LANGUAGE,
+            None if self.has_own_words() => CUSTOM_LANGUAGE,
+            None => selected,
         }
     }
 
@@ -844,29 +927,38 @@ impl Config {
         self.makes_up_text() && self.is_enabled(setting)
     }
 
-    /// Whether the text comes from a list of words
+    /// Whether the ordinary text modifiers can change the exercise.
     pub fn makes_up_text(&self) -> bool {
-        !self.has_own_words() && self.current_mode().kind() != ModeKind::Quote
+        !self.has_own_words()
+            && self.current_mode().kind() != ModeKind::Quote
+            && self.challenge != Some(Badge::Prompt)
     }
 
     /// The language of the next test. That is not always the one that was chosen: there may be no
     /// quotes in it
     pub fn test_language(&self) -> String {
-        let language = self.current_language();
-        if self.has_own_words() || self.current_mode().kind() != ModeKind::Quote {
-            return language;
+        if self.challenge.is_none()
+            && !self.has_own_words()
+            && self.current_mode().kind() == ModeKind::Quote
+        {
+            return quotes::language_for(self.language_name()).to_owned();
         }
-        quotes::language_for(&language).to_string()
+        self.current_language()
     }
 
     pub fn is_enabled(&self, setting: Setting) -> bool {
         match setting {
+            Setting::Numbers | Setting::Symbols if self.challenge.is_some() => false,
+            Setting::Punctuation if self.challenge.is_some() => {
+                self.challenge.is_some_and(Badge::punctuation)
+            }
             Setting::Symbols => self.state.symbols,
             Setting::Numbers => self.state.numbers,
             Setting::Punctuation => self.state.punctuation,
             Setting::LiveWPM => !self.state.hide_live_wpm,
             Setting::ShowNotifications => !self.state.hide_notifications,
             Setting::ShowHostname => !self.state.hide_hostname,
+            Setting::ShowBadges => !self.state.hide_badges,
             Setting::SaveResults => self.can_save_results(),
             Setting::SaveReplays => self.can_save_replays(),
             Setting::Animations => !self.should_hide_animations(),
@@ -877,12 +969,13 @@ impl Config {
     pub fn toggle(&mut self, setting: &Setting) -> Result<(), AppError> {
         self.changed.insert(setting.key());
         match setting {
-            Setting::Symbols => self.state.symbols = !self.state.symbols,
-            Setting::Numbers => self.state.numbers = !self.state.numbers,
-            Setting::Punctuation => self.state.punctuation = !self.state.punctuation,
+            Setting::Symbols => self.state.symbols = !self.is_enabled(Setting::Symbols),
+            Setting::Numbers => self.state.numbers = !self.is_enabled(Setting::Numbers),
+            Setting::Punctuation => self.state.punctuation = !self.is_enabled(Setting::Punctuation),
             Setting::LiveWPM => self.state.hide_live_wpm = !self.state.hide_live_wpm,
             Setting::ShowNotifications => self.state.hide_notifications = !self.state.hide_notifications,
             Setting::ShowHostname => self.state.hide_hostname = !self.state.hide_hostname,
+            Setting::ShowBadges => self.state.hide_badges = !self.state.hide_badges,
             Setting::SaveResults => {
                 self.state.no_save = self.can_save_results();
                 self.cli.no_save = false;
@@ -1079,6 +1172,21 @@ mod tests {
         assert!(!config.should_hide_notifications());
         config.toggle(&Setting::ShowNotifications).unwrap();
         assert!(config.should_hide_notifications())
+    }
+
+    #[test]
+    fn completing_a_cli_badge_goal_does_not_forget_the_saved_goal() {
+        let mut config = Config::default();
+        config.state.badge_goal = Some(Badge::Iris);
+        config.cli.badge_goal = Some("bolt".into());
+        config.apply_cli_args(config.cli.clone());
+        assert_eq!(config.badge_goal(), Some(Badge::Bolt));
+        config.finish_badge_goal();
+        assert_eq!(config.badge_goal(), None);
+        assert!(!config.changed.contains("badge_goal"));
+        config.follow_badge(Some(Badge::Shift));
+        config.finish_badge_goal();
+        assert!(config.changed.contains("badge_goal"));
     }
 
     #[test]

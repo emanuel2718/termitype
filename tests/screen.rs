@@ -1002,6 +1002,11 @@ fn the_stats_have_pages_and_filters() {
             }
             press(&mut terminal, KeyCode::Right, none);
         }
+        press(&mut terminal, KeyCode::Char('b'), none);
+        for text in ["badge case", "Bolt", "Anchor", "Rocket", "Eclipse"] {
+            assert!(find(&terminal, text).is_some(), "{text} {size:?}");
+        }
+        press(&mut terminal, KeyCode::Esc, none);
         // back at the first one
         for (key, before, after) in [
             ('r', "all time", "last 3 months"),
@@ -1025,6 +1030,18 @@ fn the_stats_have_pages_and_filters() {
         let order = stats(&terminal).order;
         press(&mut terminal, KeyCode::Char('s'), none);
         assert_ne!(stats(&terminal).order, order);
+        // The case is a round trip. Report bindings can't change anything underneath it.
+        press(&mut terminal, KeyCode::Char('r'), none);
+        press(&mut terminal, KeyCode::Down, none);
+        let before = rows(&terminal);
+        press(&mut terminal, KeyCode::Char('b'), none);
+        for key in ['s', 'r', 'm', 'l'] {
+            press(&mut terminal, KeyCode::Char(key), none);
+        }
+        press(&mut terminal, KeyCode::Right, none);
+        press(&mut terminal, KeyCode::Down, none);
+        press(&mut terminal, KeyCode::Esc, none);
+        assert_eq!(rows(&terminal), before);
         // the same key opens and closes them
         press(&mut terminal, KeyCode::Char('s'), KeyModifiers::CONTROL);
         assert!(terminal.app.stats.is_none());
@@ -1276,7 +1293,7 @@ fn everything_fits_on_every_screen() {
         variants::ResultsVariant,
     };
     let _theme = use_theme();
-    let screens: [&[Action]; 17] = [
+    let screens: [&[Action]; 18] = [
         &[],
         &[Action::MenuOpen(MenuContext::Root)],
         &[Action::MenuOpen(MenuContext::Themes)],
@@ -1313,12 +1330,8 @@ fn everything_fits_on_every_screen() {
             Action::ModalInput('é'),
         ],
         &[Action::ModalOpen(ModalContext::CustomTime)],
+        &[Action::ModalOpen(ModalContext::BannerName)],
         &[Action::ModalOpen(ModalContext::ExitConfirmation)],
-    ];
-    let variants = [
-        ResultsVariant::Graph,
-        ResultsVariant::Neofetch,
-        ResultsVariant::Minimal,
     ];
     let stats = sample_stats();
     let mut filtered = stats.clone();
@@ -1351,7 +1364,7 @@ fn everything_fits_on_every_screen() {
                     terminal.render();
                 }
             }
-            for variant in variants {
+            for &variant in ResultsVariant::ALL {
                 let mut terminal =
                     Terminal::new(Some("hello"), Mode::with_words(1), (width, height));
                 terminal.app.config.change_results_variant(variant);
@@ -1408,7 +1421,7 @@ fn the_text_starts_at_the_same_place_in_every_test() {
 
 #[test]
 fn compact_screens_keep_the_header_on_idle_and_results() {
-    use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
+    use termitype::variants::ResultsVariant;
     let _theme = use_theme();
     for size in [
         (35, 8),
@@ -1442,7 +1455,7 @@ fn compact_screens_keep_the_header_on_idle_and_results() {
         test.render();
         assert_eq!(test.screen.cursor().unwrap().y, cursor.y);
         assert!(find(&test, "termitype").is_none());
-        for variant in [Graph, Minimal, Neofetch] {
+        for &variant in ResultsVariant::ALL {
             let results = show_results("hello", size, |app| {
                 app.config.change_results_variant(variant);
             });
@@ -1545,7 +1558,7 @@ fn the_slash_and_speed_stay_where_they_are() {
 /// Only the picture changes if there is another one, and only the view if that changes
 #[test]
 fn nothing_jumps_on_the_results() {
-    use termitype::variants::ResultsVariant::{Graph, Minimal, Neofetch};
+    use termitype::variants::ResultsVariant::{self, Neofetch};
     let _theme = use_theme();
     for size in [(80, 24), (94, 30), (150, 50)] {
         let labels = ["termitype", "OS:", "WPM:", "↑↓ art", "tab next", "esc menu"];
@@ -1559,7 +1572,7 @@ fn nothing_jumps_on_the_results() {
         let first = places.next().unwrap();
         assert!(places.all(|place| place == first), "{size:?}");
 
-        for variant in [Graph, Minimal, Neofetch] {
+        for &variant in ResultsVariant::ALL {
             let terminal = show_results("hello world", size, |app| {
                 app.config.change_results_variant(variant);
             });
@@ -1568,6 +1581,532 @@ fn nothing_jumps_on_the_results() {
             }
         }
     }
+}
+
+fn with_badges(size: (u16, u16)) -> Terminal {
+    use termitype::{
+        badges::{Badge, Entry, Evidence, RULE_VERSION, Trial},
+        variants::ResultsVariant,
+    };
+    let mut t = Terminal::new(None, Mode::Time(60), size);
+    t.app.config.change_results_variant(ResultsVariant::Banner);
+    t.app.config.set_banner_name("名字".repeat(6));
+    t.app.config.set_pins("120x120,1k,eclipse".parse().unwrap());
+    for badge in Badge::all() {
+        let (strokes, trial) = match badge {
+            Badge::Pulse => (
+                302,
+                Some(Trial::Pulse {
+                    checkpoints: [102, 202],
+                }),
+            ),
+            Badge::Seal => (
+                261,
+                Some(Trial::Seal {
+                    elapsed: Duration::from_secs(30),
+                    chars: 261,
+                    deletions: 0,
+                }),
+            ),
+            Badge::Quill => (
+                364,
+                Some(Trial::Quill {
+                    elapsed: Duration::from_secs(48),
+                    chars: 364,
+                    unclean: 0,
+                    language: "french".into(),
+                }),
+            ),
+            Badge::Prompt => (
+                300,
+                Some(Trial::Prompt {
+                    elapsed: Duration::from_millis(43_200),
+                    unclean: 0,
+                }),
+            ),
+            _ => (badge.strokes().unwrap() + 10, None),
+        };
+        let evidence = Evidence {
+            strokes,
+            correct: strokes,
+            errors: 0,
+            pace: (70..82).collect(),
+            trial,
+        };
+        t.app.badges.collection.0.insert(
+            badge,
+            Entry {
+                earned: true,
+                version: RULE_VERSION,
+                date: "2026-12-31".into(),
+                evidence,
+            },
+        );
+    }
+    let text = "word ".repeat(160);
+    t.app.tracker.reset(text.clone(), Mode::Time(60));
+    t.type_str(&text[..640]);
+    t.app.tracker.start_time = Some(Instant::now() - Duration::from_secs(60));
+    t.app.tracker.complete();
+    t
+}
+
+#[test]
+fn a_badge_miss_keeps_its_number_when_the_streak_starts_to_fit() {
+    use termitype::badges::{Attempt, Badge, Evidence};
+    let _theme = use_theme();
+    for w in 35..=65 {
+        let mut t = Terminal::new(None, Mode::Time(15), (w, 12));
+        t.app.config.follow_badge(Some(Badge::Bolt));
+        t.app.streak.days = 1;
+        t.app.tracker.complete();
+        t.app.badges.result.attempt = Some(Attempt {
+            evidence: Evidence {
+                strokes: 147,
+                correct: 147,
+                ..Evidence::default()
+            },
+            targets: vec![Badge::Bolt],
+        });
+        t.render();
+        let line = &rows(&t)[0];
+        assert!(
+            line.contains("Bolt −3") || line.contains("Bolt · 3 strokes short"),
+            "{w}: {line}"
+        );
+        assert!(line.contains("best "), "{w}: {line}");
+        assert_eq!(line.contains("streak"), w >= 44, "{w}: {line}");
+        t.app.config.follow_badge(Some(Badge::Eclipse));
+        t.app.badges.result.attempt.as_mut().unwrap().evidence = Evidence::default();
+        t.render();
+        let line = &rows(&t)[0];
+        assert!(
+            line.contains("Eclipse −375") || line.contains("Eclipse · 375 strokes short"),
+            "{w}: {line}"
+        );
+        assert!(line.contains("best "), "{w}: {line}");
+    }
+}
+
+#[test]
+fn a_badge_with_two_missed_requirements_explains_both() {
+    use termitype::{
+        badges::{Attempt, Badge},
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    for size in [
+        (35, 8),
+        (35, 11),
+        (36, 15),
+        (51, 17),
+        (72, 22),
+        (78, 20),
+        (80, 24),
+        (110, 32),
+    ] {
+        let mut t = with_badges(size);
+        t.app.config.follow_badge(Some(Badge::Iris));
+        t.app.badges.selected = Badge::Iris;
+        let e = t.app.badges.collection.0.get_mut(&Badge::Iris).unwrap();
+        e.earned = false;
+        e.evidence.strokes = 334;
+        e.evidence.correct = 334;
+        e.evidence.errors = 1;
+        t.app.badges.result.attempt = Some(Attempt {
+            evidence: e.evidence.clone(),
+            targets: vec![Badge::Iris],
+        });
+        t.render();
+        let header = rows(&t)
+            .into_iter()
+            .find(|s| s.contains("termitype"))
+            .unwrap();
+        assert!(
+            header.contains("16 strokes short · 1 error over") || header.contains("−16 +1err"),
+            "{size:?}: {header}"
+        );
+        t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+        t.render();
+        let case = rows(&t).join("\n");
+        assert!(
+            case.contains("16 strokes short · 1 error over")
+                || case.contains("−16 strokes · +1 error"),
+            "{size:?}: {case}"
+        );
+    }
+}
+
+#[test]
+fn trial_goals_keep_a_target_on_the_shortest_idle_screens() {
+    use termitype::badges::Badge;
+    let _theme = use_theme();
+    for size in [(35, 8), (35, 12), (48, 18), (80, 24)] {
+        let mut t = Terminal::new(None, Mode::Time(15), size);
+        for (badge, target) in [
+            (Badge::Pulse, "100"),
+            (Badge::Seal, "100 wpm"),
+            (Badge::Quill, "90 wpm"),
+            (Badge::Prompt, "45s"),
+        ] {
+            t.app.start_challenge(badge).unwrap();
+            t.render();
+            let lines = rows(&t);
+            let line = lines.iter().find(|s| s.contains(badge.name())).unwrap();
+            assert!(line.contains(target), "{size:?}: {line}");
+            assert!(!line.contains("prompt   Prompt"));
+            if size.0 >= 48 && badge == Badge::Quill {
+                assert!(line.contains("from "));
+            }
+        }
+    }
+}
+
+#[test]
+fn trial_progress_updates_in_place_without_appearing_on_ordinary_runs() {
+    use termitype::badges::Badge;
+    let _theme = use_theme();
+    for size in [(35, 8), (80, 24)] {
+        let mut t = Terminal::new(None, Mode::Time(30), size);
+        t.render();
+        t.press(t.app.tracker.tokens[0].target);
+        assert!(find(&t, "split").is_none());
+        t.app.config.follow_badge(Some(Badge::Pulse));
+        t.app.restart().unwrap();
+        t.render();
+        t.press(t.app.tracker.tokens[0].target);
+        assert!(find(&t, "split 1/3    1/100").is_some(), "{:?}", rows(&t));
+        let start = t.app.tracker.start_time.unwrap();
+        t.app.tracker.end_time = Some(start + Duration::from_secs(10));
+        t.press(t.app.tracker.tokens[1].target);
+        assert!(find(&t, "split 2/3    1/100").is_some(), "{:?}", rows(&t));
+        t.assert_is_up_to_date("live split");
+        t.app.start_challenge(Badge::Prompt).unwrap();
+        t.render();
+        t.press(t.app.tracker.tokens[0].target);
+        let start = t.app.tracker.start_time.unwrap();
+        t.app.tracker.end_time = Some(start + Duration::from_secs(46));
+        t.app.tracker.try_metrics_update();
+        t.render();
+        assert!(find(&t, "46s / 45s").is_some());
+        assert!(t.app.tracker.is_typing());
+        t.assert_is_up_to_date("overtime exercise");
+    }
+}
+
+#[test]
+fn trial_records_and_banner_text_fit_in_a_split_pane() {
+    use termitype::{
+        badges::Badge,
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    for size in [
+        (35, 8),
+        (35, 11),
+        (35, 21),
+        (35, 24),
+        (48, 23),
+        (78, 22),
+        (80, 24),
+    ] {
+        let mut t = with_badges(size);
+        t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+        t.app.badges.selected = Badge::Pulse;
+        t.render();
+        let screen = rows(&t).join("\n");
+        assert!(screen.contains("30s"), "{size:?}: {screen}");
+        assert!(
+            screen.contains("102/100/100") || screen.contains("102 · 100 · 100"),
+            "{size:?}: {screen}"
+        );
+        t.app.badges.selected = Badge::Prompt;
+        t.render();
+        let screen = rows(&t).join("\n");
+        assert!(
+            screen.contains("45s") && screen.contains("43.20s"),
+            "{size:?}: {screen}"
+        );
+        assert!(!screen.lines().any(|s| s.trim_end().ends_with("finis")));
+        t.app.stats = None;
+        for pins in ["pulse,seal,quill", "prompt,quill,pulse"] {
+            t.app.config.set_pins(pins.parse().unwrap());
+            t.app.badges.result.preview = None;
+            t.app.badges.result.flipped = true;
+            t.render();
+            t.assert_is_up_to_date("trial proofs");
+            let screen = rows(&t).join("\n");
+            assert!(
+                screen.contains("french") && screen.contains("120.8 wpm"),
+                "{size:?}: {screen}"
+            );
+            assert!(!screen.contains('…'), "{size:?}: {screen}");
+            assert!(screen.contains("102/100/100") || screen.contains("102 · 100 · 100"));
+            t.app.handler.share_banner(&mut t.app).unwrap();
+            t.render();
+            t.assert_is_up_to_date("trial share preview");
+            let preview = t.app.badges.result.preview.as_deref().unwrap();
+            assert!(preview.contains("Pulse  120.8 wpm · 102/100/100"));
+            assert!(preview.contains("Quill  91.0 wpm · long french"));
+            if pins.starts_with("prompt") {
+                assert!(preview.contains("Prompt  83.3 wpm · 43.20s"));
+            } else {
+                assert!(preview.contains("Seal  104.4 wpm · 50w en"));
+            }
+            for line in preview.lines() {
+                assert!(
+                    rows(&t).iter().any(|s| s.trim() == line),
+                    "{size:?}: {line}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn badge_case_and_banner_fit_without_losing_the_share_preview() {
+    use termitype::{
+        badges::Badge,
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    for size in [
+        (35, 8),
+        (36, 15),
+        (44, 17),
+        (55, 18),
+        (60, 20),
+        (72, 22),
+        (80, 24),
+        (99, 30),
+        (240, 64),
+    ] {
+        for theme in ["Serika Dark", "Catppuccin Latte"] {
+            theme::set_as_current_theme(theme).unwrap();
+            let mut t = with_badges(size);
+            t.app.badges.result.unlocked = vec![Badge::Endurance];
+            t.render();
+            t.assert_is_up_to_date("new badge");
+            for label in [
+                "termitype",
+                "best ",
+                "120×120",
+                "1K",
+                "Eclipse",
+                "wpm",
+                "tab next",
+                "a badges",
+                "s share",
+            ] {
+                assert!(
+                    find(&t, label).is_some(),
+                    "{label} at {size:?}: {:?}",
+                    rows(&t)
+                );
+            }
+            let footer = find(&t, "tab next");
+            t.app.handler.flip_banner(&mut t.app).unwrap();
+            t.render();
+            t.assert_is_up_to_date("first earned");
+            assert!(find(&t, "first earned").is_some());
+            assert!(find(&t, "202.0 wpm").is_some());
+            assert_eq!(find(&t, "tab next"), footer);
+            t.app.handler.share_banner(&mut t.app).unwrap();
+            t.render();
+            t.assert_is_up_to_date("share preview");
+            let lines = rows(&t);
+            for line in t.app.badges.result.preview.as_deref().unwrap().lines() {
+                assert!(
+                    lines.iter().any(|s| s.trim() == line),
+                    "{size:?} {line:?} in {lines:?}"
+                );
+            }
+            assert_eq!(find(&t, "c copy banner").unwrap().1, footer.unwrap().1);
+            t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+            for badge in Badge::all() {
+                t.app.badges.selected = badge;
+                t.render();
+                t.assert_is_up_to_date("badge case");
+                if badge == Badge::OneK {
+                    let screen = rows(&t).join("\n");
+                    assert_eq!(
+                        screen.matches("1010 strokes").count(),
+                        1,
+                        "{size:?}: {screen}"
+                    );
+                }
+                assert!(find(&t, "badge case").is_some());
+                let bottom = if badge.is_trial() {
+                    &Badge::TRIALS[..]
+                } else {
+                    &Badge::FEATS[..]
+                };
+                for b in Badge::SKILLS.iter().chain(bottom) {
+                    assert!(
+                        find(&t, b.name()).is_some(),
+                        "{size:?}: {b:?} {:?}",
+                        rows(&t)
+                    );
+                }
+                assert!(find(&t, "enter try").is_some());
+                assert!(find(&t, "esc back").is_some());
+                assert!(find(&t, "4/4 complete").is_some());
+                assert!(find(&t, "rare feats").is_some());
+                assert!(find(&t, "trials").is_some());
+                assert!(
+                    find(
+                        &t,
+                        if badge.is_trial() {
+                            "↑ rare feats"
+                        } else {
+                            "↓ trials"
+                        }
+                    )
+                    .is_some()
+                );
+                if size.1 >= 10 {
+                    assert!(
+                        find(&t, "p pin").or_else(|| find(&t, "p unpin")).is_some(),
+                        "{size:?} {:?}",
+                        rows(&t)
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn badge_focus_and_slot_previews_keep_the_board_and_controls_in_place() {
+    use termitype::{
+        actions::{Action, handle_action},
+        badges::Badge,
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    for size in [(35, 8), (36, 15), (50, 18), (60, 20), (80, 24), (120, 45)] {
+        let mut t = with_badges(size);
+        t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+        let act = |t: &mut Terminal, action| {
+            handle_action(&mut t.app, action).unwrap();
+            t.render();
+            t.assert_is_up_to_date("badge controls");
+        };
+        t.render();
+        let footer = find(&t, "esc back").unwrap();
+        let name = find(&t, "Bolt").unwrap();
+        let slot = find(&t, "1 2 3 slot");
+        act(&mut t, Action::FollowBadge);
+        assert_eq!(t.app.config.badge_goal(), None);
+        assert_eq!(find(&t, "Bolt"), Some(name));
+        assert_eq!(find(&t, "1 2 3 slot"), slot);
+        let before = rows(&t);
+        act(&mut t, Action::PinBadge(None));
+        act(&mut t, Action::StatsPage(true));
+        assert!(find(&t, "Replace 1K").is_some(), "{size:?} {:?}", rows(&t));
+        assert!(find(&t, "enter replace").is_some());
+        assert_eq!(find(&t, "esc cancel").unwrap().1, footer.1);
+        assert_eq!(t.app.featured_badge(), Some(Badge::OneK));
+        act(&mut t, Action::StatsClose);
+        assert_eq!(rows(&t), before);
+        act(&mut t, Action::PinBadge(Some(1)));
+        assert_eq!(t.app.featured_badge(), Some(Badge::Bolt));
+        assert_eq!(find(&t, "esc back"), Some(footer));
+        assert_eq!(find(&t, "1 2 3 slot"), slot);
+        if size.0 >= 80 {
+            assert!(find(&t, "pinned 2").is_some());
+        }
+    }
+}
+
+#[test]
+fn the_compact_badge_case_separates_names_and_always_draws_the_selection() {
+    use termitype::{
+        badges::Badge,
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    for (w, h) in [(35, 8), (35, 11), (36, 15), (49, 16), (50, 18), (51, 16)] {
+        for colors in [false, true] {
+            let mut t = with_badges((w, h));
+            t.screen = Screen::with_colors(w, h, colors);
+            t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+            t.app.badges.collection.0.remove(&Badge::Rocket);
+            t.app.badges.selected = Badge::Zero;
+            t.render();
+            let lines = rows(&t);
+            let names = lines.iter().find(|line| line.contains("Rocket")).unwrap();
+            let displayed: Vec<_> = names
+                .trim()
+                .trim_matches('│')
+                .split_whitespace()
+                .map(|s| s.trim_start_matches(['›', '✓']))
+                .collect();
+            assert_eq!(displayed, Badge::FEATS.map(Badge::name), "{w}×{h} {names}");
+            if h >= 11 {
+                assert!(
+                    lines.iter().any(|s| s.contains(['▀', '▄', '█'])),
+                    "{lines:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn unearned_badges_remain_distinct_without_color() {
+    use termitype::{
+        badges::Badge,
+        stats::{Page, Stats},
+    };
+    let _theme = use_theme();
+    let mut t = with_badges((80, 24));
+    t.screen = Screen::with_colors(80, 24, false);
+    t.app.stats.get_or_insert_with(Stats::default).page = Page::Badges;
+    t.app.badges.collection.0.remove(&Badge::Anchor);
+    t.render();
+    assert!(find(&t, "░").is_some());
+    assert!(find(&t, "✓Iris").is_some());
+    assert!(find(&t, "3/4").is_some());
+    t.app.badges.selected = Badge::OneK;
+    t.render();
+    assert!(find(&t, "░").is_some());
+    assert!(find(&t, "›1K").is_some());
+    assert!(find(&t, "✓Bolt").is_some());
+}
+
+#[test]
+fn badge_reveal_fades_once_and_neofetch_respects_hidden_pins() {
+    use termitype::{badges::Badge, variants::ResultsVariant};
+    let _theme = use_theme();
+    let mut t = with_badges((80, 24));
+    t.renderer = Renderer::new(true);
+    t.render();
+    t.finish_animations();
+    t.app.badges.result.unlocked = vec![Badge::OneK, Badge::Zero];
+    t.render();
+    assert!(t.finish_animations() > 0);
+    t.assert_is_up_to_date("reveal");
+    assert!(find(&t, "1K and Zero earned").is_some());
+    t.render();
+    assert_eq!(t.finish_animations(), 0);
+    t.app
+        .handler
+        .handle_set_ascii_art(&mut t.app, "Featured".into())
+        .unwrap();
+    assert_eq!(
+        t.app.config.current_results_variant(),
+        ResultsVariant::Neofetch
+    );
+    t.render();
+    t.finish_animations();
+    assert!(find(&t, "Badges:").is_some());
+    assert_eq!(t.app.featured_badge(), Some(Badge::OneK));
+    t.app.config.toggle(&Setting::ShowBadges).unwrap();
+    t.render();
+    assert!(find(&t, "Badges:").is_none());
+    assert_eq!(t.app.featured_badge(), Some(Badge::OneK));
+    t.assert_is_up_to_date("hidden pins");
 }
 
 #[test]

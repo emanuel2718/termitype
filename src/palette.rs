@@ -5,6 +5,7 @@
 
 use crate::{
     actions::Action,
+    badges::Badge,
     builders::menu_builder::{build_menu_from_context, current_value, is_current},
     common::fuzzy::{Matcher, Query, Rating, Text},
     config::{Config, Setting},
@@ -34,6 +35,7 @@ enum Source {
     Menu(MenuContext),
     /// On or off
     Setting(Setting),
+    Challenges,
     Command(Action),
     /// It is about a result, so there has to be one
     ResultCommand(Action),
@@ -43,7 +45,7 @@ use Source::{Command, Menu, ResultCommand, Setting as Switch};
 
 /// What there is, with other words that somebody may look for
 #[rustfmt::skip]
-static LIST: [(&str, &str, Source); 33] = [
+static LIST: &[(&str, &str, Source)] = &[
     ("next test", "restart start begin new type typing", ResultCommand(Action::Restart)),
     ("repeat the test", "redo again retry same", ResultCommand(Action::Redo)),
     ("practice missed words", "mistakes errors wrong", ResultCommand(Action::PracticeMissedWords)),
@@ -72,6 +74,11 @@ static LIST: [(&str, &str, Source); 33] = [
     ("repeat the test", "redo again retry same", Command(Action::Redo)),
     ("leaderboard", "scores history best", Command(Action::LeaderboardOpen)),
     ("stats", "statistics progress history", Command(Action::StatsToggle)),
+    ("badges", "case achievement goals pin follow stats", Command(Action::OpenBadges)),
+    ("challenge", "try badge fresh", Source::Challenges),
+    ("banner name", "handle profile alias", Command(Action::ModalOpen(ModalContext::BannerName))),
+    ("show pinned badges", "neofetch badges", Switch(Setting::ShowBadges)),
+    ("share banner", "preview copy pins", ResultCommand(Action::ShareBanner)),
     ("keys", "help shortcuts bindings hotkeys", Command(Action::MenuOpen(MenuContext::Keys))),
     ("about", "version info", Command(Action::MenuOpen(MenuContext::About))),
     ("delete all replays", "remove clear recordings", Command(Action::ModalOpen(ModalContext::DeleteReplays))),
@@ -256,7 +263,7 @@ impl Palette {
             height: 10,
             matcher: Matcher::default(),
         };
-        for (name, other_names, source) in &LIST {
+        for (name, other_names, source) in LIST {
             palette.add(config, has_result, name, other_names, source);
         }
         for (place, (_, name)) in palette.history.choices.iter().enumerate() {
@@ -303,6 +310,18 @@ impl Palette {
                     let mut entry = entry.within(idx, name);
                     entry.is_current = is_on == (value == "on");
                     entry.is_switch = true;
+                    self.entries.push(entry);
+                }
+            }
+            Source::Challenges => {
+                self.entries
+                    .push(Entry::new(Kind::Group, name, other_names));
+                for badge in Badge::all() {
+                    let action = Kind::Run(Action::StartChallenge(badge));
+                    let aliases = format!("badge {} {}", badge.discipline(), badge.name());
+                    let mut entry = Entry::new(action, badge.id(), &aliases).within(idx, name);
+                    entry.about = badge.rule();
+                    entry.is_current = config.challenge == Some(badge);
                     self.entries.push(entry);
                 }
             }
@@ -736,6 +755,7 @@ fn to_entry(item: &MenuItem, ctx: &MenuContext) -> Option<Entry> {
                 "Launch" => "speed rocket terminal",
                 "Slipstream" => "speed wpm digits",
                 "Tiers" => "speed tierlist rank grade",
+                "Featured" => "badge pinned favorite",
                 _ => "",
             };
             Entry::new(Kind::Run(action.clone()), name.to_lowercase(), keywords)

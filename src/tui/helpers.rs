@@ -186,6 +186,14 @@ pub struct Hint {
     pub label: &'static str,
 }
 
+/// Keep every key in a chord recognizable when its modifiers take up too much room.
+pub(super) fn abbreviate_keys(keys: &str) -> String {
+    keys.replace("ctrl+", "C-")
+        .replace("alt+", "A-")
+        .replace("shift+", "S-")
+        .replace("backspace", "bksp")
+}
+
 impl Hint {
     /// The keys for these actions, which may be different ones for everybody
     pub fn new(ctx: InputContext, actions: &[Action], label: &'static str) -> Self {

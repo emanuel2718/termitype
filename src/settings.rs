@@ -5,7 +5,7 @@
 //! never keeps the app from starting, and is never overwritten by accident either.
 
 use crate::{
-    ascii, assets,
+    ascii, assets, badges,
     builders::lexicon_builder::LexiconBuilder,
     common::filesystem::config_dir,
     config::{ConfigState, find_theme},
@@ -155,7 +155,7 @@ const ENTRIES: &[Entry] = &[
     },
     Entry {
         key: "results",
-        comment: "# \"graph\", \"neofetch\" or \"minimal\"",
+        comment: "# \"graph\", \"neofetch\", \"minimal\" or \"banner\"",
         read: |state, value| {
             state.results_variant = variant(value, ResultsVariant::all(), ResultsVariant::value)?;
             Ok(())
@@ -177,6 +177,30 @@ const ENTRIES: &[Entry] = &[
         },
         write: |state| state.ascii.as_deref().unwrap_or_default().into(),
     },
+    Entry {
+        key: "banner_name",
+        comment: "# Optional name for your results banner. Blank displays typist.",
+        read: |state, value| {
+            set(
+                &mut state.banner_name,
+                text(value).and_then(badges::banner_name),
+            )
+        },
+        write: |state| state.banner_name.as_str().into(),
+    },
+    Entry {
+        key: "badge_pins",
+        comment: "# Up to three earned badges in order, e.g. \"bolt,1k,iris\"",
+        read: |state, value| set(&mut state.badge_pins, text(value).and_then(str::parse)),
+        write: |state| state.badge_pins.value().into(),
+    },
+    Entry {
+        key: "badge_goal",
+        comment: "# A badge to follow until earned, or \"none\"",
+        read: |state, value| set(&mut state.badge_goal, text(value).and_then(badges::goal)),
+        write: |state| state.badge_goal.map_or("none", badges::Badge::id).into(),
+    },
+    switch!("show_badges", "# Pinned badges in Neofetch", not hide_badges),
     switch!("live_wpm", "", not hide_live_wpm),
     switch!("notifications", "", not hide_notifications),
     switch!("animations", "", not hide_animations),
@@ -491,6 +515,41 @@ mod tests {
         let settings = parse(&new_file(&state)).unwrap();
         assert_eq!(settings.problems, [""; 0]);
         assert_eq!(settings.state, state);
+    }
+
+    #[test]
+    fn badge_settings_survive_a_round_trip_and_report_each_bad_value() {
+        let dir = TempDir::new().unwrap();
+        let file = file(&dir, "language = \"french\"\n");
+        let mut state = file.read().unwrap().state;
+        state.badge_goal = Some(badges::Badge::Endurance);
+        state.banner_name = "雪 27".into();
+        state.badge_pins = "bolt,1K,zero".parse().unwrap();
+        state.results_variant = ResultsVariant::Banner;
+        state.ascii = Some("Featured".into());
+        state.hide_badges = true;
+        file.save(
+            &state,
+            &[
+                "badge_goal",
+                "badge_pins",
+                "banner_name",
+                "results",
+                "ascii",
+                "show_badges",
+            ],
+        )
+        .unwrap();
+        let saved = file.read().unwrap();
+        assert!(saved.problems.is_empty());
+        assert_eq!(saved.state, state);
+        let invalid = parse(
+            "banner_name = 'x@y'\nbadge_goal = 'nonee'\nbadge_pins = '1k,1k'\nresults = 'banner'",
+        )
+        .unwrap();
+        assert_eq!(invalid.problems.len(), 3);
+        assert_eq!(invalid.state.results_variant, ResultsVariant::Banner);
+        assert_eq!(invalid.state.badge_pins.value(), "none");
     }
 
     #[test]

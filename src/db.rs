@@ -1,4 +1,7 @@
+mod badges;
+
 use crate::{
+    badges::{Attempt, Awards},
     common::filesystem::config_dir,
     config::{CUSTOM_LANGUAGE, Config, ModeKind, Setting},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
@@ -8,14 +11,14 @@ use crate::{
     race::{History, Run},
     replay::{Recording, Replay},
     stats::{self, DAYS_TO_COMPARE, Day, SECONDS_PER_DAY, Stats, Test},
-    tracker::Tracker,
+    tracker::{Summary, Tracker},
 };
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, path::Path, time::Duration};
 
-const SCHEMA_VERSION: i32 = 6;
+const SCHEMA_VERSION: i32 = 8;
 /// Dates are stored as text in UTC
 const DATE_FORMAT: &str = "%F %T%.f%:z";
 /// From this version on there is everything that it takes to read results. Later ones have `idx_best`
@@ -85,7 +88,7 @@ impl TestSettings {
 /// Up to 0.0.11 nothing but `Custom` was stored. Nobody knows which text that was, so those are not
 /// compared to anything.
 fn stored_language(config: &Config) -> String {
-    match &config.cli.words {
+    match config.own_words() {
         Some(words) => format!("{CUSTOM_LANGUAGE} {:016x}", fingerprint(words)),
         None => config.test_language(),
     }
@@ -396,6 +399,7 @@ impl Db {
         )?;
 
         Self::create_mistakes(conn)?;
+        Self::create_badges(conn)?;
         Self::create_indexes(conn)?;
         log_debug!("DB: tables and indexes created successfully");
 
@@ -454,8 +458,11 @@ impl Db {
     }
 
     pub fn build_result(config: &Config, tracker: &Tracker) -> LeaderboardResult {
+        Self::result_from_summary(config, &tracker.summary())
+    }
+
+    pub(crate) fn result_from_summary(config: &Config, summary: &Summary) -> LeaderboardResult {
         let current_mode = config.current_mode();
-        let summary = tracker.summary();
         LeaderboardResult {
             id: None,
             mode_kind: current_mode.kind().to_display(),
@@ -480,6 +487,15 @@ impl Db {
 
     /// Either everything is saved or nothing
     pub fn save(&self, result: LeaderboardResult, recording: Option<&Recording>) -> AppResult<()> {
+        self.save_run(result, recording, None).map(|_| ())
+    }
+
+    pub(crate) fn save_run(
+        &self,
+        result: LeaderboardResult,
+        recording: Option<&Recording>,
+        attempt: Option<&Attempt>,
+    ) -> AppResult<Option<Awards>> {
         let transaction = self.conn.unchecked_transaction()?;
         let id = self.write_result(result)?;
         if let Some(recording) = recording {
@@ -491,7 +507,9 @@ impl Db {
                 params![id, recording.text, recording.mistakes.to_bytes()],
             )?;
         }
-        Ok(transaction.commit()?)
+        let awards = attempt.map(|run| self.save_badges(id, run)).transpose()?;
+        transaction.commit()?;
+        Ok(awards)
     }
 
     pub fn write_result(&self, result: LeaderboardResult) -> AppResult<i64> {
@@ -1003,7 +1021,8 @@ mod tests {
         }
         db.conn
             .execute_batch(
-                "DROP INDEX idx_best; DROP TABLE mistakes; UPDATE schema_version SET version = 4;",
+                "DROP INDEX idx_best; DROP TABLE mistakes; DROP TABLE badge_records;
+                 UPDATE schema_version SET version = 4;",
             )
             .unwrap();
         settings
@@ -1036,6 +1055,7 @@ mod tests {
         assert_eq!(version_and_best_indexes(&read_only), (4, 0));
         assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
         assert_eq!(read_only.stats().unwrap().tests.len(), 3);
+        assert_eq!(read_only.badges().unwrap(), Default::default());
 
         let tracker = Tracker::new("a".to_string(), Mode::default());
         let new = Db::build_result(&Config::default(), &tracker);
@@ -1043,6 +1063,7 @@ mod tests {
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut db = open(&path, OpenFlags::default()).unwrap();
         assert_eq!(version_and_best_indexes(&db), (4, 0));
+        assert_eq!(db.badges().unwrap(), Default::default());
         assert_eq!(db.history(&settings).unwrap().best.unwrap().wpm, 72);
         assert_eq!(db.streak(Streak::default()).unwrap().days, 1);
         assert!(db.save(new.clone(), Some(&Recording::default())).is_err());
@@ -1051,9 +1072,9 @@ mod tests {
         db.save(new, Some(&Recording::default())).unwrap();
 
         db.init(BUSY_TIMEOUT).unwrap();
-        assert_eq!(version_and_best_indexes(&db), (6, 1));
+        assert_eq!(version_and_best_indexes(&db), (SCHEMA_VERSION, 1));
         assert_eq!(db.best_wpm(&settings).unwrap(), Some(72));
-        assert_eq!(version_and_best_indexes(&read_only), (6, 1));
+        assert_eq!(version_and_best_indexes(&read_only), (SCHEMA_VERSION, 1));
         assert_eq!(read_only.best_wpm(&settings).unwrap(), Some(72));
     }
 
