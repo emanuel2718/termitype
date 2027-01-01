@@ -1266,8 +1266,10 @@ mod tests {
 
         finish(&mut app, words);
         assert!(app.save_pending_results());
+        let record = app.record.expect("the first run should have been saved");
+        assert_eq!(record.previous, None);
         assert!(app.prepare_race(true));
-        assert!(app.best_wpm().is_some());
+        assert_eq!(app.best_wpm(), Some(record.wpm));
         assert_eq!(app.streak.days, 1);
 
         app.restart().unwrap();
