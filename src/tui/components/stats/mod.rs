@@ -65,6 +65,16 @@ fn layout(area: Rect) -> (Rect, Rect, Option<Rect>) {
     (header, content, hints)
 }
 
+fn replay_message(stats: &Stats) -> Option<&'static str> {
+    if stats.replay_error {
+        Some("Could not read replays. Reopen stats to try again.")
+    } else if stats.is_loading() {
+        Some("Reading replays…")
+    } else {
+        None
+    }
+}
+
 /// Draw the report and return the row to keep free for its shortcuts.
 pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) -> Option<Rect> {
     let stats = app.stats.as_ref()?;
@@ -87,6 +97,8 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) -> Option
         "Nothing here yet. It starts with your first test."
     } else if report.tests == 0 {
         "There are no tests like that"
+    } else if needs_replays && let Some(message) = replay_message(stats) {
+        message
     } else if needs_replays && report.typing.tests == 0 {
         "Nothing here yet. This comes from replays, so your next tests will fill it."
     } else if stats.page == Page::Keys && report.keys.is_empty() {

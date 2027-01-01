@@ -143,15 +143,16 @@ impl Report {
             let tests = all.iter().copied();
             tests.filter(|test| days.contains(&test.day)).collect()
         };
-        let tests: Vec<&Test> = all
-            .iter()
-            .copied()
-            .filter(|test| range.includes(test.day, today))
-            .collect();
         let days = range.days().unwrap_or(RECENT_DAYS);
         // the clock may have been ahead
         let recent = within(today - days + 1, Day::MAX);
         let before = within(today - 2 * days + 1, today - days);
+        // For a specific range the report and its recent summary cover the same tests.
+        let tests = if range == Range::AllTime {
+            all
+        } else {
+            &recent
+        };
         let is_break = recent.is_empty();
         let last = &tests[tests.len().saturating_sub(RECENT_TESTS)..];
 
@@ -165,8 +166,8 @@ impl Report {
                 .max_by(|a, b| a.0.total_cmp(&b.0)),
             recent: Summary::new(if is_break { last } else { &recent }),
             before: (!is_break && !before.is_empty()).then(|| Summary::new(&before)),
-            lengths: lengths(&tests),
-            in_a_row: in_a_row(&tests),
+            lengths: lengths(tests),
+            in_a_row: in_a_row(tests),
             speeds: speeds(&tests[tests.len().saturating_sub(TESTS_FOR_ACCURACY)..]),
             progress: progress(all, today),
             ..Self::default()
@@ -409,6 +410,27 @@ mod tests {
         assert_eq!((old.recent.wpm, old.before), (200.0, None));
         let none = report(&[], Range::AllTime);
         assert_eq!((none.recent.wpm, none.best), (0.0, None));
+    }
+
+    #[test]
+    fn summary_and_recordings_use_the_same_range_even_after_a_clock_change() {
+        let tests = [
+            test(60.0, TODAY - 90, 0),
+            test(80.0, TODAY - 29, 0),
+            test(90.0, TODAY + 1, 0),
+            test(70.0, TODAY - 7, 0),
+            test(50.0, TODAY - 1, 0),
+        ];
+        for range in Range::ALL {
+            let report = report(&tests, range);
+            let expected = tests
+                .iter()
+                .filter(|t| range.includes(t.day, TODAY))
+                .count();
+            assert_eq!(report.tests, expected, "{range:?}");
+            assert_eq!(report.tests_per_day.len(), tests.len());
+            assert_eq!(report.best, Some((90.0, TODAY + 1)));
+        }
     }
 
     #[test]

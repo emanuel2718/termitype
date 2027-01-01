@@ -14,7 +14,7 @@ use crate::{
     },
     theme::Theme,
     tui::{
-        helpers::{put, put_right, width},
+        helpers::{put, put_centered, put_right, width},
         screen::{Canvas, Frame, Ink},
     },
 };
@@ -523,6 +523,10 @@ fn render_lengths(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
 
 /// See the page about the keys
 fn render_costs(frame: &mut Frame, stats: &Stats, theme: &Theme, area: Rect) {
+    if let Some(message) = super::replay_message(stats) {
+        put_centered(frame, area, message, theme.sub());
+        return;
+    }
     let typing = &stats.report.typing;
     let usual = typing.usual_key();
     // always by cost, no matter how the other page is sorted

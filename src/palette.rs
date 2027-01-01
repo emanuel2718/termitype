@@ -142,12 +142,17 @@ const LINES: Number = Number {
 };
 
 impl Entry {
-    fn new(kind: Kind, name: impl Into<String>, other_names: &str) -> Self {
+    fn new(
+        kind: Kind,
+        name: impl Into<String>,
+        other_names: &str,
+        group: Option<(usize, &str)>,
+    ) -> Self {
         let name = name.into();
         Self {
             kind,
-            group: None,
-            text: Text::new("", &name),
+            group: group.map(|(idx, _)| idx),
+            text: Text::new(group.map_or("", |(_, name)| name), &name),
             name,
             about: String::new(),
             is_current: false,
@@ -156,12 +161,6 @@ impl Entry {
             number: None,
             is_available: true,
         }
-    }
-
-    fn within(mut self, idx: usize, group: &str) -> Self {
-        self.group = Some(idx);
-        self.text = Text::new(group, &self.name);
-        self
     }
 
     /// Where the name starts in the text that is searched
@@ -268,7 +267,7 @@ impl Palette {
         }
         for (place, (_, name)) in palette.history.choices.iter().enumerate() {
             let mut entries = palette.entries.iter();
-            if let Some(idx) = entries.position(|entry| palette.full_name(entry) == *name) {
+            if let Some(idx) = entries.position(|entry| palette.has_name(entry, name)) {
                 palette.remembered.push((idx, place));
             }
         }
@@ -292,13 +291,13 @@ impl Palette {
                 let is_for_both = matches!(action, Action::Restart | Action::Redo);
                 if is_for_result == has_result || !(is_for_result || is_for_both) {
                     let kind = Kind::Run(action.clone());
-                    self.entries.push(Entry::new(kind, name, other_names));
+                    self.entries.push(Entry::new(kind, name, other_names, None));
                 }
             }
             Switch(setting) => {
                 let is_on = config.is_enabled(setting.clone());
                 let value = if is_on { "on" } else { "off" };
-                let mut group = Entry::new(Kind::Group, name, other_names);
+                let mut group = Entry::new(Kind::Group, name, other_names, None);
                 group.about = value.to_string();
                 group.is_switch = true;
                 self.entries.push(group);
@@ -306,8 +305,8 @@ impl Palette {
                     ("off", "disable hide no", Action::Disable(setting.clone())),
                     ("on", "enable show yes", Action::Enable(setting.clone())),
                 ] {
-                    let entry = Entry::new(Kind::Run(action), value, other_names);
-                    let mut entry = entry.within(idx, name);
+                    let mut entry =
+                        Entry::new(Kind::Run(action), value, other_names, Some((idx, name)));
                     entry.is_current = is_on == (value == "on");
                     entry.is_switch = true;
                     self.entries.push(entry);
@@ -315,24 +314,24 @@ impl Palette {
             }
             Source::Challenges => {
                 self.entries
-                    .push(Entry::new(Kind::Group, name, other_names));
+                    .push(Entry::new(Kind::Group, name, other_names, None));
                 for badge in Badge::all() {
                     let action = Kind::Run(Action::StartChallenge(badge));
                     let aliases = format!("badge {} {}", badge.discipline(), badge.name());
-                    let mut entry = Entry::new(action, badge.id(), &aliases).within(idx, name);
+                    let mut entry = Entry::new(action, badge.id(), &aliases, Some((idx, name)));
                     entry.about = badge.rule();
                     entry.is_current = config.challenge == Some(badge);
                     self.entries.push(entry);
                 }
             }
             Menu(ctx) => {
-                let mut group = Entry::new(Kind::Group, name, other_names);
+                let mut group = Entry::new(Kind::Group, name, other_names, None);
                 let group_value = current_value(config, ctx);
                 group.about.clone_from(&group_value);
                 self.entries.push(group);
                 let menu = build_menu_from_context(ctx.clone(), config);
                 for item in menu.items("") {
-                    if let Some(mut entry) = to_entry(item, ctx) {
+                    if let Some(mut entry) = to_entry(item, ctx, (idx, name)) {
                         entry.is_current = match &item.action {
                             MenuAction::Action(Action::SetTheme(name)) => *name == group_value,
                             MenuAction::Action(action) => is_current(config, action),
@@ -341,7 +340,7 @@ impl Palette {
                         if entry.is_current && matches!(entry.kind, Kind::Ask(_)) {
                             entry.about.clone_from(&group_value);
                         }
-                        self.entries.push(entry.within(idx, name));
+                        self.entries.push(entry);
                     }
                 }
                 let number = match ctx {
@@ -350,7 +349,7 @@ impl Palette {
                     MenuContext::VisibleLines => LINES,
                     _ => return,
                 };
-                let mut entry = Entry::new(Kind::Run(Action::NoOp), "", "").within(idx, name);
+                let mut entry = Entry::new(Kind::Run(Action::NoOp), "", "", Some((idx, name)));
                 entry.number = Some(number);
                 entry.is_available = false;
                 self.entries.push(entry);
@@ -363,6 +362,18 @@ impl Palette {
         match entry.group {
             Some(group) => format!("{} {}", self.entries[group].name, entry.name),
             None => entry.name.clone(),
+        }
+    }
+
+    /// Compare a history item without allocating the full name of every candidate.
+    fn has_name(&self, entry: &Entry, name: &str) -> bool {
+        match entry.group {
+            Some(group) => {
+                name.strip_prefix(self.entries[group].name.as_str())
+                    .and_then(|rest| rest.strip_prefix(' '))
+                    == Some(entry.name.as_str())
+            }
+            None => entry.name == name,
         }
     }
 
@@ -433,11 +444,21 @@ impl Palette {
     }
 
     pub fn type_char(&mut self, chr: char) {
+        self.type_chars(std::iter::once(chr));
+    }
+
+    /// Only the last search in a batch will be shown or previewed.
+    pub(crate) fn type_chars(&mut self, chars: impl Iterator<Item = char>) {
         if let Some(input) = &mut self.input {
-            input.handle_input(chr);
-        } else if !chr.is_control() {
-            self.query.push(chr);
-            self.find();
+            for chr in chars {
+                input.handle_input(chr);
+            }
+        } else {
+            let old_len = self.query.len();
+            self.query.extend(chars.filter(|chr| !chr.is_control()));
+            if self.query.len() != old_len {
+                self.find();
+            }
         }
     }
 
@@ -714,7 +735,7 @@ impl Palette {
                 let is_current = *about == number.to_string();
                 let ending = if number == 1 { "" } else { "s" };
                 let value = format!("{number} {}{ending}", kind.unit);
-                let mut entry = Entry::new(Kind::Run(action), value, "").within(group, name);
+                let mut entry = Entry::new(Kind::Run(action), value, "", Some((group, name)));
                 entry.number = Some(kind);
                 entry.is_current = is_current;
                 self.entries[idx] = entry;
@@ -724,7 +745,7 @@ impl Palette {
 }
 
 /// The same as in the menu, but with names that make sense on their own
-fn to_entry(item: &MenuItem, ctx: &MenuContext) -> Option<Entry> {
+fn to_entry(item: &MenuItem, ctx: &MenuContext, group: (usize, &str)) -> Option<Entry> {
     let MenuAction::Action(action) = &item.action else {
         return None;
     };
@@ -737,19 +758,24 @@ fn to_entry(item: &MenuItem, ctx: &MenuContext) -> Option<Entry> {
     } else {
         item.name().to_string()
     };
+    let new = |kind, name: String, names: &str| Entry::new(kind, name, names, Some(group));
     let entry = match action {
         Action::ModalOpen(
             ctx @ (ModalContext::CustomTime
             | ModalContext::CustomWordCount
             | ModalContext::CustomLineCount),
-        ) => Entry::new(Kind::Ask(ctx.clone()), "custom", "other own number"),
-        Action::ModalOpen(_) => Entry::new(
+        ) => new(
+            Kind::Ask(ctx.clone()),
+            "custom".to_owned(),
+            "other own number",
+        ),
+        Action::ModalOpen(_) => new(
             Kind::Run(action.clone()),
             name.to_lowercase(),
             "custom text",
         ),
         // others chose these names
-        Action::SetTheme(_) => Entry::new(Kind::Run(action.clone()), name, ""),
+        Action::SetTheme(_) => new(Kind::Run(action.clone()), name, ""),
         Action::SetAsciiArt(art) => {
             let keywords = match art.as_str() {
                 "Launch" => "speed rocket terminal",
@@ -758,14 +784,14 @@ fn to_entry(item: &MenuItem, ctx: &MenuContext) -> Option<Entry> {
                 "Featured" => "badge pinned favorite",
                 _ => "",
             };
-            Entry::new(Kind::Run(action.clone()), name.to_lowercase(), keywords)
+            new(Kind::Run(action.clone()), name.to_lowercase(), keywords)
         }
         Action::SetOpponent(opponent) => {
-            let mut entry = Entry::new(Kind::Run(action.clone()), name, "");
+            let mut entry = new(Kind::Run(action.clone()), name, "");
             entry.about = opponent.description();
             entry
         }
-        _ => Entry::new(Kind::Run(action.clone()), name.to_lowercase(), ""),
+        _ => new(Kind::Run(action.clone()), name.to_lowercase(), ""),
     };
     Some(entry)
 }

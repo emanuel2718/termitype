@@ -6,10 +6,13 @@ pub mod typing;
 use crate::{
     config::ModeKind,
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT},
+    db::Db,
+    log_info,
     quotes::QuoteLength,
     replay::Recording,
 };
 use report::Report;
+use std::time::{Duration, Instant};
 
 /// Days are counted by their julian day number, which SQLite can do in the local time zone
 pub type Day = i64;
@@ -18,6 +21,12 @@ pub const SECONDS_PER_DAY: i64 = 86_400;
 /// What the last replays are compared to. Those have to be this many days old, and not much older
 pub const DAYS_TO_COMPARE: Day = 90;
 const OLDEST_DAYS_TO_COMPARE: Day = 180;
+/// Group short recordings to avoid reacquiring a read lock for each one.
+/// The database also stops early on batches of long recordings.
+const RECORDINGS_PER_READ: usize = 128;
+/// Room for the largest built-in word list plus four-digit numbers. For a
+/// larger vocabulary, rebuild on demand instead of retaining two word tables.
+const MAX_CACHED_WORDS: usize = 16_384;
 
 /// What there is to look at
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -119,6 +128,15 @@ pub struct Filter {
     pub language: Option<usize>,
 }
 
+impl Filter {
+    fn matches(self, test: &Test) -> bool {
+        self.length.is_none_or(|length| length == test.length)
+            && self
+                .language
+                .is_none_or(|language| language == test.language)
+    }
+}
+
 /// The part of the filter to change
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilterPart {
@@ -182,6 +200,15 @@ pub struct Stats {
     lengths: Vec<Length>,
     /// The last ones and some older ones, with the place of the test
     recordings: Vec<(usize, Recording)>,
+    /// Replay ids and test indices still to be read, in ascending id order.
+    pub(crate) pending: Vec<(i64, usize)>,
+    pub(crate) replay_error: bool,
+    /// Already analyzed for this filter. Changing the filter restarts only this pass.
+    next_recording: usize,
+    scratch: typing::Scratch,
+    /// Clearing a filter takes you back here. Keep just this one completed report
+    /// for the lifetime of the open Stats screen.
+    unfiltered: Option<Box<Report>>,
     pub order: Order,
     /// The key to look at, by its place in the list of the report
     pub picked_key: usize,
@@ -218,7 +245,8 @@ impl Stats {
             recordings,
             ..Self::default()
         };
-        stats.update();
+        stats.start_report();
+        stats.finish_report();
         stats
     }
 
@@ -229,9 +257,17 @@ impl Stats {
     }
 
     pub fn change_filter(&mut self, part: FilterPart, is_next: bool) {
+        self.start_filter(part, is_next);
+        if self.is_loading() {
+            self.finish_report();
+        }
+    }
+
+    pub(crate) fn start_filter(&mut self, part: FilterPart, is_next: bool) {
         if self.page == Page::Badges {
             return;
         }
+        let previous = self.filter;
         match part {
             FilterPart::Range => {
                 self.filter.range = neighbor(&Range::ALL, &self.filter.range, is_next);
@@ -245,7 +281,26 @@ impl Stats {
                 self.filter.language = neighbor(&languages, &self.filter.language, is_next);
             }
         }
-        self.update();
+        if self.filter == previous {
+            return;
+        }
+        if previous == Filter::default()
+            && !self.is_loading()
+            && self.report.typing.word_count() + self.report.typing_before.word_count()
+                <= MAX_CACHED_WORDS
+        {
+            self.unfiltered = Some(Box::new(std::mem::take(&mut self.report)));
+        }
+        if self.filter == Filter::default()
+            && let Some(report) = self.unfiltered.take()
+        {
+            self.report = *report;
+            self.next_recording = self.recordings.len();
+            self.picked_key = 0;
+            self.finish_report();
+        } else {
+            self.start_report();
+        }
     }
 
     pub fn change_key(&mut self, is_next: bool) {
@@ -264,38 +319,87 @@ impl Stats {
         }
     }
 
-    fn update(&mut self) {
-        let Filter {
-            range,
-            length,
-            language,
-        } = self.filter;
-        let is_same_kind = |test: &Test| {
-            length.is_none_or(|length| length == test.length)
-                && language.is_none_or(|language| language == test.language)
+    fn start_report(&mut self) {
+        let tests: Vec<_> = if self.filter.length.is_none() && self.filter.language.is_none() {
+            self.tests.iter().collect()
+        } else {
+            self.tests
+                .iter()
+                .filter(|t| self.filter.matches(t))
+                .collect()
         };
-        let tests: Vec<&Test> = self
+        self.report = Report::new(&tests, self.filter.range, self.today);
+        self.next_recording = 0;
+        self.picked_key = 0;
+    }
+
+    pub(crate) fn is_loading(&self) -> bool {
+        !self.pending.is_empty() || self.next_recording < self.recordings.len()
+    }
+
+    fn add_next(&mut self) {
+        let (idx, recording) = &self.recordings[self.next_recording];
+        self.next_recording += 1;
+        let Some(test) = self
             .tests
-            .iter()
-            .filter(|test| is_same_kind(test))
-            .collect();
-        let mut report = Report::new(&tests, range, self.today);
-        for (idx, recording) in &self.recordings {
-            let Some(test) = self.tests.get(*idx).filter(|test| is_same_kind(test)) else {
-                continue;
-            };
-            if range.includes(test.day, self.today) {
-                report.typing.add(recording);
+            .get(*idx)
+            .filter(|test| self.filter.matches(test))
+        else {
+            return;
+        };
+        if self.filter.range.includes(test.day, self.today) {
+            self.report.typing.add_with(recording, &mut self.scratch);
+        }
+        let age = self.today - test.day;
+        if (DAYS_TO_COMPARE..OLDEST_DAYS_TO_COMPARE).contains(&age) {
+            self.report
+                .typing_before
+                .add_with(recording, &mut self.scratch);
+        }
+    }
+
+    fn finish_report(&mut self) {
+        while self.next_recording < self.recordings.len() {
+            self.add_next();
+        }
+        self.report.rank();
+        self.report.sort(self.order);
+        self.scratch = typing::Scratch::default();
+    }
+
+    /// Take a turn between input batches. Only the completed rankings are drawn.
+    /// Reading a batch, analyzing one test and ranking are indivisible.
+    pub(crate) fn advance(&mut self, db: &Db, budget: Duration) -> bool {
+        if !self.is_loading() {
+            return false;
+        }
+        let start = Instant::now();
+        while self.is_loading() {
+            if self.next_recording == self.recordings.len() {
+                let split = self.pending.len().saturating_sub(RECORDINGS_PER_READ);
+                let batch = &self.pending[split..];
+                match db.read_recordings(batch, &mut self.recordings) {
+                    Ok(remaining) => self.pending.truncate(split + remaining),
+                    Err(err) => {
+                        log_info!("DB: could not read replays: {err}");
+                        // Never rank a partial sample as if it were the entire history.
+                        self.replay_error = true;
+                        self.pending.clear();
+                        self.recordings.clear();
+                        self.next_recording = 0;
+                        self.report.typing = typing::Typing::default();
+                        self.report.typing_before = typing::Typing::default();
+                    }
+                }
+            } else {
+                self.add_next();
             }
-            let age = self.today - test.day;
-            if (DAYS_TO_COMPARE..OLDEST_DAYS_TO_COMPARE).contains(&age) {
-                report.typing_before.add(recording);
+            if start.elapsed() >= budget && self.is_loading() {
+                return false;
             }
         }
-        report.rank();
-        report.sort(self.order);
-        self.report = report;
-        self.picked_key = 0;
+        self.finish_report();
+        true
     }
 }
 
@@ -390,6 +494,27 @@ mod tests {
             day,
             second: 21 * 3600,
         }
+    }
+
+    #[test]
+    fn a_large_word_table_is_rebuilt_instead_of_retained_twice() {
+        let mut text = String::new();
+        for idx in 0..=MAX_CACHED_WORDS {
+            use std::fmt::Write;
+            write!(text, "w{idx} ").unwrap();
+        }
+        let mut recording = Recording::default();
+        for i in 1..=text.len() {
+            recording.replay.record(Duration::from_millis(i as u64), i);
+        }
+        recording.text = Some(text);
+        let tests = vec![test((ModeKind::Time, 30), 100.0, 100)];
+        let mut stats = Stats::new(tests, vec!["english".to_owned()], vec![(0, recording)], 100);
+        assert_eq!(stats.report.typing.word_count(), MAX_CACHED_WORDS + 1);
+        stats.start_filter(FilterPart::Range, true);
+        assert!(stats.unfiltered.is_none());
+        stats.change_filter(FilterPart::Range, false);
+        assert_eq!(stats.report.typing.word_count(), MAX_CACHED_WORDS + 1);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Performance
 
+The first three sections cover the 0.1.0 release. The [0.1.1 follow-up](#011-follow-up) compares
+the rebased performance audit build with the changes to startup, rendering, Stats and bundled text.
+The original audit and its scripts are in `docs/perf-audit-report.md` in the source checkout.
+
 We measured termitype 0.1.0 on an Apple M4 with Rust 1.89. The median time from a key press to the
 terminal receiving the update was under 0.1 ms at both sizes we tested. The terminal still has to
 draw the update. At idle, the app recorded no CPU time or wakeups over eight seconds.
@@ -63,26 +67,148 @@ In an earlier 30-second test at 80x24, we measured the cost of moving four oppon
 | Typing at 120 WPM: wakeups per second | 1 | 11 |
 | Idle: CPU time and wakeups | 0 | 0 |
 
+## 0.1.1 follow-up
+
+Both release binaries used Rust 1.89.0 on the same Apple M4 with bundled SQLite and the same
+compiler settings. Each launch used a fresh settings directory. Memory here is the macOS physical
+footprint of the app. It excludes the terminal emulator. The timings include process startup and
+end when the pseudo-terminal receives the first complete synchronized frame.
+
+| Terminal | Median footprint before | After | Median first frame before | After |
+| :--- | ---: | ---: | ---: | ---: |
+| 80×24 | 1.67 MiB | 1.45 MiB | 8.88 ms | 7.19 ms |
+| 120×40 | 1.95 MiB | 1.52 MiB | 8.98 ms | 9.10 ms |
+| 250×80 | 3.37 MiB | 1.56 MiB | 8.55 ms | 7.99 ms |
+
+These are medians of 24 launches per binary and size, with the order shuffled each round.
+The largest change in memory is on wide terminals. Blank space around a test no longer needs
+two grids of cells. Full-window views can grow the grids again, and the allocator can keep that
+memory after the view closes.
+
+For typing at 120 WPM, we used the default effects and included the first key and the opening
+fade. Each run typed the prompt chosen by the app. We sampled memory at 10 Hz and divided
+process CPU time by elapsed time. A fully occupied core would read 100%.
+
+| Terminal | Runs per build | Mean footprint before | After | CPU before | After |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| 120×40 | 10 × 10 s | 2.01 MiB | 1.59 MiB | 0.1047% | 0.0865% |
+| 120×40 | 8 × 30 s | 2.03 MiB | 1.59 MiB | 0.0976% | 0.0936% |
+| 250×80 | 6 × 5 s | 3.41 MiB | 1.61 MiB | 0.1943% | 0.0769% |
+
+During the ten-second runs, the first 250 ms took 18.32 and 4.91 million instructions
+on average before and after the change. The remaining 97 keys took 3.59 and 3.62 million.
+Most of the saving came from the fade. CPU varied across runs and the shorter tests give the
+fade more weight. Compare the two builds within each row. The same baseline executable
+averaged 0.0528% CPU in an earlier set of ten short runs and 0.1047% in this one.
+
+All 16 full-length tests saved one replay apiece and scored 120 WPM with 100% accuracy.
+Including the next two seconds on the results screen, CPU averaged
+0.148% and 0.127% of one core respectively.
+
+With 25,000 results and 5,000 replays, a heap snapshot while Stats was open showed 480 KiB
+less live memory. After closing Stats, live allocations totaled 1,040,880 bytes in both builds
+at visits 1, 5 and 25. Across six processes per build, mean footprint after 25 visits was
+9.18 MiB and 9.20 MiB respectively. A separate check of 80 paired launches measured the median
+time from Ctrl+S to a complete report, including replay analysis. It took
+23.09 ms and 23.00 ms respectively.
+
+We also ran 250 consecutive ten-word tests per process with animations disabled and checked each
+database for the expected result and replay counts, nonempty recordings and SQLite integrity.
+In a 250×80 window with a fresh profile and no Stats visits, the final footprint measured
+4.38 MiB before and 3.00 MiB after in one paired run. With a large history and ten Stats visits at
+120×40, the two pairs finished between 9.50 and 10.53 MiB. The first-prompt figures above describe
+a different part of the session.
+
+The executable went from 3,328,960 to 3,114,832 bytes, saving 209 KiB. Compressing each executable
+with gzip at level 9 produced 1,719,843 and 1,733,213 bytes respectively, an increase of 13 KiB.
+The app expands individual word lists, quotes and pictures the first time it needs their text.
+Opening every packed entry would keep about 328 KiB of decoded text in memory until exit.
+
 ## Measure it yourself
+
+### Comparing revisions
+
+Run these commands from a Git checkout on Linux or macOS. The full run takes several
+minutes. The first run also builds the dependencies.
+
+```sh
+./scripts/bench.sh                            # fetch the latest origin/main
+./scripts/bench.sh origin/main                # use the last fetched origin/main
+./scripts/bench.sh HEAD                       # isolate uncommitted changes
+./scripts/bench.sh HEAD~5                     # use an older local revision
+TTY_BENCH_ONLY=startup,sustained,paste ./scripts/bench.sh
+```
+
+**Base** is the selected commit. Any local branch, tag or commit that builds with
+`cargo build --locked --release` and supports the selected tests can serve as the base.
+**Current** is the working tree, including staged and unstaged edits. The script extracts
+the base into a temporary directory and builds both releases and the benchmark driver
+separately under `target/bench`. It leaves the checkout, the usual release binary and
+your typing history alone. Use `nix develop` if you need the project's Rust toolchain.
+
+In each pull request, open **Performance → Compare with base** and the run summary.
+It compares the base commit from the event with the result of applying the PR to
+that commit. Both run on the same Linux runner. The summary lists the commit IDs,
+highlights common workloads and includes the full table under **All measurements**.
+
+Change is relative to the base. A negative change in cost is an improvement.
+When a cost starts at zero the report shows the absolute increase. A `!` marks an
+increase that reaches both thresholds in its row.
+
+| Measurement | Relative increase | Minimum increase |
+|---|---:|---:|
+| Executable size | 2% | — |
+| Memory footprint | 10% | 128 KiB |
+| Idle or typing CPU | 20% | 250 µs/s (0.025 percentage points of one core) |
+| Median launch, startup CPU, shutdown, burst or paste time | 20% | 0.5 ms |
+| Median repaint or first-key latency, mean CPU time per key | 20% | 5 µs |
+| Mean output per key | 20% | 4 bytes |
+| Keys without observed cursor movement | — | 1 key |
+
+These are review thresholds. A warning leaves the check green. Build errors and failed
+benchmark assertions fail the check. Shared runners vary, especially at the tail, so repeat
+a flagged workload locally before drawing conclusions. In the full table, divide CPU in
+µs/s by 10,000 to get percent of one core. Memory is private dirty memory on Linux and the
+process's physical footprint on macOS. Compare the two columns within a run.
+
+### Running the benchmarks directly
 
 ```sh
 cargo bench --bench tty    # the real program, from the outside
 cargo bench --bench lib    # time spent in termitype for each key press
 ```
 
-`benches/tty.rs` runs the program in a pseudo-terminal, types what is below the cursor, and knows nothing
-about how it works. So it can also compare two versions:
+`benches/tty.rs` runs the program in a pseudo-terminal and types what is below the cursor.
+To compare release binaries, build each version in its own checkout with a separate target
+directory. Cargo can rebuild `target/release/termitype` with different dependency features
+when compiling the benchmarks. Pass the two saved executables to the same driver.
 
 ```sh
-cargo bench --bench tty -- old=/path/to/old/termitype new=target/release/termitype
+cargo build --locked --release --target-dir target/standalone
+cargo bench --locked --bench tty -- \
+  old=/path/to/old/target/standalone/release/termitype \
+  new=target/standalone/release/termitype
 ```
 
-CPU time, wakeups and memory come from the operating system. On Linux it can not tell instructions and
-system calls. The time ends when the terminal has received the output. How long a terminal takes to
-paint it comes on top, and is not measured. The table with 100 ms between the keys comes from a separate
-program that is not part of the repository.
+Use `TTY_BENCH_ONLY=startup,latency,sustained,flood,paste` to select cases. `flood` sends ordinary
+keystrokes. `paste` sends a bracketed paste to the command palette and verifies that the key after
+it closes the palette. The typing test ignores bracketed paste.
+
+The historical tables above used the earlier harness. The current version reports the first
+observed launch separately from launches with fresh and reused settings. None of these clears the
+operating system's caches. Startup also measures Ctrl+C through process exit.
+
+The clock stops when the benchmark reads the output. Terminal painting takes additional time.
+The PTY can split or combine writes, so its read count cannot tell you how many writes the app made.
+The benchmark counts keys without observed cursor movement separately. Paced runs at 60, 120, 250
+and 800 WPM report how late keys were sent and how long cursor motion took from the intended send time.
+The sender still waits for a reply or timeout before sending the next key. CPU time, wakeups and
+memory come from the operating system. On Linux the instruction and system call counters are unavailable.
 
 ## How it works
+
+**Start with saved settings.** With no arguments, `src/lib.rs` uses the command's defaults
+directly and loads the usual settings and keys. Passing any arguments runs the full CLI parser.
 
 **Answer first, think later.** While you are looking for the next key, everything that it will send
 to the terminal is worked out already. If the key is the expected one, as nearly always, then its
@@ -98,36 +224,48 @@ in 20 ms, and then the frames stop until the next key. macOS lets timers be late
 which makes such a movement stutter, so there the app asks the kernel for precise ones, and only
 while something moves. See `src/tui/caret.rs`.
 
-**Sleep until something happens.** There is no frame rate. The app waits for a key, or for the next full
-second of a running test. See `run` in `src/app.rs`.
+**Sleep until something happens.** The app waits for input or the next change on screen.
+Stats shows the overview first, then processes replays in small batches and checks for input
+between them. It uses the result count to reserve space and shares the selected tests between
+the report and its summary. Close Stats to cancel the work. See `run` in `src/app.rs`.
 
 **Touch only what changed.** The tracker knows which letters a key press changed, the view remembers
 where lines break, and only those cells are written. So the length of the test does not matter. See
 `src/tracker.rs` and `src/tui/components/typing_area.rs`.
 
+**Keep the margins blank.** The live renderer stores the cells from the title through the
+shortcuts and represents the empty margins with one background cell. A notification that fits
+below the shortcuts can have its own small buffer. Menus, Stats, confetti, Neofetch results
+and overlapping notifications get the full window. During the opening fade, only the title,
+mode bar and shortcuts fade. Typing and racing continue to update individual cells.
+
 **Remember the state of the terminal.** `src/tui/screen.rs` keeps track of the colors and of the cursor,
-and only sends what is different. So the echo of a correct letter is just the letter. Everything goes out
-in one write, and larger updates ask the terminal to
+and only sends what is different. So the echo of a correct letter is usually just the letter.
+Each flush groups its changes into a buffer, and larger updates ask the terminal to
 [paint them at once](https://gist.github.com/christianparpart/d8a62cc1ab659194337d73e399004036).
 
 **Animations end.** Changes fade in and out at 60 frames per second for at most 0.2 seconds, the
-results take 0.65 and confetti 1.8. Then there are no frames until the next change. A key never waits
-for an animation: its letter is sent at once, and the next frame carries on from there. See
+results take 0.65 and confetti 1.8. If a write takes a full frame interval, the next draw finishes
+the effect so slow connections have less output to drain. The write itself can still block. See
 `src/tui/renderer.rs`.
 
 **Races do not get in the way.** A racer is nothing but a position and the time of its next step.
 The app sleeps until then, and at least 40 ms, so there are at most 25 updates per second, however
-many take part. Only the cells between the old and the new position are written. A recorded test
-takes one or two bytes for each key, less than a kilobyte for a minute. The text comes on top of that,
-and four to six bytes for each mistake. See `src/race.rs`, `src/replay.rs` and `src/mistakes.rs`.
+many take part. Only the cells between the old and the new position are written. Replay timing usually
+takes one or two bytes per advance. At 120 WPM, 600 advances spaced 100 ms apart take 1,200 bytes.
+Jumps, mistakes and the saved text take additional space. See `src/race.rs`, `src/replay.rs` and
+`src/mistakes.rs`.
 
 **Let the kernel watch.** On Omarchy termitype changes its colors along with the desktop. It neither
 asks for them again and again nor has a thread for that. The kernel reports a new theme with the
 signal that terminals send when their size changes, and the app wakes up from that anyway. See
 `src/desktop.rs`.
 
-**Prepare at compile time.** `build.rs` turns the themes and all word lists into tables that need no
-parsing and no allocation when the app starts.
+**Prepare at compile time.** `build.rs` validates the bundled text and produces the theme and
+word tables. It packs each word list, quote collection or ASCII picture where DEFLATE saves at
+least 512 bytes. The default English list stays ready to use. Listing or checking a name never
+unpacks the file. Reading packed text expands it once and keeps it available for the rest of the
+process, so browsing many pictures or languages can use more heap.
 
 **Pictures are drawn before anybody asks for them.** Finding the letters that look like a logo takes far
 longer than a frame may, so `examples/draw_art` does that once, for nine sizes, and the app only picks the

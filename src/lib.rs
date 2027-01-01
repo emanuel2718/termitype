@@ -71,13 +71,15 @@ pub fn start() -> anyhow::Result<()> {
             _ => None,
         };
         let keys = KeyMap::new(&keys.unwrap_or_default().keys);
-        let mut output = io::stdout().lock();
+        // One write for a short listing, including when stdout is line-buffered.
+        let mut output = io::BufWriter::new(io::stdout().lock());
         for line in listing.lines(&keys) {
             // whoever reads it may have seen enough, `head` for example
             if writeln!(output, "{line}").is_err() {
                 break;
             }
         }
+        let _ = output.flush();
         return Ok(());
     }
     logger::init()?;
@@ -126,6 +128,9 @@ pub fn start() -> anyhow::Result<()> {
         }
     });
     if let Some(signal) = terminal::stopped_by() {
+        if let Err(err) = &result {
+            eprintln!("termitype: {err}");
+        }
         // what a shell reports for a process that was ended by a signal
         std::process::exit(128 + signal);
     }
@@ -133,11 +138,16 @@ pub fn start() -> anyhow::Result<()> {
 }
 
 fn parse_args() -> Cli {
+    // Starting a test with the saved settings needs no argument parser.
+    let args = std::env::args_os();
+    if args.len() <= 1 {
+        return Cli::default();
+    }
     let mut command = Cli::command();
     if let Some(path) = SettingsFile::new().shown_path() {
         command = command.after_help(format!("Your settings and keys are in {path}"));
     }
-    Cli::from_arg_matches(&command.get_matches()).unwrap_or_else(|err| err.exit())
+    Cli::from_arg_matches(&command.get_matches_from(args)).unwrap_or_else(|err| err.exit())
 }
 
 /// Nobody gets the results back, so this is not for those who only wanted other settings

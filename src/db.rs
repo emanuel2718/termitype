@@ -5,7 +5,7 @@ use crate::{
     common::filesystem::config_dir,
     config::{CUSTOM_LANGUAGE, Config, ModeKind, Setting},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
-    error::{AppError, AppResult},
+    error::AppResult,
     log_debug, log_info,
     mistakes::Mistakes,
     race::{History, Run},
@@ -16,7 +16,7 @@ use crate::{
 use chrono::{DateTime, FixedOffset, Utc};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 
 const SCHEMA_VERSION: i32 = 8;
 /// Dates are stored as text in UTC
@@ -26,7 +26,7 @@ const DATE_FORMAT: &str = "%F %T%.f%:z";
 const OLDEST_READABLE_VERSION: i32 = 4;
 /// How long to wait for another termitype that is just saving something. Nothing can be typed until
 /// then
-const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_millis(100);
 /// The same if there is nothing else left to do
 pub const PATIENT_TIMEOUT: Duration = Duration::from_secs(5);
 const DEFAULT_LEADERBOARD_LIMIT: usize = 25;
@@ -95,9 +95,9 @@ fn stored_language(config: &Config) -> String {
 }
 
 /// Nobody wants to see the number
-fn shown_language(stored: String) -> String {
+fn shown_language(stored: &str) -> &str {
     match stored.strip_prefix(CUSTOM_LANGUAGE) {
-        Some(rest) if rest.starts_with(' ') => CUSTOM_LANGUAGE.to_string(),
+        Some(rest) if rest.starts_with(' ') => CUSTOM_LANGUAGE,
         _ => stored,
     }
 }
@@ -197,6 +197,13 @@ impl SortOrder {
             SortOrder::Descending => "DESC",
         }
     }
+
+    fn reversed(&self) -> Self {
+        match self {
+            Self::Ascending => Self::Descending,
+            Self::Descending => Self::Ascending,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -238,7 +245,7 @@ fn read_result(row: &rusqlite::Row) -> rusqlite::Result<LeaderboardResult> {
         id: Some(row.get(0)?),
         mode_kind: row.get(1)?,
         mode_value: row.get(2)?,
-        language: shown_language(row.get(3)?),
+        language: shown_language(row.get_ref(3)?.as_str()?).to_owned(),
         wpm: row.get::<_, f64>(4)?.round() as u16,
         raw_wpm: row.get::<_, f64>(5).unwrap_or(0.0).round() as u16,
         accuracy: row.get(6)?,
@@ -310,6 +317,10 @@ impl Db {
         Ok(db)
     }
 
+    pub(crate) fn set_busy_timeout(&self, timeout: Duration) -> AppResult<()> {
+        Ok(self.conn.busy_timeout(timeout)?)
+    }
+
     #[cfg(test)]
     pub fn new_in_memory() -> AppResult<Self> {
         let connection = Connection::open_in_memory()?;
@@ -321,6 +332,9 @@ impl Db {
     }
 
     fn init(&mut self, timeout: Duration) -> AppResult<()> {
+        // Stats reuses a full batch and a shorter final batch. Each distinct
+        // length otherwise keeps another prepared IN list after Stats closes.
+        self.conn.set_prepared_statement_cache_capacity(2);
         self.conn.execute("PRAGMA foreign_keys = ON", [])?;
         // in KiB. Everything that is read is small, and it is hardly ever read twice
         self.conn.execute_batch("PRAGMA cache_size = -256")?;
@@ -666,55 +680,80 @@ impl Db {
     /// Days in a row with a test. They are only counted again if it may not be `known` any more
     pub fn streak(&self, known: Streak) -> AppResult<Streak> {
         let today = self.today()?;
-        let last_id = self
-            .conn
-            .query_row("SELECT MAX(id) FROM results", [], |row| row.get(0))?;
-        if (known.today, known.last_id) == (today, last_id) {
-            return Ok(known);
-        }
         let mut statement = self.conn.prepare(&format!(
             // dates are stored as text with a time zone, so sorting by them is not reliable
-            "SELECT {} FROM results ORDER BY id DESC",
+            "SELECT id, {} FROM results ORDER BY id DESC",
             day_of("created_at")
         ))?;
-        // rows are only read for as long as they are part of it
-        let days = statement.query_map([], |row| row.get(0))?;
+        let mut rows = statement.query_map([], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, Option<Day>>(1)?))
+        })?;
+        let newest = rows.next().transpose()?;
+        let mut rows = rows.map_while(Result::ok).peekable();
+        let last_id = newest.map(|(id, _)| id);
+        if known.today == today {
+            if known.last_id == last_id {
+                return Ok(known);
+            }
+            // Another test on the same local day cannot lengthen the streak. Check
+            // that the previous result is still there, including after a reset.
+            if let Some((_, Some(day))) = newest
+                && let Some(id) = known.last_id
+                && rows.peek() == Some(&(id, Some(day)))
+            {
+                return Ok(Streak { last_id, ..known });
+            }
+        }
+        let days = newest.into_iter().chain(rows).map_while(|(_, day)| day);
         Ok(Streak {
-            days: stats::current_streak(days.map_while(Result::ok), today),
+            days: stats::current_streak(days, today),
             today,
             last_id,
         })
     }
 
     pub fn stats(&self) -> AppResult<Stats> {
+        let mut stats = self.stats_for_display()?;
+        stats.advance(self, Duration::MAX);
+        Ok(stats)
+    }
+
+    /// The overview only needs results. Leave reading and analyzing replay blobs for
+    /// the event loop so that a long recording history cannot delay the first frame.
+    pub(crate) fn stats_for_display(&self) -> AppResult<Stats> {
         let today = self.today()?;
         let mut last_old_id = 0;
-        let mut ids = HashMap::new();
+        // The result count is a hint. Another process can save or remove a test as we open.
+        let count = self.count()?;
+        let mut ids = Vec::with_capacity(count);
         let mut languages: Vec<String> = Vec::new();
-        let mut tests = Vec::new();
+        let mut tests = Vec::with_capacity(count);
         let mut statement = self.conn.prepare(
             "SELECT id, mode_kind, mode_value, language, wpm, accuracy, consistency,
                 unixepoch(created_at, 'localtime') AS time
-             FROM results WHERE time IS NOT NULL ORDER BY id",
+             FROM results ORDER BY id",
         )?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
+            // SQLite would evaluate unixepoch twice if we also tested its alias in WHERE.
+            let Some(time) = row.get::<_, Option<i64>>(7)? else {
+                continue;
+            };
             let kind = ModeKind::from_display(row.get_ref(1)?.as_str().unwrap_or_default());
-            let language = shown_language(row.get(3)?);
+            let language = shown_language(row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?);
             let language = languages
                 .iter()
                 .position(|known| *known == language)
                 .unwrap_or_else(|| {
-                    languages.push(language);
+                    languages.push(language.to_owned());
                     languages.len() - 1
                 });
-            let time: i64 = row.get(7)?;
             let day = time.div_euclid(SECONDS_PER_DAY) + FIRST_UNIX_DAY;
             let id: i64 = row.get(0)?;
             if day <= today - DAYS_TO_COMPARE {
                 last_old_id = id;
             }
-            ids.insert(id, tests.len());
+            ids.push(id);
             tests.push(Test {
                 length: (kind, row.get(2)?),
                 language,
@@ -726,37 +765,62 @@ impl Db {
             });
         }
 
-        // it is only one part of it, and missing if the upgrade is still waiting, see `init`
-        let recordings = self
-            .recordings_for_stats(&ids, last_old_id)
-            .unwrap_or_else(|err| {
+        let mut stats = Stats::new(tests, languages, Vec::new(), today);
+        // Some older databases do not have replays yet. See `init`.
+        match self.replay_ids(&ids, last_old_id) {
+            Ok(pending) => stats.pending = pending,
+            Err(err) => {
+                stats.replay_error = true;
                 log_info!("DB: no replays to read: {err}");
-                Vec::new()
-            });
-        Ok(Stats::new(tests, languages, recordings, today))
+            }
+        }
+        Ok(stats)
     }
 
-    /// The last ones, and a few up to the old one. Comes with the place of each test, which is what the
-    /// ids lead to
-    fn recordings_for_stats(
-        &self,
-        ids: &HashMap<i64, usize>,
-        last_old_id: i64,
-    ) -> AppResult<Vec<(usize, Recording)>> {
+    /// Locate each replay in the sorted result ids. There are at most 600 lookups,
+    /// even with years of results. UNION counts overlapping samples just once.
+    fn replay_ids(&self, ids: &[i64], last_old_id: i64) -> AppResult<Vec<(i64, usize)>> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT result_id, replays.data, mistakes.data, text
-             FROM replays LEFT JOIN mistakes USING (result_id)
-             WHERE result_id IN (
+            "SELECT result_id FROM (
                 SELECT result_id FROM replays ORDER BY result_id DESC LIMIT {REPLAYS_FOR_STATS}
-             ) OR result_id IN (
+             ) UNION SELECT result_id FROM (
                 SELECT result_id FROM replays WHERE result_id <= ?1
                 ORDER BY result_id DESC LIMIT {REPLAYS_TO_COMPARE}
-             )"
+             ) ORDER BY result_id"
         ))?;
         let mut rows = statement.query([last_old_id])?;
-        let mut recordings = Vec::new();
+        let mut pending = Vec::new();
         while let Some(row) = rows.next()? {
-            let Some(idx) = ids.get(&row.get(0)?) else {
+            let id = row.get(0)?;
+            if let Ok(idx) = ids.binary_search(&id) {
+                pending.push((id, idx));
+            }
+        }
+        Ok(pending)
+    }
+
+    /// Fetch a small batch in one read transaction. No statement or lock survives
+    /// a turn of the event loop, and deleted replays simply disappear.
+    /// Return how many of the oldest ids still need to be read.
+    pub(crate) fn read_recordings(
+        &self,
+        ids: &[(i64, usize)],
+        recordings: &mut Vec<(usize, Recording)>,
+    ) -> AppResult<usize> {
+        const BYTE_BUDGET: usize = 512 * 1024;
+        let mut bytes = 0;
+        let places = std::iter::repeat_n("?", ids.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut statement = self.conn.prepare_cached(&format!(
+            "SELECT result_id, replays.data, mistakes.data, text
+             FROM replays LEFT JOIN mistakes USING (result_id)
+             WHERE result_id IN ({places}) ORDER BY result_id DESC"
+        ))?;
+        let mut rows = statement.query(rusqlite::params_from_iter(ids.iter().map(|(id, _)| id)))?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let Ok(slot) = ids.binary_search_by_key(&id, |&(key, _)| key) else {
                 continue;
             };
             let mistakes = row
@@ -769,9 +833,15 @@ impl Db {
                 mistakes: Mistakes::from_bytes(mistakes),
                 text: row.get(3)?,
             };
-            recordings.push((*idx, recording));
+            bytes += recording.replay.as_bytes().len()
+                + mistakes.len()
+                + recording.text.as_ref().map_or(0, String::len);
+            recordings.push((ids[slot].1, recording));
+            if bytes >= BYTE_BUDGET {
+                return Ok(slot);
+            }
         }
-        Ok(recordings)
+        Ok(0)
     }
 
     pub fn reset(&self) -> AppResult<usize> {
@@ -813,30 +883,60 @@ impl Db {
     }
 
     pub fn query_data(&self, query: &LeaderboardQuery) -> AppResult<LeaderboardState> {
-        if !self.is_valid_column(&query.sort_by) {
-            return Err(AppError::TermiDB(format!(
-                "Invalid sort column: {}",
-                query.sort_by.to_value()
-            )));
-        }
-        let sort_direction = query.sort_order.to_value();
-        let sort_col = query.sort_by.to_value();
+        self.query_page(query, false)
+    }
+
+    /// Read a window counted from the end. Keep the count, rows and speed bar scale
+    /// on the same snapshot if another instance saves a test while we are here.
+    pub(crate) fn query_from_end(
+        &self,
+        query: &LeaderboardQuery,
+    ) -> AppResult<(LeaderboardState, u16)> {
+        let transaction = self.conn.unchecked_transaction()?;
+        let mut state = self.query_page(query, true)?;
+        state.data.reverse();
+        state.has_more = query.offset != 0;
+        let best: Option<f64> =
+            transaction.query_row("SELECT MAX(wpm) FROM results", [], |row| row.get(0))?;
+        transaction.commit()?;
+        Ok((state, best.unwrap_or_default().round() as u16))
+    }
+
+    fn query_page(&self, query: &LeaderboardQuery, from_end: bool) -> AppResult<LeaderboardState> {
+        // Ties have to reverse too. Match idx_filters for mode and the descending
+        // indexes for the other indexed columns. Unindexed sorts use insertion order.
+        let reverse = query.sort_order.reversed();
+        let (order, opposite) = if from_end {
+            (reverse.to_value(), query.sort_order.to_value())
+        } else {
+            (query.sort_order.to_value(), reverse.to_value())
+        };
+        let column = query.sort_by.to_value();
+        let by = match query.sort_by {
+            LeaderboardColumn::ModeKind => format!(
+                "mode_kind {order}, mode_value {order}, language {order}, numbers {order},
+                 punctuation {order}, symbols {order}, id {order}"
+            ),
+            _ if query.sort_by.has_index() => format!("{column} {order}, id {opposite}"),
+            _ if from_end => format!("{column} {order}, id DESC"),
+            _ => format!("{column} {order}, id ASC"),
+        };
         let count = self.count()?;
 
         let sql_payload = format!(
             "SELECT {RESULT_COLUMNS}
               FROM results
-             ORDER BY {} {}
-             LIMIT {} OFFSET {}",
-            sort_col, sort_direction, query.limit, query.offset
+             ORDER BY {by}
+             LIMIT ?1 OFFSET ?2"
         );
 
         let mut statement = self.conn.prepare(&sql_payload)?;
 
-        let results: Result<Vec<LeaderboardResult>, rusqlite::Error> =
-            statement.query_map([], read_result)?.collect();
+        let results: Result<Vec<LeaderboardResult>, rusqlite::Error> = statement
+            .query_map([query.limit, query.offset], read_result)?
+            .collect();
         let results = results?;
-        let has_more = query.offset + results.len() < count;
+        let has_more = query.offset.saturating_add(results.len()) < count;
 
         Ok(LeaderboardState {
             count,
@@ -859,6 +959,8 @@ impl Db {
         if query.offset == 0 || query.sort_by.has_index() {
             return self.query_data(query);
         }
+        // Reuse the read lock for the whole page, including the count.
+        let transaction = self.conn.unchecked_transaction()?;
         if ids_ahead.len() == 0 {
             // as many as there are already, as those have to be sorted again as well
             let count = query.offset.max(MIN_IDS_AHEAD);
@@ -875,6 +977,7 @@ impl Db {
         });
         let data = results.take(query.limit).collect::<Result<Vec<_>, _>>()?;
         let count = self.count()?;
+        transaction.commit()?;
         Ok(LeaderboardState {
             count,
             has_more: query.offset + data.len() < count,
@@ -898,26 +1001,6 @@ impl Db {
     fn count(&self) -> AppResult<usize> {
         let sql = "SELECT COUNT(*) FROM results";
         Ok(self.conn.query_row(sql, [], |row| row.get(0))?)
-    }
-
-    fn is_valid_column(&self, column: &LeaderboardColumn) -> bool {
-        let col = column.to_value();
-        let valid_cols = [
-            "mode_kind",
-            "mode_value",
-            "language",
-            "wpm",
-            "raw_wpm",
-            "accuracy",
-            "consistency",
-            "error_count",
-            "numbers",
-            "punctuation",
-            "symbols",
-            "created_at",
-        ];
-
-        valid_cols.contains(&col)
     }
 }
 
@@ -1263,6 +1346,175 @@ mod tests {
         assert_eq!(db.streak(today).unwrap().days, 0);
         insert(&mut db, &settings, 80, 0);
         assert_eq!(db.streak(today).unwrap().days, 1);
+    }
+
+    #[test]
+    fn a_same_day_save_reuses_the_streak_only_if_the_previous_result_is_there() {
+        let mut db = create_test_db();
+        let settings = TestSettings::new(&Config::default());
+        insert(&mut db, &settings, 80, 1);
+        insert(&mut db, &settings, 80, 0);
+        let today = db.streak(Streak::default()).unwrap();
+        let id = insert(&mut db, &settings, 81, 0);
+        let marked = Streak { days: 99, ..today };
+        assert_eq!(
+            db.streak(marked).unwrap(),
+            Streak {
+                last_id: Some(id),
+                ..marked
+            }
+        );
+        assert_eq!(db.streak(today).unwrap().days, 2);
+        // A reset and a new run can still leave exactly the next id.
+        db.reset().unwrap();
+        insert(&mut db, &settings, 82, 0);
+        assert_eq!(
+            db.streak(Streak {
+                last_id: Some(id),
+                ..marked
+            })
+            .unwrap()
+            .days,
+            1
+        );
+    }
+
+    #[test]
+    fn an_interrupted_read_keeps_the_overview_and_discards_partial_rankings() {
+        let db = create_test_db();
+        let config = Config::default();
+        let mut tracker = Tracker::new("test".into(), Mode::Words(1));
+        tracker.type_char('t').unwrap();
+        let recording = tracker.recording(false);
+        for _ in 0..150 {
+            db.save(Db::build_result(&config, &tracker), Some(&recording))
+                .unwrap();
+        }
+        let mut stats = db.stats_for_display().unwrap();
+        assert!(!stats.advance(&db, Duration::ZERO));
+        assert!(!stats.advance(&db, Duration::ZERO));
+        assert_eq!(stats.report.typing.tests, 1);
+        db.execute("DROP TABLE mistakes");
+        assert!(stats.advance(&db, Duration::MAX));
+        assert!(!stats.is_loading());
+        assert!(stats.replay_error);
+        assert_eq!(stats.report.tests, 150);
+        assert_eq!(stats.report.typing.tests, 0);
+        assert!(stats.report.keys.is_empty() && stats.report.words.is_empty());
+    }
+
+    #[test]
+    fn stats_match_replays_to_valid_results_even_if_the_count_is_too_high() {
+        let db = create_test_db();
+        let config = Config::default();
+        let mut tracker = Tracker::new("test".into(), Mode::Words(1));
+        tracker.type_char('t').unwrap();
+        let recording = tracker.recording(false);
+        for _ in 0..4 {
+            db.save(Db::build_result(&config, &tracker), Some(&recording))
+                .unwrap();
+        }
+        db.execute("DELETE FROM results WHERE id = 2");
+        db.execute("UPDATE results SET created_at = 'invalid' WHERE id = 3");
+        assert_eq!(db.count().unwrap(), 3);
+        let mut stats = db.stats_for_display().unwrap();
+        assert_eq!(stats.report.tests, 2);
+        assert_eq!(stats.pending, [(1, 0), (4, 1)]);
+        assert!(stats.advance(&db, Duration::MAX));
+        assert_eq!(stats.report.typing.tests, 2);
+    }
+
+    #[test]
+    fn reading_a_large_recording_yields_and_resumes_before_its_id() {
+        let db = create_test_db();
+        let config = Config::default();
+        let mut tracker = Tracker::new("test".into(), Mode::Words(1));
+        tracker.type_char('t').unwrap();
+        let mut recording = tracker.recording(false);
+        for i in 0..4 {
+            recording.text = Some(if i == 2 {
+                "t".repeat(512 * 1024)
+            } else {
+                "t".into()
+            });
+            db.save(Db::build_result(&config, &tracker), Some(&recording))
+                .unwrap();
+        }
+        let stats = db.stats_for_display().unwrap();
+        // A different instance can delete replays between choosing and fetching them.
+        db.execute("DELETE FROM replays WHERE result_id = 2");
+        let mut loaded = Vec::new();
+        let left = db.read_recordings(&stats.pending, &mut loaded).unwrap();
+        assert_eq!(left, 2);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            db.read_recordings(&stats.pending[..left], &mut loaded)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            loaded.iter().map(|(idx, _)| *idx).collect::<Vec<_>>(),
+            [3, 2, 0]
+        );
+    }
+
+    #[test]
+    fn stats_can_change_filter_while_loading_without_ranking_a_partial_sample() {
+        use crate::stats::{FilterPart, Page};
+
+        let db = create_test_db();
+        let config = Config::default();
+        let mut tracker = Tracker::new("abcd abcd abcd".into(), Mode::Words(3));
+        for chr in "abcx abcd abcd".chars() {
+            tracker.type_char(chr).unwrap();
+        }
+        let recording = tracker.recording(false);
+        for i in 0..47 {
+            let mut result = Db::build_result(&config, &tracker);
+            if i < 7 {
+                result.created_at -= chrono::TimeDelta::days(100);
+            }
+            result.language = if i % 2 == 0 {
+                "english".to_owned()
+            } else {
+                format!("Custom {i}")
+            };
+            db.save(result, Some(&recording)).unwrap();
+        }
+        db.execute(
+            "UPDATE results SET created_at = 'not a date', language = 'skipped' WHERE id = 21",
+        );
+        let mut stats = db.stats_for_display().unwrap();
+        assert_eq!(stats.languages, ["english", "Custom"]);
+        assert_eq!(stats.report.tests, 46);
+        assert!(stats.is_loading());
+        // One batch read, then one recording. The sample is still incomplete.
+        assert!(!stats.advance(&db, Duration::ZERO));
+        assert!(!stats.advance(&db, Duration::ZERO));
+        assert_eq!(stats.report.typing.tests, 1);
+        assert!(stats.report.keys.is_empty());
+        stats.start_filter(FilterPart::Range, true);
+        stats.page = Page::Keys;
+        stats.change_order();
+        assert!(stats.advance(&db, Duration::MAX));
+        assert!(!stats.is_loading());
+        assert_eq!(stats.report.typing.tests, 39);
+        assert_eq!(stats.report.typing_before.tests, 7);
+        let mut full = db.stats().unwrap();
+        full.page = Page::Keys;
+        full.change_order();
+        stats.change_filter(FilterPart::Range, false);
+        assert_eq!(stats.report.typing.tests, 46);
+        assert_eq!(stats.report.typing, full.report.typing);
+        assert_eq!(stats.report.keys, full.report.keys);
+        stats.start_filter(FilterPart::Language, true);
+        assert!(stats.is_loading());
+        assert!(!stats.advance(&db, Duration::ZERO));
+        stats.start_filter(FilterPart::Language, false);
+        assert!(!stats.is_loading());
+        assert_eq!(stats.report.typing, full.report.typing);
+        assert_eq!(stats.report.words, full.report.words);
+        assert_eq!(stats.report.keys, full.report.keys);
     }
 
     #[test]

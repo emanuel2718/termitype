@@ -5,7 +5,7 @@ use crate::{
     common::script::strokes_per_char,
     config::{Config, Mode},
     constants::{MIN_SECONDS_TO_COUNT, MIN_WORDS_TO_COUNT, db_file},
-    db::{Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
+    db::{BUSY_TIMEOUT, Db, LeaderboardResult, PATIENT_TIMEOUT, Streak, TestSettings},
     describe_reset, desktop,
     error::{AppError, AppResult},
     handler::AppHandler,
@@ -34,11 +34,9 @@ use crate::{
     variants::CursorVariant,
 };
 use anyhow::Result;
-use crossterm::{
-    event::{KeyCode, KeyEvent},
-    execute, terminal,
-};
+use crossterm::{event::KeyEvent, execute, terminal};
 use rand::seq::SliceRandom;
+use std::collections::VecDeque;
 use std::io::{Write, stdout};
 use std::time::{Duration, Instant};
 
@@ -83,7 +81,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
     // the size has to be known after we start to listen for changes, or else we could miss one
     let mut events = Events::new()?;
     let (width, height) = terminal::size()?;
-    let mut screen = Screen::new(width, height);
+    let mut screen = Screen::for_terminal(width, height);
     if is_terminal_app() {
         screen.adapt_to_terminal_app();
     }
@@ -130,7 +128,7 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
             }
             needs_redraw |= match event {
                 Event::Key(key) => handle_key_event(&mut input, &mut app, key)?,
-                Event::Pasted(chr) => handle_pasted_char(&mut input, &mut app, chr)?,
+                Event::Pasted(chr) => handle_paste(&mut app, events.pasted(chr))?,
                 Event::CanShowImages(false) => false,
                 Event::Color(code, color) => {
                     colors::answer(code, color);
@@ -151,6 +149,11 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
         needs_redraw |= app.advance_race();
         needs_redraw |= app.prepare_race(false);
         needs_redraw |= app.did_notifications_change();
+        if !app.should_quit
+            && let (Some(stats), Some(db)) = (&mut app.stats, &app.db)
+        {
+            needs_redraw |= stats.advance(db, Duration::from_millis(2));
+        }
         needs_redraw |= renderer.is_frame_due(Instant::now());
         if !knows_about_caret && !app.config.should_hide_animations() {
             ask_for_caret(output)?;
@@ -161,24 +164,26 @@ pub fn run(output: &mut impl Write, config: &Config) -> Result<Option<String>> {
             renderer.render(&mut screen, &mut app);
         }
         screen.move_caret(Instant::now());
-        screen.flush(output)?;
+        renderer.flush(&mut screen, output)?;
 
         // the results are on screen already, and keys are ignored for a moment after a test
+        if app.should_quit {
+            break;
+        }
         if app.save_pending_results() | app.prepare_race(true) {
             renderer.render(&mut screen, &mut app);
-            screen.flush(output)?;
+            renderer.flush(&mut screen, output)?;
         }
 
-        if !app.should_quit {
-            let now = Instant::now();
-            renderer.prepare_echo(&mut screen, &app);
-            events.wait(first_of([
-                app.time_to_next_change(),
-                renderer.time_to_next_frame(now),
-                screen.time_to_next_move(now),
-            ]))?;
-        }
+        let now = Instant::now();
+        renderer.prepare_echo(&mut screen, &app);
+        events.wait(first_of([
+            app.time_to_next_change(),
+            renderer.time_to_next_frame(now),
+            screen.time_to_next_move(now),
+        ]))?;
     }
+    app.finish_saving(&mut events, &mut screen, output)?;
     Ok(app.farewell)
 }
 
@@ -203,12 +208,14 @@ fn cell_size() -> Option<(u16, u16)> {
 /// Keep quit shortcuts and terminal replies working while the UI is hidden.
 fn allowed_during_size_warning(app: &App, event: Event) -> bool {
     match event {
-        Event::Key(key) => {
-            keymap().get(Key::from(&key), app.resolve_input_context()) == Some(&Action::Quit)
-        }
+        Event::Key(key) => is_quit_key(app, key),
         Event::Pasted(_) => false,
         Event::Color(..) | Event::CanShowImages(_) => true,
     }
+}
+
+fn is_quit_key(app: &App, key: KeyEvent) -> bool {
+    keymap().get(Key::from(&key), app.resolve_input_context()) == Some(&Action::Quit)
 }
 
 /// Returns true if the key may have changed something that is visible
@@ -238,17 +245,37 @@ fn handle_key_event(
 
 /// Pasting is fine where something is entered or searched for. Anywhere else it does nothing, and in a
 /// test least of all
-fn handle_pasted_char(input: &mut Input, app: &mut App, chr: char) -> Result<bool, AppError> {
-    // Pasted line breaks and tabs separate words, even in a search.
-    let chr = if chr.is_whitespace() { ' ' } else { chr };
-    match app.resolve_input_context() {
+fn handle_paste(app: &mut App, chars: impl Iterator<Item = char>) -> Result<bool, AppError> {
+    let context = app.resolve_input_context();
+    if !matches!(
+        context,
         InputContext::Modal | InputContext::Palette | InputContext::Menu { searching: true }
-            if !chr.is_control() =>
-        {
-            handle_key_event(input, app, KeyCode::Char(chr).into())
-        }
-        _ => Ok(false),
+    ) {
+        return Ok(false);
     }
+    // Pasted line breaks and tabs separate words, even in a search.
+    let mut text = chars
+        .map(|chr| if chr.is_whitespace() { ' ' } else { chr })
+        .filter(|chr| !chr.is_control())
+        .peekable();
+    if text.peek().is_none() || app.handle_debounce() {
+        return Ok(false);
+    }
+    match context {
+        InputContext::Palette => app
+            .handler
+            .handle_palette(app, |palette| palette.type_chars(text))?,
+        InputContext::Menu { searching: true } => {
+            app.handler.handle_menu_update_search(app, text.collect())?
+        }
+        InputContext::Modal => {
+            for chr in text {
+                app.handler.handle_modal_input(app, chr)?;
+            }
+        }
+        _ => unreachable!(),
+    }
+    Ok(true)
 }
 
 #[derive(Debug)]
@@ -310,7 +337,9 @@ pub struct App {
     /// Changes with every new test
     test_id: u64,
     /// Results that are not saved yet. More than one only if another program blocks the database
-    pending_results: Vec<PendingResult>,
+    pending_results: VecDeque<PendingResult>,
+    /// Permanent failures are reported again after leaving the alternate screen.
+    failed_results: usize,
     /// When to try again. None if nobody tried yet
     retry_at: Option<Instant>,
     last_ignored_key: Option<Instant>,
@@ -356,7 +385,8 @@ impl App {
             history: None,
             needs_race: true,
             test_id: 0,
-            pending_results: Vec::new(),
+            pending_results: VecDeque::new(),
+            failed_results: 0,
             retry_at: None,
             last_ignored_key: None,
             shown_notifications: notifications::count(),
@@ -408,6 +438,7 @@ impl App {
         match results.and_then(|count| self.config.reset().map(|backup| (count, backup))) {
             Ok((count, backup)) => {
                 self.pending_results.clear();
+                self.failed_results = 0;
                 self.farewell = Some(describe_reset(count, backup.as_deref()));
                 self.should_quit = true;
             }
@@ -421,24 +452,32 @@ impl App {
     /// Opens the database with the results. Most sessions end before it is needed, so nobody has
     /// to wait for it on startup.
     pub fn open_db(&mut self) -> Option<&mut Db> {
-        if let Err(err) = self.try_open_db(None) {
+        if let Err(err) = self.try_open_db(BUSY_TIMEOUT) {
             log_error!("DB: Failed to initialize local database with: {err}");
             notify_error!("could not open the database");
+            return None;
         }
         self.db.as_mut()
     }
 
-    fn try_open_db(&mut self, timeout: Option<Duration>) -> AppResult<&mut Db> {
-        let db = match (self.db.take(), timeout) {
-            (Some(db), None) => db,
-            (_, Some(timeout)) => Db::with_timeout(db_file(), timeout)?,
-            (None, None) => Db::new(db_file())?,
-        };
-        Ok(self.db.insert(db))
+    fn try_open_db(&mut self, timeout: Duration) -> AppResult<&mut Db> {
+        // Explicit requests like opening Stats can wait for a short lock. Saves
+        // have their own retry schedule, even when they reuse that connection.
+        match &mut self.db {
+            Some(db) => {
+                db.set_busy_timeout(timeout)?;
+                Ok(db)
+            }
+            slot @ None => Ok(slot.insert(Db::with_timeout(db_file(), timeout)?)),
+        }
     }
 
     /// How long nothing changes on screen without a key press. None if nothing ever will
     fn time_to_next_change(&self) -> Option<Duration> {
+        // Poll for keys between slices of replay analysis. Closing Stats drops the work.
+        if self.db.is_some() && self.stats.as_ref().is_some_and(Stats::is_loading) {
+            return Some(Duration::ZERO);
+        }
         let next_expiry = if self.config.should_hide_notifications() {
             None
         } else {
@@ -499,7 +538,7 @@ impl App {
             let history = self.look_up_history(&settings);
             self.history = Some((settings, history));
             // it is not needed again before the end of the test, and until then it is in the way
-            if self.leaderboard.is_none() {
+            if self.leaderboard.is_none() && self.stats.is_none() {
                 self.db = None;
             }
         }
@@ -536,7 +575,14 @@ impl App {
             return History::default();
         }
         let known_streak = self.streak;
-        let Some(db) = self.open_db() else {
+        let db = if self.pending_results.is_empty() {
+            self.open_db()
+        } else {
+            // A pending save already told us the database is busy. Restarting a
+            // test should not immediately block again to look up a ghost.
+            self.try_open_db(Duration::ZERO).ok()
+        };
+        let Some(db) = db else {
             return History::default();
         };
         let streak = db.streak(known_streak);
@@ -655,6 +701,14 @@ impl App {
     }
 
     pub fn type_char(&mut self, chr: char) {
+        if self.tracker.is_idle()
+            && (self.is_practice
+                || self.is_repeated
+                || !self.config.can_save_results()
+                || !self.config.can_save_replays())
+        {
+            self.tracker.stop_recording();
+        }
         let is_extra_letter = self.tracker.is_at_word_end() && !chr.is_whitespace();
         if is_extra_letter && self.typing_view.would_extra_letter_wrap(&self.tracker, chr) {
             return;
@@ -881,9 +935,7 @@ impl App {
         let summary = self.tracker.summary();
         let result = Db::result_from_summary(&self.config, &summary);
         let attempt = Attempt::capture(&self.config, &summary);
-        let recording = self
-            .config
-            .can_save_replays()
+        let recording = (self.tracker.is_recording && self.config.can_save_replays())
             .then(|| self.tracker.recording(self.config.has_own_words()));
         if recording.is_some()
             && !self.config.should_hide_notifications()
@@ -893,7 +945,7 @@ impl App {
                 "saved with a replay, only on this computer. options can turn that off",
             );
         }
-        self.pending_results.push(PendingResult {
+        self.pending_results.push_back(PendingResult {
             result,
             recording,
             attempt,
@@ -914,8 +966,8 @@ impl App {
             return false;
         }
         let is_first_try = self.retry_at.take().is_none();
-        for pending in std::mem::take(&mut self.pending_results) {
-            match self.save(&pending, is_urgent.then_some(PATIENT_TIMEOUT)) {
+        while let Some(pending) = self.pending_results.pop_front() {
+            match self.save(&pending) {
                 Ok((record, awards)) => {
                     if let Some(awards) = awards {
                         self.update_badges(awards.collection);
@@ -932,28 +984,77 @@ impl App {
                         self.record = record;
                     }
                 }
-                Err(err) if err.is_busy() && !is_urgent => {
-                    if is_first_try {
+                Err(err) if err.is_busy() => {
+                    if is_first_try && !is_urgent {
                         notify_info!("saving as soon as the database is free");
                     }
-                    self.pending_results.push(pending);
+                    // Later tests must not overtake this one when the lock is released.
+                    self.pending_results.push_front(pending);
                     self.retry_at = Some(Instant::now() + SAVE_RETRY);
+                    break;
                 }
                 Err(err) => {
+                    self.failed_results += 1;
                     log_error!("DB: Failed trying to save results with error: {err}");
                     notify_error!("could not save the result")
                 }
+            }
+            if !is_urgent && !self.pending_results.is_empty() {
+                // Let input through between commits after a long lock.
+                self.retry_at = Some(Instant::now());
+                break;
             }
         }
         true
     }
 
-    fn save(
+    /// One grace period for the queue, even if several tests were waiting.
+    /// A second quit or a termination signal can still end the wait.
+    fn finish_saving(
         &mut self,
-        pending: &PendingResult,
-        timeout: Option<Duration>,
-    ) -> AppResult<(Option<Record>, Option<Awards>)> {
-        let db = self.try_open_db(timeout)?;
+        events: &mut Events,
+        screen: &mut Screen,
+        output: &mut impl Write,
+    ) -> Result<()> {
+        let deadline = Instant::now() + PATIENT_TIMEOUT;
+        self.save_pending_results();
+        if !self.pending_results.is_empty() && stopped_by().is_none() {
+            Renderer::render_saving(screen);
+            screen.flush(output)?;
+            'wait: while !self.pending_results.is_empty() {
+                while let Some(event) = events.take() {
+                    if let Event::Key(key) = event
+                        && is_quit_key(self, key)
+                    {
+                        break 'wait;
+                    }
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() || stopped_by().is_some() {
+                    break;
+                }
+                events.wait(Some(remaining.min(Duration::from_millis(100))))?;
+                self.save_pending_results();
+            }
+        }
+        let lost = self.pending_results.len() + self.failed_results;
+        if lost > 0 {
+            let message = if lost == 1 {
+                "1 result was not saved.".to_string()
+            } else {
+                format!("{lost} results were not saved.")
+            };
+            log_error!("DB: {message}");
+            if let Some(farewell) = &self.farewell {
+                anyhow::bail!("{message}\n{farewell}");
+            }
+            anyhow::bail!("{message}");
+        }
+        Ok(())
+    }
+
+    fn save(&mut self, pending: &PendingResult) -> AppResult<(Option<Record>, Option<Awards>)> {
+        let db = self.try_open_db(Duration::ZERO)?;
         let wpm = pending.result.wpm;
         let record = match db.best_wpm(&pending.settings) {
             Ok(previous) => Some(Record { wpm, previous }),
@@ -1127,6 +1228,45 @@ mod tests {
         app.handler.handle_leaderboard_toggle(&mut app).unwrap();
         app.handler.handle_stats_toggle(&mut app).unwrap();
         assert!(app.stats.is_some() && app.leaderboard.is_none());
+    }
+
+    #[test]
+    fn a_locked_history_never_leaves_an_invisible_overlay() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = app_with_db("hello");
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        app.type_char('h');
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        app.handler.handle_leaderboard_open(&mut app).unwrap();
+        assert!(app.leaderboard.is_none());
+        app.handler.open_badges(&mut app).unwrap();
+        assert!(app.stats.is_none());
+        assert!(!app.tracker.is_paused());
+        writer.execute_batch("ROLLBACK").unwrap();
+
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        app.handler.open_badges(&mut app).unwrap();
+        app.badges.slot = Some(1);
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert_eq!(app.resolve_input_context(), InputContext::Stats);
+        assert_eq!(app.stats.as_ref().unwrap().page, crate::stats::Page::Badges);
+        assert_eq!(app.badges.slot, Some(1));
+        assert!(app.tracker.is_paused());
+        writer.execute_batch("ROLLBACK").unwrap();
+        app.handler.handle_leaderboard_toggle(&mut app).unwrap();
+        assert!(app.badges.slot.is_none());
+        writer.execute_batch("BEGIN EXCLUSIVE").unwrap();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        assert_eq!(app.resolve_input_context(), InputContext::Leaderboard);
+        assert!(app.tracker.is_paused());
+        writer.execute_batch("ROLLBACK").unwrap();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        assert_eq!(app.resolve_input_context(), InputContext::Stats);
+        app.handler.handle_stats_close(&mut app).unwrap();
+        assert!(!app.tracker.is_paused());
     }
 
     #[test]
@@ -1311,9 +1451,7 @@ mod tests {
         });
         let mut runtime = App::new(&Config::default());
         run_command(&mut runtime, "your own words");
-        for chr in source.chars() {
-            handle_pasted_char(&mut Input::new(), &mut runtime, chr).unwrap();
-        }
+        handle_paste(&mut runtime, source.chars()).unwrap();
         press(&mut runtime, KeyCode::Enter);
         for app in [App::new(&config), runtime] {
             assert_eq!(app.config.current_mode(), Mode::Words(3));
@@ -1330,9 +1468,7 @@ mod tests {
         app.type_char('x');
         run_command(&mut app, "your own words");
         assert!(app.modal.is_some() && app.tracker.is_paused());
-        for chr in "zebra\nyak ñu".chars() {
-            handle_pasted_char(&mut Input::new(), &mut app, chr).unwrap();
-        }
+        handle_paste(&mut app, "zebra\nyak ñu".chars()).unwrap();
         press(&mut app, KeyCode::Enter);
         assert!(app.modal.is_none());
         assert_eq!(app.lexicon.words, "zebra yak ñu");
@@ -1554,20 +1690,89 @@ mod tests {
     fn test_pasting_only_works_where_something_is_entered() {
         let mut input = Input::new();
         let mut app = app_with_db("one two");
-        for chr in "one".chars() {
-            assert!(!handle_pasted_char(&mut input, &mut app, chr).unwrap());
-        }
+        assert!(!handle_paste(&mut app, "one".chars()).unwrap());
         assert!(app.tracker.is_idle());
         app.type_char('o');
-        assert!(!handle_pasted_char(&mut input, &mut app, 'n').unwrap());
+        assert!(!handle_paste(&mut app, "n".chars()).unwrap());
         assert_eq!(app.tracker.typed_text, "o");
 
         let ctrl_p = KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL);
         handle_key_event(&mut input, &mut app, ctrl_p).unwrap();
-        for chr in "theme\ndracu\tla".chars() {
-            assert!(handle_pasted_char(&mut input, &mut app, chr).unwrap());
-        }
+        assert!(handle_paste(&mut app, "theme\ndracu\tla".chars()).unwrap());
         assert_eq!(app.palette.unwrap().query(), "theme dracu la");
+    }
+
+    #[test]
+    fn pasted_search_uses_the_whole_chunk_and_never_runs_commands() {
+        let mut app = app_with_db("one two");
+        app.handler.handle_command_palette_open(&mut app).unwrap();
+        let prefix = "猫".repeat(1024);
+        assert!(handle_paste(&mut app, prefix.chars()).unwrap());
+        assert!(handle_paste(&mut app, "\tother\ntext\u{7f}".chars()).unwrap());
+        let palette = app.palette.as_mut().unwrap();
+        assert_eq!(palette.query(), format!("{prefix} other text"));
+        palette.clear();
+        assert!(handle_paste(&mut app, "theme dracula".chars()).unwrap());
+        let palette = app.palette.as_ref().unwrap();
+        assert!(!palette.is_empty());
+        assert_eq!(palette.query(), "theme dracula");
+        assert!(app.tracker.is_idle());
+    }
+
+    #[test]
+    fn stats_keeps_its_connection_until_the_replays_are_ready() {
+        let mut app = app_with_db("one two three four five six seven eight nine ten");
+        finish(&mut app, "one two three four five six seven eight nine ten");
+        app.save_pending_results();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        assert!(app.prepare_race(true));
+        assert_eq!(app.time_to_next_change(), Some(Duration::ZERO));
+        let stats = app.stats.as_mut().unwrap();
+        assert!(stats.advance(app.db.as_ref().unwrap(), Duration::MAX));
+        assert!(!stats.is_loading());
+        assert_ne!(app.time_to_next_change(), Some(Duration::ZERO));
+        app.handler.handle_stats_close(&mut app).unwrap();
+        assert!(app.stats.is_none());
+    }
+
+    #[test]
+    fn visiting_badges_keeps_the_loading_report_and_its_filter() {
+        use crate::stats::{Page, Range};
+        use KeyCode::{Char, Esc, Tab};
+
+        let mut app = App::new(&Config::default());
+        app.db = Some(Db::new_in_memory().unwrap());
+        app.start_challenge(Badge::Anchor).unwrap();
+        badge_run(&mut app, 900);
+        assert!(app.save_pending_results());
+        app.restart().unwrap();
+        app.handler.handle_stats_toggle(&mut app).unwrap();
+        let mut input = Input::new();
+        let mut send = |app: &mut App, code| {
+            handle_key_event(&mut input, app, KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+        };
+        for key in [Tab, Char('r'), Char('b'), Char('r'), Char('l')] {
+            send(&mut app, key);
+        }
+        let stats = app.stats.as_mut().unwrap();
+        assert_eq!(stats.page, Page::Badges);
+        assert!(stats.is_loading());
+        assert!(stats.advance(app.db.as_ref().unwrap(), Duration::MAX));
+        for key in [Esc, Char('b'), Esc] {
+            send(&mut app, key);
+        }
+        let stats = app.stats.as_ref().unwrap();
+        assert_eq!(stats.page, Page::Keys);
+        assert_eq!(stats.filter.range, Range::Quarter);
+        assert_eq!(stats.filter.language, None);
+        assert!(!stats.is_loading());
+        assert_eq!(stats.report.typing.tests, 1);
+
+        app.handler.handle_stats_close(&mut app).unwrap();
+        app.handler.open_badges(&mut app).unwrap();
+        let case = app.stats.as_ref().unwrap();
+        assert_eq!(case.page, Page::Badges);
+        assert!(case.tests.is_empty() && !case.is_loading());
     }
 
     #[test]
@@ -1977,6 +2182,43 @@ mod tests {
     }
 
     #[test]
+    fn queued_challenges_award_in_order_and_only_reveal_the_current_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = App::new(&Config::default());
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        app.start_challenge(Badge::Anchor).unwrap();
+        badge_run(&mut app, 900);
+        assert!(app.save_pending_results());
+        app.start_challenge(Badge::OneK).unwrap();
+        app.handler
+            .handle_disable_setting(&mut app, Setting::SaveReplays)
+            .unwrap();
+        badge_run(&mut app, 1000);
+        assert!(app.save_pending_results());
+        assert_eq!(app.pending_results.len(), 2);
+        assert!(app.badges.result.unlocked.is_empty());
+        writer.execute_batch("ROLLBACK").unwrap();
+
+        app.retry_at = Some(Instant::now());
+        assert!(app.save_pending_results());
+        assert!(app.badges.collection.earned(Badge::Anchor));
+        assert!(!app.badges.collection.earned(Badge::OneK));
+        assert!(app.badges.result.unlocked.is_empty());
+        assert!(app.is_saving_result());
+        assert!(app.save_pending_results());
+        assert!(!app.is_saving_result());
+        assert!(app.badges.result.unlocked.contains(&Badge::OneK));
+        assert!(!app.badges.result.unlocked.contains(&Badge::Anchor));
+        let db = app.db.as_ref().unwrap();
+        assert_eq!(db.badges().unwrap(), app.badges.collection);
+        assert_eq!(db.replay_count(), 1);
+        assert_eq!(db.stats().unwrap().tests.len(), 2);
+    }
+
+    #[test]
     fn test_results_wait_for_a_database_in_use() {
         let words = "one two three four five six seven eight nine ten";
         let dir = tempfile::tempdir().unwrap();
@@ -2009,6 +2251,70 @@ mod tests {
         assert!(app.record.is_none(), "it belongs to the last test");
         let count = "SELECT COUNT(*) FROM results JOIN replays ON result_id = results.id";
         assert_eq!(other.query_row(count, [], |row| row.get(0)), Ok(1));
+    }
+
+    #[test]
+    fn pending_results_stay_in_order_and_yield_between_commits() {
+        let words = "one two three four five six seven eight nine ten";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("results.db");
+        let mut app = app_with_db(words);
+        app.db = Some(Db::open(&path, Duration::ZERO).unwrap());
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        finish(&mut app, words);
+        assert!(app.save_pending_results());
+        let second = format!("{words} eleven");
+        app.use_own_words(second.clone()).unwrap();
+        finish(&mut app, &second);
+        assert!(app.save_pending_results());
+        assert_eq!(app.pending_results.len(), 2);
+        writer.execute_batch("ROLLBACK").unwrap();
+        app.retry_at = Some(Instant::now());
+        assert!(app.save_pending_results());
+        assert_eq!(app.pending_results.len(), 1);
+        assert!(app.is_saving_result());
+        assert_eq!(app.time_to_next_change(), Some(Duration::ZERO));
+        assert!(app.save_pending_results());
+        assert!(!app.is_saving_result());
+        let db = app.db.as_ref().unwrap();
+        assert_eq!(db.replay_count(), 2);
+        let stats = db.stats().unwrap();
+        assert_eq!(stats.tests[0].length.1, 10);
+        assert_eq!(stats.tests[1].length.1, 11);
+        assert_eq!(app.failed_results, 0);
+    }
+
+    #[test]
+    fn opting_out_drops_the_buffer_and_never_saves_half_a_replay() {
+        let words = "one two three four five six seven eight nine ten";
+        for setting in [Setting::SaveReplays, Setting::SaveResults] {
+            let mut app = app_with_db(words);
+            app.type_char('x');
+            app.tracker.backspace().unwrap();
+            assert!(!app.tracker.replay.is_empty());
+            app.handler
+                .handle_disable_setting(&mut app, setting.clone())
+                .unwrap();
+            app.type_char('z');
+            app.tracker.backspace().unwrap();
+            assert!(app.tracker.replay.is_empty());
+            assert_eq!(app.tracker.mistakes.iter().count(), 0);
+            app.handler
+                .handle_enable_setting(&mut app, setting)
+                .unwrap();
+            finish(&mut app, words);
+            assert!(app.pending_results[0].recording.is_none());
+            assert!(app.save_pending_results());
+            let next = format!("{words} eleven");
+            app.use_own_words(next.clone()).unwrap();
+            finish(&mut app, &next);
+            assert!(app.pending_results[0].recording.is_some());
+            assert!(app.save_pending_results());
+            let db = app.db.as_ref().unwrap();
+            assert_eq!(db.replay_count(), 1);
+            assert_eq!(db.stats().unwrap().tests.len(), 2);
+        }
     }
 
     /// The ghost needs the recorded run, even if nobody did when the best result was looked up

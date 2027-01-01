@@ -648,11 +648,7 @@ impl ThemeManager {
     }
 
     pub fn available_themes(&self) -> Vec<String> {
-        let mut themes = crate::assets::list_themes();
-        if desktop::has_theme() {
-            themes.insert(0, desktop::THEME_NAME.to_string());
-        }
-        themes
+        theme_names().map(str::to_owned).collect()
     }
 
     /// Catches up with the desktop, if its theme is what we use
@@ -751,6 +747,13 @@ pub fn cancel_theme_preview() {
 
 pub fn available_themes() -> Vec<String> {
     theme_manager().available_themes()
+}
+
+pub(crate) fn theme_names() -> impl Iterator<Item = &'static str> {
+    desktop::has_theme()
+        .then_some(desktop::THEME_NAME)
+        .into_iter()
+        .chain(crate::assets::theme_names())
 }
 
 pub fn reload_desktop_theme() {

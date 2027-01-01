@@ -180,6 +180,9 @@ pub struct Typing {
     /// The number of tests that this is about. Nobody knows the letters of your own texts, so they are
     /// not in here
     pub tests: usize,
+    /// The most common keys and pairs have a fixed place. Everything else,
+    /// including combinations of scripts, goes in the maps.
+    latin: Option<Box<Latin>>,
     keys: HashMap<char, Key>,
     /// How often the second one was typed instead of the first one
     mixups: HashMap<(char, char), u32>,
@@ -198,6 +201,18 @@ pub struct Typing {
     mistakes: u32,
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+struct Latin {
+    keys: [Key; 26],
+    pairs: [[Mean; 26]; 26],
+}
+
+fn latin_index(letter: char) -> Option<usize> {
+    letter
+        .is_ascii_lowercase()
+        .then(|| usize::from(letter as u8 - b'a'))
+}
+
 /// What happened when a letter came up for the first time in a test
 #[derive(Debug, Clone, Copy, Default)]
 struct Attempt {
@@ -207,14 +222,29 @@ struct Attempt {
     wait: Option<f64>,
 }
 
+/// Temporary storage shared by the replays of one report.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Scratch {
+    text: Vec<char>,
+    attempts: Vec<Attempt>,
+    name: String,
+}
+
 impl Typing {
     pub fn add(&mut self, recording: &Recording) {
-        let text: Vec<char> = recording
-            .text
-            .iter()
-            .flat_map(|text| text.chars())
-            .collect();
-        let mut attempts = vec![Attempt::default(); text.len()];
+        self.add_with(recording, &mut Scratch::default());
+    }
+
+    pub(super) fn add_with(&mut self, recording: &Recording, scratch: &mut Scratch) {
+        let Scratch {
+            text,
+            attempts,
+            name,
+        } = scratch;
+        text.clear();
+        text.extend(recording.text.as_deref().unwrap_or_default().chars());
+        attempts.clear();
+        attempts.resize(text.len(), Attempt::default());
         let mut furthest = 0;
         // when the letter before was typed, if that was right
         let mut last_right = None;
@@ -260,9 +290,9 @@ impl Typing {
             self.letters += furthest;
             let typed = text.iter().take(furthest);
             self.strokes += typed.map(|letter| strokes(*letter)).sum::<usize>();
-            self.add_slips(&text, recording);
-            self.add_waits(&text, &attempts);
-            self.add_words(&text, &attempts);
+            self.add_slips(text, recording);
+            self.add_waits(text, attempts);
+            self.add_words(text, attempts, name);
         }
     }
 
@@ -274,7 +304,7 @@ impl Typing {
             Some(Kind::Typed(' ') | Kind::Hidden | Kind::DeletedExtra) => return,
             Some(Kind::Typed(typed)) => small(typed),
         };
-        let key = self.keys.entry(expected).or_default();
+        let key = self.key_mut(expected);
         key.tries += 1;
         if typed != expected {
             key.misses += 1;
@@ -291,9 +321,13 @@ impl Typing {
                 && letter != ' '
                 && small(letter) == letter
             {
-                self.keys.entry(letter).or_default().wait.add(wait);
-                let pair = (small(before), letter);
-                self.pairs.entry(pair).or_default().add(wait);
+                let before = small(before);
+                self.key_mut(letter).wait.add(wait);
+                if let (Some(a), Some(b)) = (latin_index(before), latin_index(letter)) {
+                    self.latin.get_or_insert_default().pairs[a][b].add(wait);
+                } else {
+                    self.pairs.entry((before, letter)).or_default().add(wait);
+                }
             }
         }
     }
@@ -317,7 +351,7 @@ impl Typing {
         }
     }
 
-    fn add_words(&mut self, text: &[char], attempts: &[Attempt]) {
+    fn add_words(&mut self, text: &[char], attempts: &[Attempt], name: &mut String) {
         let is_space = |letter: &char| *letter == ' ';
         let mut start = 0;
         for word in text.split(is_space) {
@@ -335,8 +369,12 @@ impl Typing {
             if word.len() < 2 || !is_done {
                 continue;
             }
-            let name: String = word.iter().copied().map(small).collect();
-            let word = self.words.entry(name).or_default();
+            name.clear();
+            name.extend(word.iter().copied().map(small));
+            let word = match self.words.get_mut(name.as_str()) {
+                Some(word) => word,
+                None => self.words.entry(std::mem::take(name)).or_default(),
+            };
             word.tries += 1;
             word.misses += u32::from(attempts.iter().any(|attempt| attempt.is_missed));
             word.letters.resize(attempts.len(), Letter::default());
@@ -347,17 +385,38 @@ impl Typing {
                     letter.wait.add(wait);
                 }
             }
-            let waits: Option<Vec<f64>> =
-                attempts[1..].iter().map(|attempt| attempt.wait).collect();
-            if let Some(waits) = waits.filter(|waits| waits.len() > 1) {
-                word.wait
-                    .add(waits.iter().sum::<f64>() / waits.len() as f64);
+            let waits = &attempts[1..];
+            if waits.len() > 1
+                && let Some(sum) = waits
+                    .iter()
+                    .map(|attempt| attempt.wait)
+                    .sum::<Option<f64>>()
+            {
+                word.wait.add(sum / waits.len() as f64);
             }
         }
     }
 
     pub fn key(&self, letter: char) -> Key {
+        if let (Some(i), Some(latin)) = (latin_index(letter), &self.latin) {
+            return latin.keys[i];
+        }
         self.keys.get(&letter).copied().unwrap_or_default()
+    }
+
+    fn key_mut(&mut self, letter: char) -> &mut Key {
+        match latin_index(letter) {
+            Some(i) => &mut self.latin.get_or_insert_default().keys[i],
+            None => self.keys.entry(letter).or_default(),
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = (char, &Key)> {
+        let latin = self
+            .latin
+            .iter()
+            .flat_map(|table| ('a'..='z').zip(&table.keys));
+        latin.chain(self.keys.iter().map(|(&letter, key)| (letter, key)))
     }
 
     /// What was typed instead of a letter, and the share of its mistakes. Not if it happened only once
@@ -375,9 +434,16 @@ impl Typing {
 
     /// Two letters after each other, and the milliseconds between them
     pub fn slowest_pairs(&self) -> Vec<((char, char), f64)> {
-        let pairs = self.pairs.iter();
+        let latin = self.latin.iter().flat_map(|table| {
+            ('a'..='z').zip(&table.pairs).flat_map(|(first, row)| {
+                ('a'..='z')
+                    .zip(row)
+                    .map(move |(second, wait)| ((first, second), wait))
+            })
+        });
+        let pairs = latin.chain(self.pairs.iter().map(|(&pair, wait)| (pair, wait)));
         ranking(
-            pairs.filter_map(|(pair, wait)| Some((*pair, wait.get(MIN_PAIRS)?))),
+            pairs.filter_map(|(pair, wait)| Some((pair, wait.get(MIN_PAIRS)?))),
             true,
         )
     }
@@ -460,13 +526,13 @@ impl Typing {
     /// Whether this is about the letters of the keyboard, and not about another alphabet
     pub fn has_keyboard(&self) -> bool {
         let known: u32 = KEYBOARD.iter().map(|(row, _)| self.all_of(row).tries).sum();
-        let all: u32 = self.keys.values().map(|key| key.tries).sum();
+        let all: u32 = self.keys().map(|(_, key)| key.tries).sum();
         known * 2 > all
     }
 
     /// The average of all keys
     pub fn usual_key(&self) -> Key {
-        self.keys.values().fold(Key::default(), |mut all, key| {
+        self.keys().fold(Key::default(), |mut all, (_, key)| {
             all.merge(key);
             all
         })
@@ -509,12 +575,11 @@ impl Typing {
     pub fn costly_keys(&self) -> Vec<KeyCost> {
         let usual = self.usual_key();
         let mut keys: Vec<KeyCost> = self
-            .keys
-            .iter()
+            .keys()
             .filter_map(|(letter, key)| {
                 Some(KeyCost {
-                    letter: *letter,
-                    gain: self.gain(self.lost_with(*letter, &usual)?),
+                    letter,
+                    gain: self.gain(self.lost_with(letter, &usual)?),
                     miss_rate: key.miss_rate()?,
                     miss_rate_before: None,
                     wait: key.wait(),
@@ -528,6 +593,10 @@ impl Typing {
                 .then(a.letter.cmp(&b.letter))
         });
         keys
+    }
+
+    pub(super) fn word_count(&self) -> usize {
+        self.words.len()
     }
 
     /// The words that take longer than others, starting with the one that costs the most
@@ -545,6 +614,9 @@ impl Typing {
                 let slower = wait.map_or(0.0, |wait| (wait - usual_wait).max(0.0));
                 let millis = slower * (word.letters.len() - 1) as f64 * tries
                     + f64::from(word.misses) * cost_of_mistake;
+                if millis < MIN_LOST_MILLIS {
+                    return None;
+                }
                 let costs: Vec<f64> = word
                     .letters
                     .iter()
@@ -558,7 +630,7 @@ impl Typing {
                     .collect();
                 // the worst one, and others that are nearly as bad
                 let worst = costs.iter().copied().fold(usual_wait / 4.0, f64::max);
-                (millis >= MIN_LOST_MILLIS).then(|| WordCost {
+                Some(WordCost {
                     name: name.clone(),
                     tries: word.tries,
                     miss_rate: f64::from(word.misses) / tries,
@@ -686,6 +758,32 @@ mod tests {
         assert_eq!(count(&[("ago ag", "a ag")], 'g'), (1, 0));
         // or a text for another window
         assert_eq!(count(&[("aaaaaaaa", "hunter2")], 'a'), (0, 0));
+    }
+
+    #[test]
+    fn keys_and_pairs_include_both_sides_of_a_change_of_script() {
+        let mut typing = Typing::default();
+        let mixed = recording("Aéz漢zaab", |_, _| 100);
+        for _ in 0..MIN_PAIRS {
+            typing.add(&mixed);
+        }
+        assert_eq!(typing.usual_key().tries, 8 * MIN_PAIRS);
+        assert_eq!(typing.key('a').tries, 3 * MIN_PAIRS);
+        assert_eq!(typing.key('é').tries, MIN_PAIRS);
+        assert_eq!(typing.key('漢').tries, MIN_PAIRS);
+        let pairs = typing.slowest_pairs();
+        assert_eq!(pairs.len(), 7);
+        for pair in [
+            ('a', 'é'),
+            ('é', 'z'),
+            ('z', '漢'),
+            ('漢', 'z'),
+            ('z', 'a'),
+            ('a', 'a'),
+            ('a', 'b'),
+        ] {
+            assert!(pairs.contains(&(pair, 100.0)));
+        }
     }
 
     #[test]

@@ -457,7 +457,7 @@ impl LexiconBuilder {
 
     /// Checks if the given language is available.
     pub fn has_language(language: &str) -> bool {
-        assets::get_language(language).is_some()
+        assets::has_language(language)
     }
 }
 

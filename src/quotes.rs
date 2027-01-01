@@ -83,7 +83,7 @@ pub fn language_for(language: &str) -> &str {
     let base = language.split('_').next().unwrap_or(language);
     [language, base]
         .into_iter()
-        .find(|name| assets::get_quotes(name).is_some())
+        .find(|name| assets::has_quotes(name))
         .unwrap_or(DEFAULT_LANGUAGE)
 }
 

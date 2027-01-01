@@ -4,16 +4,17 @@
 //! the default colors at the end of it, and writes in several steps. That is fine a few times per
 //! second, but it is most of the time between a key press and its echo. [`Screen`] knows what is on
 //! the terminal, where its cursor is and which colors are active, and that survives a frame. So
-//! there are two ways to change it:
+//! there are three ways to change it:
 //!
 //! - [`Screen::draw`] renders everything and sends the differences, like ratatui does.
+//! - The renderer can update just the rows with controls that fade while typing.
 //! - [`Screen::patch`] puts single characters where they belong. This is what typing uses. The echo
 //!   of a correct letter is the letter: the colors are already right, and so is the cursor.
 //!
 //! And there is a way to change it before there is a reason to: [`Screen::prepare_echo`] works out
 //! what to send if the next key is the right one, so that it can be sent as soon as it is pressed.
 //!
-//! Either way nothing is sent before [`Screen::flush`], which does so with a single write.
+//! Nothing is sent before [`Screen::flush`], which does so with a single write.
 
 use super::{
     caret::{Caret, Placement},
@@ -45,13 +46,31 @@ const VISIBLE_ON_BLANK: Modifier = Modifier::UNDERLINED
 /// What widgets draw on. Has the same interface as `ratatui::Frame`.
 pub struct Frame<'a> {
     pub(crate) has_colors: bool,
+    area: Rect,
     buffer: &'a mut Buffer,
+    popup: Option<&'a mut Buffer>,
     cursor: Option<Position>,
 }
 
 impl Frame<'_> {
     pub const fn area(&self) -> Rect {
-        self.buffer.area
+        self.area
+    }
+
+    /// An opaque message wholly below the stage needs only its own rectangle.
+    pub(super) fn draw_popup(&mut self, area: Rect, render: impl FnOnce(&mut Frame)) {
+        let Some(popup) = self.popup.take() else {
+            return render(self);
+        };
+        debug_assert!(area.top() >= self.buffer.area.bottom());
+        popup.resize(area);
+        render(&mut Frame {
+            area: self.area,
+            has_colors: self.has_colors,
+            buffer: popup,
+            popup: None,
+            cursor: None,
+        });
     }
 
     pub fn render_widget<W: Widget>(&mut self, widget: W, area: Rect) {
@@ -206,8 +225,17 @@ fn apply(cell: &mut Cell, chr: char, ink: Ink) {
 }
 
 pub struct Screen {
+    area: Rect,
+    /// The live terminal can store just the area the UI needs.
+    /// Public screen snapshots always keep the entire window.
+    compact: bool,
+    /// All the blank cells outside the stored regions of the current frame.
+    margin: Cell,
     /// What the terminal shows
     front: Buffer,
+    /// A replay notice at the bottom right should not enlarge both stage buffers.
+    popup: Buffer,
+    next_popup: Buffer,
     /// Where the next full frame is drawn. All cells are reset between frames
     back: Buffer,
     encoder: Encoder,
@@ -235,17 +263,35 @@ struct Echo {
 
 impl Screen {
     pub fn new(width: u16, height: u16) -> Self {
+        Self::with_colors(width, height, Self::colors_enabled())
+    }
+
+    fn colors_enabled() -> bool {
         // https://no-color.org
-        let colors = std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
-        Self::with_colors(width, height, colors)
+        std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+    }
+
+    pub(crate) fn for_terminal(width: u16, height: u16) -> Self {
+        Self::create(width, height, Self::colors_enabled(), true)
     }
 
     /// Use the capabilities of a specific terminal, independent of the process environment.
     pub fn with_colors(width: u16, height: u16, has_colors: bool) -> Self {
+        Self::create(width, height, has_colors, false)
+    }
+
+    fn create(width: u16, height: u16, has_colors: bool, compact: bool) -> Self {
         let area = Rect::new(0, 0, width, height);
+        // Wait until the first draw to find out how much of the window needs cells.
+        let stored = if compact { Rect::ZERO } else { area };
         let mut screen = Self {
-            front: Buffer::empty(area),
-            back: Buffer::empty(area),
+            area,
+            compact,
+            margin: Cell::EMPTY,
+            front: Buffer::empty(stored),
+            popup: Buffer::empty(Rect::ZERO),
+            next_popup: Buffer::empty(Rect::ZERO),
+            back: Buffer::empty(stored),
             encoder: Encoder::new(has_colors),
             cursor: None,
             is_cursor_shown: false,
@@ -259,7 +305,7 @@ impl Screen {
         screen
     }
 
-    /// Terminal.app takes block characters from the font, see [`without_gap`]. And if its window is
+    /// Terminal.app takes block characters from the font, see `without_gap`. And if its window is
     /// translucent then colors that we set are not, so its background shows wherever it has the
     /// right color anyway. Otherwise there would be an edge around everything.
     pub const fn adapt_to_terminal_app(&mut self) {
@@ -267,7 +313,7 @@ impl Screen {
     }
 
     pub const fn area(&self) -> Rect {
-        self.front.area
+        self.area
     }
 
     /// What the terminal shows after everything is flushed
@@ -281,7 +327,8 @@ impl Screen {
 
     /// Adapts to a new size of the terminal. It is blank after this.
     pub fn resize(&mut self, width: u16, height: u16) {
-        let area = Rect::new(0, 0, width, height);
+        self.area = Rect::new(0, 0, width, height);
+        let area = if self.compact { Rect::ZERO } else { self.area };
         self.front.resize(area);
         self.back.resize(area);
         self.clear();
@@ -289,7 +336,9 @@ impl Screen {
 
     fn clear(&mut self) {
         self.front.reset();
-        self.encoder.clear(self.front.area.width);
+        self.popup.resize(Rect::ZERO);
+        self.margin = Cell::EMPTY;
+        self.encoder.clear(self.area.width);
         self.echo.letter = None;
         self.cursor = None;
         self.is_cursor_shown = false;
@@ -338,16 +387,44 @@ impl Screen {
 
     /// Draws a complete frame
     pub fn draw(&mut self, render: impl FnOnce(&mut Frame)) {
+        self.draw_in(self.area, Color::Reset, render);
+    }
+
+    /// Keep coordinates relative to the whole window. A single blank cell describes
+    /// everything outside `region` on the live terminal.
+    pub(super) fn draw_in(
+        &mut self,
+        region: Rect,
+        background: Color,
+        render: impl FnOnce(&mut Frame),
+    ) {
+        let region = if self.compact { region } else { self.area };
+        if region != self.back.area {
+            self.back.resize(region);
+        }
+        // The back buffer is reset after each draw.
+        if background != Color::Reset {
+            for cell in &mut self.back.content {
+                cell.bg = background;
+            }
+        }
         let mut frame = Frame {
+            area: self.area,
             has_colors: self.encoder.has_colors,
             buffer: &mut self.back,
+            popup: (region != self.area).then_some(&mut self.next_popup),
             cursor: None,
         };
         render(&mut frame);
         let cursor = frame.cursor;
-        self.send_differences();
+        let mut margin = Cell::EMPTY;
+        margin.bg = background;
+        self.send_differences(&margin);
+        self.margin = margin;
         std::mem::swap(&mut self.front, &mut self.back);
         self.back.reset();
+        std::mem::swap(&mut self.popup, &mut self.next_popup);
+        self.next_popup.resize(Rect::ZERO);
         self.place_cursor(cursor);
     }
 
@@ -368,7 +445,7 @@ impl Screen {
         let Some(cell) = self.front.cell((x, y)) else {
             return;
         };
-        if !self.encoder.out.is_empty() || x + 1 >= self.front.area.width {
+        if !self.encoder.out.is_empty() || x + 1 >= self.area.width {
             return;
         }
         let (pen, at) = (self.encoder.pen, self.encoder.at);
@@ -420,8 +497,9 @@ impl Screen {
         let window = Some(background).filter(|color| matches!(color, Color::Rgb(..)));
         if self.encoder.is_terminal_app && self.encoder.window != window {
             self.encoder.window = window;
+            self.margin.set_symbol("");
             // some cells change with the window now and others do not, so all of them are sent again
-            for cell in &mut self.front.content {
+            for cell in self.front.content.iter_mut().chain(&mut self.popup.content) {
                 cell.set_symbol("");
             }
         }
@@ -445,32 +523,73 @@ impl Screen {
         }
     }
 
-    fn send_differences(&mut self) {
-        let width = self.front.area.width;
-        let cells = self.back.content.iter().zip(&self.front.content);
-        // The number of cells that are hidden behind a wide character, and of those that need to be
-        // sent in any case because a wide character was there before.
-        let (mut covered, mut damaged) = (0_usize, 0_usize);
-        let (mut x, mut y) = (0, 0);
-        for (next, shown) in cells {
-            if covered > 0 {
-                covered -= 1;
-            } else {
-                if next != shown || damaged > 0 {
-                    let was_blank = damaged == 0 && next.bg == shown.bg && is_blank(shown);
-                    self.encoder.write_change(x, y, next, was_blank);
+    fn send_differences(&mut self, margin: &Cell) {
+        let (next, shown) = (&self.back, &self.front);
+        if next.area == shown.area
+            && self.next_popup.area == self.popup.area
+            && (next.area == self.area || *margin == self.margin)
+        {
+            for (next, shown) in [(next, shown), (&self.next_popup, &self.popup)] {
+                if next.area.is_empty() {
+                    continue;
                 }
-                covered = cell_width(next).saturating_sub(1);
+                let area = next.area;
+                let width = usize::from(area.width.max(1));
+                let rows = next
+                    .content
+                    .chunks_exact(width)
+                    .zip(shown.content.chunks_exact(width));
+                for ((new, old), y) in rows.zip(area.y..) {
+                    self.encoder.send_row(area.x, y, new.iter().zip(old));
+                }
             }
-            damaged = damaged
-                .max(cell_width(next))
-                .max(cell_width(shown))
-                .saturating_sub(1);
+        } else {
+            // The first draw, a new background or a change in the bounds of the stage.
+            for y in 0..self.area.height {
+                let new = row_at(y, next, &self.next_popup, margin);
+                let old = row_at(y, shown, &self.popup, &self.margin);
+                self.encoder
+                    .send_row(0, y, (0..self.area.width).map(|x| (new(x), old(x))));
+            }
+        }
+    }
 
-            x += 1;
-            if x == width {
-                (x, y) = (0, y + 1);
-                (covered, damaged) = (0, 0);
+    /// Redraw whole rows on the typing screen without resetting the text or a moving race.
+    /// The caller updates the cursor immediately afterwards through `patch`.
+    pub(super) fn draw_rows(
+        &mut self,
+        rows: &[Rect],
+        background: Color,
+        render: impl FnOnce(&mut Frame),
+    ) {
+        let area = self.front.area;
+        if self.back.area != area {
+            self.back.resize(area);
+        }
+        let width = area.width as usize;
+        let each_row = rows.iter().flat_map(|r| r.top()..r.bottom()).map(|y| {
+            debug_assert!((area.top()..area.bottom()).contains(&y));
+            let begin = (y - area.y) as usize * width;
+            (y, begin..begin + width)
+        });
+        for (_, range) in each_row.clone() {
+            for cell in &mut self.back.content[range] {
+                cell.bg = background;
+            }
+        }
+        render(&mut Frame {
+            area: self.area,
+            has_colors: self.encoder.has_colors,
+            buffer: &mut self.back,
+            popup: None,
+            cursor: None,
+        });
+        for (y, range) in each_row {
+            let old = &mut self.front.content[range.clone()];
+            let new = &mut self.back.content[range];
+            self.encoder.send_row(area.x, y, new.iter().zip(old.iter()));
+            for (shown, next) in old.iter_mut().zip(new) {
+                *shown = std::mem::take(next);
             }
         }
     }
@@ -510,6 +629,30 @@ impl Screen {
         terminal.write_all(out)?;
         out.clear();
         terminal.flush()
+    }
+}
+
+/// The stage and a detached notification never share a row. Find the slice once
+/// per row, even when we're comparing a small test to a full-width menu.
+fn row_at<'a>(
+    y: u16,
+    stage: &'a Buffer,
+    popup: &'a Buffer,
+    margin: &'a Cell,
+) -> impl Fn(u16) -> &'a Cell {
+    let (left, cells) = [stage, popup]
+        .into_iter()
+        .find(|buf| (buf.area.top()..buf.area.bottom()).contains(&y))
+        .map_or((0, &[][..]), |buf| {
+            let width = usize::from(buf.area.width);
+            let start = usize::from(y - buf.area.y) * width;
+            (buf.area.x, &buf.content[start..start + width])
+        });
+    // Columns to the left wrap past the end and use the same margin as those to the right.
+    move |x| {
+        cells
+            .get(usize::from(x.wrapping_sub(left)))
+            .unwrap_or(margin)
     }
 }
 
@@ -607,6 +750,23 @@ impl Encoder {
         self.out.extend_from_slice(b"\x1b[0m\x1b[?25l\x1b[2J");
         self.at = None;
         self.pen = Pen::DEFAULT;
+    }
+
+    fn send_row<'a>(&mut self, x: u16, y: u16, cells: impl Iterator<Item = (&'a Cell, &'a Cell)>) {
+        let (mut covered, mut damaged) = (0_usize, 0_usize);
+        for ((next, shown), x) in cells.zip(x..) {
+            let width = cell_width(next);
+            if covered > 0 {
+                covered -= 1;
+            } else {
+                if next != shown || damaged > 0 {
+                    let was_blank = damaged == 0 && next.bg == shown.bg && is_blank(shown);
+                    self.write_change(x, y, next, was_blank);
+                }
+                covered = width.saturating_sub(1);
+            }
+            damaged = damaged.max(width).max(cell_width(shown)).saturating_sub(1);
+        }
     }
 
     /// Writes a cell. `was_blank` is for cells that had no content and the same background before
@@ -768,3 +928,73 @@ const MODIFIER_CODES: [(Modifier, &str, &str); 9] = [
     (Modifier::HIDDEN, "8", "28"),
     (Modifier::CROSSED_OUT, "9", "29"),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::layout;
+
+    #[test]
+    fn live_buffers_grow_with_the_stage_and_keep_the_window_coordinates() {
+        let mut screen = Screen::for_terminal(250, 80);
+        let window = screen.area();
+        let stage = layout::stage(window);
+        assert!(screen.front.content.is_empty() && screen.back.content.is_empty());
+        for _ in 0..2 {
+            screen.draw_in(stage, Color::Black, |frame| {
+                assert_eq!(frame.area(), window);
+                frame.put(stage.x, stage.y, 'x', Ink::new(Color::White));
+            });
+        }
+        assert_eq!(screen.front.area, stage);
+        assert_eq!(screen.back.area, stage);
+        assert_eq!(screen.front[(stage.x, stage.y)].symbol(), "x");
+        screen.draw(|frame| assert_eq!(frame.buffer_mut().area, window));
+        assert_eq!(screen.front.area, window);
+    }
+
+    #[test]
+    fn changing_bounds_or_background_emits_the_same_bytes_as_a_full_buffer() {
+        let window = Rect::new(0, 0, 120, 40);
+        let stage = layout::stage(window);
+        let dark = Color::Rgb(10, 20, 30);
+        let light = Color::Rgb(200, 210, 220);
+        for (colors, terminal_app) in [(true, false), (true, true), (false, false)] {
+            let mut compact = Screen::create(window.width, window.height, colors, true);
+            let mut full = Screen::with_colors(window.width, window.height, colors);
+            if terminal_app {
+                compact.adapt_to_terminal_app();
+                full.adapt_to_terminal_app();
+            }
+            for (region, bg) in [
+                (stage, dark),
+                (stage, light),
+                (window, light),
+                (stage, light),
+                (window, dark),
+                (stage, Color::Reset),
+            ] {
+                let draw = |screen: &mut Screen| {
+                    screen.set_terminal_colors(Color::White, bg);
+                    screen.draw_in(region, bg, |frame| {
+                        let ink = Ink::new(Color::Green);
+                        frame.put(region.x, region.y, '語', ink);
+                        frame.put(region.right() - 1, region.bottom() - 1, '!', ink);
+                        if region == stage && bg == light {
+                            let toast = Rect::new(91, stage.bottom(), 28, 3);
+                            frame.draw_popup(toast, |frame| {
+                                crate::tui::helpers::fill(frame, toast, dark);
+                                frame.put(toast.x, toast.y, '▌', ink);
+                                frame.put(toast.right() - 2, toast.bottom() - 1, '語', ink);
+                            });
+                        }
+                    });
+                    let mut bytes = Vec::new();
+                    screen.flush(&mut bytes).unwrap();
+                    bytes
+                };
+                assert!(draw(&mut compact) == draw(&mut full), "{region} {bg:?}");
+            }
+        }
+    }
+}

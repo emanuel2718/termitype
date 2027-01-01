@@ -1,8 +1,8 @@
 //! Remembers a whole test, so that it can be raced against later.
 //!
-//! What counts is where the cursor was at what time. A letter typed within 64 milliseconds after
-//! the previous one takes a single byte, and nearly all others take two. So a minute of typing
-//! needs less than a kilobyte, and recording one costs next to nothing.
+//! A one-letter advance after 0 to 63 milliseconds takes a single byte. From 64 to 8,191
+//! milliseconds it takes two, so 600 advances at 100 ms intervals take 1,200 bytes.
+//! Moving back or jumping ahead adds a signed distance.
 //!
 //! What was typed is not in here, and neither is the text. See [`Recording`] for the rest.
 

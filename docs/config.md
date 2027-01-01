@@ -23,6 +23,11 @@ settings are taken over. The file is read once, at the start.
   replays. Use `--no-save` to skip both or `--no-replays` to save only results while you fix the file.
 - The file can be a link, for example to a folder with your dotfiles.
 
+If another program locks the results database, you can keep typing. termitype retries pending
+results in order between tests. When you quit, it waits up to five seconds for the lock.
+Quit again to stop waiting. If any results could not be saved, termitype reports how many
+after restoring the terminal and exits with an error.
+
 ## Settings
 
 | Setting         | Values                                                                                          | Default                       |

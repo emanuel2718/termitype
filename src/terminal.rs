@@ -243,6 +243,12 @@ mod unix {
             }
         }
 
+        /// All of this paste that has arrived so far, including its first decoded character.
+        /// Leave any keys after the end marker for the next call to `take`.
+        pub(crate) fn pasted(&mut self, first: char) -> impl Iterator<Item = char> + '_ {
+            std::iter::once(first).chain(std::iter::from_fn(|| self.take_pasted()))
+        }
+
         /// The next character of a text that is pasted. None if it is over or if the rest did not
         /// arrive yet.
         fn take_pasted(&mut self) -> Option<char> {
@@ -461,6 +467,29 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_batch_stops_at_split_utf8_the_end_marker_or_quit() {
+        let (reader, mut writer) = pipe();
+        let mut events = Events::from_file(reader);
+        for (bytes, expected) in [
+            (&b"\x1b[200~a\tb\xe7"[..], "a\nb"),
+            (&b"\x8c\xab\x1b[20"[..], "猫"),
+            (&b"1~\x1b[200~cd\x03"[..], "cd"),
+        ] {
+            writer.write_all(bytes).unwrap();
+            events.wait(Some(Duration::from_secs(5))).unwrap();
+            let Some(Event::Pasted(first)) = events.take() else {
+                panic!("expected a paste")
+            };
+            assert_eq!(events.pasted(first).collect::<String>(), expected);
+        }
+        let Some(Event::Key(key)) = events.take() else {
+            panic!("lost Ctrl+C")
+        };
+        assert_eq!(key.code, KeyCode::Char('c'));
+        assert_eq!(key.modifiers, crossterm::event::KeyModifiers::CONTROL);
+    }
+
+    #[test]
     fn test_long_paste_and_a_lost_end() {
         let (reader, mut writer) = pipe();
         let mut events = Events::from_file(reader);
@@ -541,7 +570,7 @@ mod kqueue {
         /// Returns true if there is something to read
         pub fn wait(&self, timeout: Option<Duration>) -> io::Result<bool> {
             let timer = timeout
-                .filter(|timeout| *timeout <= PRECISE)
+                .filter(|timeout| !timeout.is_zero() && *timeout <= PRECISE)
                 .map(|timeout| {
                     event(
                         TIMER,
@@ -625,6 +654,10 @@ mod other {
 
         pub fn take(&mut self) -> Option<Event> {
             self.queue.pop_front()
+        }
+
+        pub(crate) fn pasted(&mut self, first: char) -> impl Iterator<Item = char> {
+            std::iter::once(first)
         }
 
         pub fn did_resize(&mut self) -> bool {
