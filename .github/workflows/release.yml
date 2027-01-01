@@ -114,7 +114,11 @@ jobs:
           cp "target/${{ matrix.target }}/release/$binary_name" "$archive_name/"
           cp README.md "$archive_name/"
           cp LICENSE "$archive_name/"
-          cp docs/{ascii-art,command-palette,config,monkeytype-rules,performance,quotes,replays}.md "$archive_name/docs/"
+          # Use Cargo.toml's list of public guides. Normalize Windows paths first.
+          cargo package --locked --list | sed 's|\\|/|g' | grep -E '^docs/[^/]+\.md$' |
+            while IFS= read -r guide; do
+              cp "$guide" "$archive_name/docs/"
+            done
 
           if [[ "${{ matrix.os }}" == "windows-latest" ]]; then
             7z a "$archive_name.zip" "$archive_name"
