@@ -10,6 +10,7 @@ use crate::{
     app::App,
     ascii,
     common::art::{ArtColor, Shade},
+    config::Setting,
     constants::APP_NAME,
     system,
     theme::Theme,
@@ -52,7 +53,7 @@ pub fn render(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         width: screen.width.saturating_sub(2 * margin),
         ..area
     };
-    let picture = ascii::Artwork::for_test(&app.config.current_ascii_art(), &app.tracker, false);
+    let picture = ascii::Artwork::for_test(&app.config.current_ascii_art(), app, false);
     let fitting = |width, height| picture.as_ref()?.fit(width, height, theme);
     let accent = picture
         .as_ref()
@@ -280,6 +281,21 @@ fn describe(app: &App, theme: &Theme) -> Vec<Line> {
     add(3, "Raw WPM", Some(whole_wpm(summary.raw_wpm).to_string()));
     add(6, "WPM Range", range);
     add(1, "Accuracy", Some(accuracy));
+    if app.config.is_enabled(Setting::ShowBadges) {
+        let pins = app.visible_pins();
+        if !pins.is_empty() {
+            add(
+                3,
+                "Badges",
+                Some(
+                    pins.iter()
+                        .map(|b| b.name())
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                ),
+            );
+        }
+    }
     let consistency = format!("{:.0}%", summary.consistency);
     add(4, "Consistency", Some(consistency));
     add(7, "Keystrokes", Some(keys));

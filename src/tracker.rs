@@ -154,6 +154,8 @@ pub struct Tracker {
     typed_strokes: usize,
     /// Net speed at the end of every second
     wpm_history: WpmSnapshots,
+    /// Exact net credit at 10s and 20s of a 30s test, before rounding WPM.
+    checkpoints: [usize; 2],
     /// Typing speed within each second, mistakes included. Consistency is derived from it
     wpm_snapshots: WpmSnapshots,
     /// Wrong key presses within each second
@@ -220,6 +222,7 @@ impl Tracker {
             committed_strokes: 0,
             typed_strokes: 0,
             wpm_history: WpmSnapshots::new(),
+            checkpoints: [0; 2],
             wpm_snapshots: WpmSnapshots::new(),
             error_history: Vec::new(),
             strokes_this_second: 0,
@@ -704,6 +707,10 @@ impl Tracker {
         matches!(self.status, TypingStatus::NotStarted)
     }
 
+    pub(crate) fn was_paused(&self) -> bool {
+        self.paused_at.is_some() || !self.total_paused_time.is_zero()
+    }
+
     pub fn is_paused(&self) -> bool {
         matches!(self.status, TypingStatus::Paused)
     }
@@ -857,6 +864,7 @@ impl Tracker {
 
     /// Returns a summary of the current typing session
     pub fn summary(&self) -> Summary {
+        let (chars, unclean_words) = self.char_counts();
         Summary {
             wpm: self.metrics.wpm,
             raw_wpm: self.metrics.raw_wpm,
@@ -864,10 +872,13 @@ impl Tracker {
             snapshots: self.wpm_history.clone(),
             raw_snapshots: self.wpm_snapshots.clone(),
             error_snapshots: self.error_history.clone(),
-            chars: self.char_counts(),
+            chars,
+            unclean_words,
+            checkpoints: self.checkpoints,
             accuracy: self.metrics.accuracy,
             consistency: self.metrics.consistency,
             total_chars: self.text.chars().count(),
+            counted_strokes: self.correct_strokes(),
             correct_chars: self.correct_keys,
             total_errors: self.incorrect_keys,
             backspaces: self.backspaces,
@@ -882,7 +893,7 @@ impl Tracker {
 
     /// What became of the letters of the text. The space that leaves a wrong word is a letter too:
     /// it takes the place of the first one that is missing, or comes after the extra ones.
-    fn char_counts(&self) -> CharCounts {
+    fn char_counts(&self) -> (CharCounts, usize) {
         let mut counts = CharCounts {
             correct: self.correct_chars(),
             ..CharCounts::default()
@@ -896,11 +907,13 @@ impl Tracker {
                 counts.incorrect += 1;
             }
         }
+        let mut unclean = 0;
         let last = self.words.len().saturating_sub(1);
         for (idx, word) in self.words[..self.completed_words()].iter().enumerate() {
             if word.is_clean() {
                 continue;
             }
+            unclean += 1;
             // either the space itself, or an extra letter in its place
             let is_early = word.extra_count == 0 && self.is_left_early(idx);
             if is_early {
@@ -912,7 +925,7 @@ impl Tracker {
                 counts.extra += 1;
             }
         }
-        counts
+        (counts, unclean)
     }
 
     fn correct_chars(&self) -> usize {
@@ -1048,13 +1061,32 @@ impl Tracker {
     }
 
     fn push_snapshot(&mut self, at_secs: f64, length_secs: f64) {
-        self.wpm_history
-            .push(to_wpm(self.correct_strokes(), at_secs).round());
+        let strokes = self.correct_strokes();
+        self.wpm_history.push(to_wpm(strokes, at_secs).round());
+        if self.mode == Mode::Time(30) {
+            match self.wpm_history.len() {
+                10 => self.checkpoints[0] = strokes,
+                20 => self.checkpoints[1] = strokes,
+                _ => {}
+            }
+        }
         self.wpm_snapshots
             .push(to_wpm(self.strokes_this_second, length_secs).round());
         self.error_history.push(self.errors_this_second);
         self.strokes_this_second = 0;
         self.errors_this_second = 0;
+    }
+
+    /// Use the same boundary as the graph. A mistake in an unfinished word
+    /// can take credit away from an earlier interval.
+    pub(crate) fn current_split(&self) -> (usize, i64) {
+        let index = (self.wpm_history.len() / 10).min(2);
+        let previous = if index == 0 {
+            0
+        } else {
+            self.checkpoints[index - 1]
+        };
+        (index + 1, self.correct_strokes() as i64 - previous as i64)
     }
 
     pub fn update_metrics(&mut self) {
@@ -1177,6 +1209,11 @@ pub struct Summary {
     pub total_words: usize,
     /// Key presses that were wrong, whether or not they were corrected later
     pub total_errors: usize,
+    /// Exact numerator of net WPM, before rounding.
+    pub counted_strokes: usize,
+    pub checkpoints: [usize; 2],
+    /// Committed words with a mistake left in them, including skipped letters.
+    pub unclean_words: usize,
     /// Key presses that were right
     pub correct_chars: usize,
     pub backspaces: usize,

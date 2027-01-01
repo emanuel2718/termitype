@@ -42,6 +42,7 @@ struct Moment {
     test_id: u64,
     theme_revision: u64,
     is_record_beaten: bool,
+    earned_badge: bool,
 }
 
 /// How far the animations are. Everything is at its end if nothing moves
@@ -53,6 +54,7 @@ struct View {
     /// How far the results are
     reveal: f64,
     confetti: Option<f64>,
+    glint: f64,
 }
 
 /// Remembers the scene of the last frame, if there was nothing but typing in it
@@ -73,6 +75,7 @@ pub struct Renderer {
     appear: Animation,
     reveal: Animation,
     celebrate: Animation,
+    glint: Animation,
 }
 
 impl Renderer {
@@ -129,6 +132,7 @@ impl Renderer {
             &self.appear,
             &self.reveal,
             &self.celebrate,
+            &self.glint,
         ]
         .into_iter()
         .any(Animation::is_running);
@@ -176,6 +180,7 @@ impl Renderer {
             test_id: app.test_id(),
             theme_revision: theme.revision(),
             is_record_beaten: app.record.is_some_and(|record| record.is_beaten()),
+            earned_badge: !app.badges.result.unlocked.is_empty(),
         };
         // there is no reason to wait for the very first frame
         let Some(last) = self.last.replace(moment) else {
@@ -188,6 +193,7 @@ impl Renderer {
                 &mut self.appear,
                 &mut self.reveal,
                 &mut self.celebrate,
+                &mut self.glint,
             ] {
                 animation.stop();
             }
@@ -210,6 +216,7 @@ impl Renderer {
         if last.stage != moment.stage || last.test_id != moment.test_id {
             self.reveal.stop();
             self.celebrate.stop();
+            self.glint.stop();
             match moment.stage {
                 Stage::Idle => {
                     self.appear.start(now, motion::APPEAR);
@@ -227,6 +234,9 @@ impl Renderer {
                 }
             }
         }
+        if moment.earned_badge && !last.earned_badge {
+            self.glint.start(now, motion::REVEAL);
+        }
         if moment.is_record_beaten && !last.is_record_beaten {
             self.celebrate.start(now, motion::CELEBRATE);
         }
@@ -241,6 +251,7 @@ impl Renderer {
             surroundings: if is_typing { 1.0 - focused } else { focused },
             text: ease_out(self.appear.progress(now)),
             reveal: self.reveal.progress(now),
+            glint: self.glint.progress(now),
             // the last frame has none, or the pieces would stay there in the color of the background
             confetti: Some(self.celebrate.progress(now)).filter(|progress| *progress < 1.0),
         }
@@ -258,8 +269,8 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
     }
 
     // there is so much to see that it needs the whole screen
-    if let Some(stats) = &app.stats {
-        let hints = stats::render(frame, stats, theme, area);
+    if app.stats.is_some() {
+        let hints = stats::render(frame, app, theme, area);
         if !app.config.should_hide_notifications() {
             toasts::render(frame, theme, hints);
         }
@@ -281,7 +292,7 @@ fn draw_ui(frame: &mut Frame, app: &mut App, theme: &Theme, view: &View) -> Opti
     };
     let (hints, test) = if app.tracker.is_complete() {
         let layout = create_results_layout(area);
-        results::render(frame, app, screen_theme, layout, view.reveal);
+        results::render(frame, app, screen_theme, layout, view.reveal, view.glint);
         if let Some(progress) = view.confetti
             && !has_overlay
         {
@@ -340,7 +351,7 @@ fn render_test_screen(
     let layout = create_main_layout(frame.area(), lines, has_track);
     if view.surroundings > 0.0 {
         let theme = theme.faded(1.0 - view.surroundings);
-        title::render(frame, app, &theme, layout.title);
+        title::render(frame, app, &theme, layout.title, 1.0);
         if let Some(area) = layout.mode_bar {
             mode_bar::render(frame, app, &theme, area);
         }

@@ -1,3 +1,4 @@
+use crate::badges::{self, Badge, Pins};
 use crate::builders::lexicon_builder::LexiconBuilder;
 use crate::common::script::typing_text;
 use crate::config::{RANDOM_THEME, find_theme};
@@ -23,7 +24,7 @@ use clap::{Parser, ValueEnum, builder::PossibleValuesParser};
 ))]
 #[command(group(
     clap::ArgGroup::new("operation")
-        .args(["stats", "leaderboard", "list", "delete_replays", "reset"])
+        .args(["badges", "challenge", "stats", "leaderboard", "list", "delete_replays", "reset"])
         .multiple(false)
 ))]
 pub struct Cli {
@@ -82,7 +83,7 @@ pub struct Cli {
     #[arg(long = "theme")]
     pub theme: Option<String>,
 
-    /// Use Neofetch art, including Launch, Slipstream or Tiers. --results takes precedence
+    /// Use Neofetch art, including Launch, Slipstream, Tiers and Featured. --results takes precedence
     #[arg(long = "ascii")]
     pub ascii: Option<String>,
 
@@ -115,6 +116,34 @@ pub struct Cli {
     /// Number of visible text lines
     #[arg(long = "lines", value_name = "COUNT")]
     pub visible_lines: Option<u8>,
+
+    /// Open the badge case
+    #[arg(long)]
+    pub badges: bool,
+
+    /// Try a badge once with its required settings. See --list badges
+    #[arg(long, value_name = "BADGE", conflicts_with = "no_save")]
+    pub challenge: Option<Badge>,
+
+    /// Follow a badge until earned, or none
+    #[arg(long, value_name = "BADGE")]
+    pub badge_goal: Option<String>,
+
+    /// Up to three earned badges in display order, separated by commas, or none
+    #[arg(long, value_name = "BADGES")]
+    pub badge_pins: Option<Pins>,
+
+    /// Display name for the banner, independent of your system username
+    #[arg(long, value_name = "NAME", value_parser = badges::banner_name)]
+    pub banner_name: Option<String>,
+
+    /// Hide the line of pinned badges on Neofetch
+    #[arg(long)]
+    pub hide_badges: bool,
+
+    /// Show the line of pinned badges on Neofetch
+    #[arg(long, overrides_with = "hide_badges")]
+    pub show_badges: bool,
 
     /// Start with the stats
     #[arg(long = "stats")]
@@ -190,7 +219,7 @@ pub struct Cli {
     #[arg(long = "delete-replays")]
     pub delete_replays: bool,
 
-    /// Deletes all results and replays, and goes back to the usual settings. Asks first
+    /// Deletes all results, badges and replays, and goes back to the usual settings. Asks first
     #[arg(long = "reset")]
     pub reset: bool,
 
@@ -205,6 +234,7 @@ pub enum Listing {
     Languages,
     Themes,
     Ascii,
+    Badges,
     Keys,
 }
 
@@ -215,6 +245,16 @@ impl Listing {
             Self::Languages => LexiconBuilder::available_languages().to_vec(),
             Self::Themes => theme::available_themes(),
             Self::Ascii => ascii::list_ascii(),
+            Self::Badges => Badge::all()
+                .map(|b| {
+                    let source = match b {
+                        Badge::Quill => "built-in quotes",
+                        Badge::Prompt => "terminal exercise",
+                        _ => "english",
+                    };
+                    format!("{:<9} {} · {source}", b.id(), b.rule())
+                })
+                .collect(),
             Self::Keys => {
                 let mut lines = Vec::new();
                 for (title, keys) in keys.sections() {
@@ -235,6 +275,9 @@ impl Listing {
 
 impl Cli {
     pub fn validate(&self) -> Result<(), String> {
+        if let Some(name) = &self.badge_goal {
+            badges::goal(name)?;
+        }
         if let Some(t) = self.time
             && (t < MIN_CUSTOM_TIME as u64 || t > MAX_CUSTOM_TIME as u64)
         {
@@ -492,6 +535,7 @@ mod tests {
             ("hide-live-wpm", "show-live-wpm"),
             ("hide-notifications", "show-notifications"),
             ("hide-hostname", "show-hostname"),
+            ("hide-badges", "show-badges"),
             ("save", "no-save"),
             ("replays", "no-replays"),
             ("animations", "no-animations"),
@@ -511,6 +555,48 @@ mod tests {
                 };
                 assert!(is_set(last) && !is_set(first), "--{first} --{last}");
             }
+        }
+    }
+
+    #[test]
+    fn badge_flags_validate_goals_pins_and_launch_modes() {
+        use crate::config::{Config, Setting};
+        let cli = Cli::try_parse_from([
+            "termitype",
+            "--challenge",
+            "1K",
+            "--badge-pins",
+            "bolt,Zero",
+            "--badge-goal",
+            "120x120",
+            "--results",
+            "banner",
+            "--banner-name",
+            "Mo",
+            "--hide-badges",
+        ])
+        .unwrap();
+        cli.validate().unwrap();
+        assert_eq!(cli.challenge, Some(Badge::OneK));
+        let mut config = Config::default();
+        config.apply_cli_args(cli);
+        assert_eq!(config.pins().value(), "bolt,zero");
+        assert_eq!(config.badge_goal(), Some(Badge::Endurance));
+        assert_eq!(config.banner_name(), "Mo");
+        assert!(!config.is_enabled(Setting::ShowBadges));
+        assert_eq!(config.current_results_variant(), ResultsVariant::Banner);
+        for flags in [
+            "--challenge bad",
+            "--challenge bolt --no-save",
+            "--challenge zero --stats",
+            "--badges --list badges",
+            "--badge-pins 1k,1k",
+            "--banner-name a/b",
+            "--badge-goal test",
+        ] {
+            let parsed =
+                Cli::try_parse_from(std::iter::once("termitype").chain(flags.split_whitespace()));
+            assert!(!parsed.is_ok_and(|cli| cli.validate().is_ok()), "{flags}");
         }
     }
 

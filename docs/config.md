@@ -39,8 +39,12 @@ settings are taken over. The file is read once, at the start.
 | `theme`         | One of the themes in the menu                                                                   | `"tokyonight"`                |
 | `cursor`        | `"beam"`, `"block"`, `"underline"`, `"blinking-beam"`, `"blinking-block"`, `"blinking-underline"` | `"beam"`                      |
 | `lines`         | Maximum visible lines of text, 1 to 10                                                          | `3`                           |
-| `results`       | `"graph"`, `"neofetch"` or `"minimal"`                                                          | `"graph"`                     |
-| `ascii`         | `"Launch"`, `"Slipstream"`, `"Tiers"`, a logo or [your own art](ascii-art.md)                    | The logo of your system       |
+| `results`       | `"graph"`, `"neofetch"`, `"minimal"` or `"banner"`                                              | `"graph"`                     |
+| `ascii`         | `"Launch"`, `"Slipstream"`, `"Tiers"`, `"Featured"`, a logo or [your own art](ascii-art.md)     | The logo of your system       |
+| `banner_name`   | Name on the banner, up to 24 columns. Blank displays `typist`                                   | `""`                          |
+| `badge_goal`    | One [badge](badges.md) ID to follow until earned, or `"none"`                                   | `"none"`                      |
+| `badge_pins`    | Up to three badge IDs in order, such as `"bolt,1k,anchor"`. Only earned pins appear             | `"none"`                      |
+| `show_badges`   | Show a line of pins in Neofetch                                                                 | `true`                        |
 | `live_wpm`      | `true` or `false`                                                                               | `true`                        |
 | `notifications` | `true` or `false`                                                                               | `true`                        |
 | `animations`    | `true` or `false`                                                                               | `true`                        |
@@ -48,8 +52,8 @@ settings are taken over. The file is read once, at the start.
 | `save_results`  | `true` or `false`                                                                               | `true`                        |
 | `save_replays`  | `true` or `false`, see [Replays](replays.md)                                                    | `true`                        |
 
-`termitype --reset`, or `Reset everything` in the options, deletes your results and starts with a new file. It asks
-first. The old file is kept as `config.toml.bak`.
+`termitype --reset`, or `Reset everything` in the options, deletes your results and badges and starts with
+a new file. It asks first. The old file is kept as `config.toml.bak`.
 
 ## Keys
 
@@ -97,6 +101,10 @@ termitype says at the start if there is something wrong with a key, and uses the
 menu to see your shortcuts. In narrow windows, long shortcuts can use `C-`, `A-` and `S-` for Ctrl, Alt and Shift,
 and `bksp` for Backspace. An ellipsis means there are more bindings. Run `termitype --list keys` for the full list.
 
+The [badge case](badges.md) uses the navigation keys in `[keys.stats]`. Page keys move along a row,
+key selection cycles through Skills, Rare feats and Trials, and `close` cancels a pin replacement
+or returns to the previous screen.
+
 | Section              | Name            | Usual keys                                         | What it does                  |
 | -------------------- | --------------- | -------------------------------------------------- | ----------------------------- |
 | `[keys]`             | `quit`          | `ctrl+c` `ctrl+z`                                  | Quit                          |
@@ -122,14 +130,27 @@ and `bksp` for Backspace. An ellipsis means there are more bindings. Run `termit
 |                      | `graph`         | `g`                                                | Graph                         |
 |                      | `neofetch`      | `n`                                                | Neofetch                      |
 |                      | `minimal`       | `m`                                                | Minimal                       |
+|                      | `banner`        | `b`                                                | Banner                        |
+|                      | `flip_banner`   | `f`                                                | Flip banner                   |
+|                      | `share_banner`  | `s`                                                | Preview banner                |
+|                      | `badges`        | `a`                                                | Go to badges                  |
+|                      | `retry_challenge` | `t`                                                | Retry challenge               |
 |                      | `next_art`      | `up`                                               | Next ASCII art                |
 |                      | `previous_art`  | `down`                                             | Previous ASCII art            |
 |                      | `quit`          | `q`                                                | Quit                          |
 | `[keys.stats]`       | `close`         | `esc` `q`                                          | Close                         |
-|                      | `previous_page` | `left`                                             | Previous page                 |
-|                      | `next_page`     | `right` `tab`                                      | Next page                     |
-|                      | `previous_key`  | `up`                                               | Previous key                  |
-|                      | `next_key`      | `down`                                             | Next key                      |
+|                      | `previous_page` | `left`                                             | Previous page or badge        |
+|                      | `next_page`     | `right` `tab`                                      | Next page or badge            |
+|                      | `badges`        | `b`                                                | Go to badges                  |
+|                      | `badge_group`   | `space`                                            | Next badge group              |
+|                      | `challenge`     | `enter`                                            | Try selected badge            |
+|                      | `follow`        | `f`                                                | Follow an unfinished goal     |
+|                      | `pin`           | `p`                                                | Pin or unpin badge            |
+|                      | `pin_first`     | `1`                                                | Swap into first slot          |
+|                      | `pin_second`    | `2`                                                | Swap into second slot         |
+|                      | `pin_third`     | `3`                                                | Swap into third slot          |
+|                      | `previous_key`  | `up`                                               | Previous key or badge row     |
+|                      | `next_key`      | `down`                                             | Next key or badge row         |
 |                      | `date`          | `r`                                                | Filter by date                |
 |                      | `date_back`     | `R`                                                | The same backwards            |
 |                      | `length`        | `m`                                                | Filter by test length         |

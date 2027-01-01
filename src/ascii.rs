@@ -2,10 +2,13 @@
 
 mod launch;
 mod lettering;
+pub(crate) mod medals;
 mod speed;
 
 use crate::{
+    app::App,
     assets,
+    badges::Badge,
     common::{
         art::{Art, ArtColor, Picture, Shade, split_colors},
         filesystem::config_dir,
@@ -30,13 +33,16 @@ pub(crate) const SAMPLE_WPM: u32 = 81;
 const SPEED_PREFIX: &str = "Speed ";
 const OLD_STEPS: [u32; 6] = [0, 30, 60, 100, 150, 300];
 
-/// Keep the three result-dependent choices together, including when cycling with the arrows.
+pub(crate) const FEATURED: &str = "Featured";
+
+/// Keep the result-dependent choices together, including when cycling with the arrows.
 pub fn list_ascii() -> Vec<String> {
     let mut names = assets::list_ascii();
     names.extend(user_arts().iter().map(|(name, _)| name.clone()));
     names.sort_by_cached_key(|name| (name.to_lowercase(), name.clone()));
     names.dedup();
-    names.retain(|n| Style::named(n).is_none());
+    names.retain(|n| Style::named(n).is_none() && n != FEATURED);
+    names.insert(0, FEATURED.into());
     names.splice(0..0, Style::ALL.map(|s| s.name().to_owned()));
     names
 }
@@ -87,6 +93,7 @@ pub fn has_ascii(name: &str) -> bool {
 pub(crate) enum Artwork {
     File(Picture<'static>),
     Generated(Run),
+    Featured(Option<Badge>),
 }
 
 pub(crate) enum Fitted {
@@ -104,7 +111,21 @@ impl Fitted {
 }
 
 impl Artwork {
-    pub fn for_test(name: &str, tracker: &Tracker, preview: bool) -> Option<Self> {
+    /// The banner's current grade is independent of the user's Neofetch files.
+    pub fn tier(tracker: &Tracker) -> Self {
+        Self::Generated(Run::new(
+            Style::Tiers,
+            whole_wpm(tracker.wpm()),
+            tracker,
+            false,
+        ))
+    }
+
+    pub fn for_test(name: &str, app: &App, preview: bool) -> Option<Self> {
+        if name == FEATURED && get_ascii(name).is_none() {
+            return Some(Self::Featured(app.featured_badge()));
+        }
+        let tracker = &app.tracker;
         // find_ascii resolves legacy names after checking for user files.
         if let Some(file) = get_ascii(name) {
             return Some(Self::File(file));
@@ -135,6 +156,8 @@ impl Artwork {
     pub fn fit(&self, width: u16, height: u16, theme: &Theme) -> Option<Fitted> {
         match self {
             Self::File(pic) => fitting(pic, width, height).map(Fitted::File),
+            Self::Featured(Some(badge)) => medals::emblem(*badge, width, height, true, theme),
+            Self::Featured(None) => medals::empty(width, height, theme),
             Self::Generated(run) => run.draw(width, height, theme).map(Fitted::Generated),
         }
     }
@@ -142,8 +165,16 @@ impl Artwork {
     pub fn accent(&self) -> Shade {
         match self {
             Self::File(pic) => pic.accent(),
-            Self::Generated(_) => Shade::new(ArtColor::Main),
+            Self::Generated(_) | Self::Featured(_) => Shade::new(ArtColor::Main),
         }
+    }
+}
+
+/// Share the duration adjustment and minimum test length with the Tiers artwork.
+pub(crate) fn tier_letter(tracker: &Tracker) -> Option<char> {
+    match Artwork::tier(tracker) {
+        Artwork::Generated(Run::Tiers(grade)) => Some(grade.letter()),
+        _ => None,
     }
 }
 

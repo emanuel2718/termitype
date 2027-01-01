@@ -13,8 +13,8 @@ use crate::{
     tui::{
         components::theme_preview,
         helpers::{
-            Hint, draw_overlay, fill, put, put_art, put_right, put_shortened, render_hints,
-            visible_tail, width,
+            Hint, abbreviate_keys, draw_overlay, fill, put, put_art, put_right, put_shortened,
+            render_hints, visible_tail, width,
         },
         layout::{centered_rect, overlay_area},
         screen::Frame,
@@ -318,12 +318,7 @@ fn compact_keys(keys: &str, room: u16) -> (std::borrow::Cow<'_, str>, bool) {
     }
     // Even a single custom chord can fill the column with just modifiers.
     let (first, more) = keys.split_once(' ').unwrap_or((keys, ""));
-    let chord = first
-        .replace("ctrl+", "C-")
-        .replace("alt+", "A-")
-        .replace("shift+", "S-")
-        .replace("backspace", "bksp");
-    (chord.into(), !more.is_empty())
+    (abbreviate_keys(first).into(), !more.is_empty())
 }
 
 /// What a setting is set to, or whether an entry is the one that is in use
@@ -392,9 +387,7 @@ fn render_preview(frame: &mut Frame, app: &App, theme: &Theme, area: Rect) {
         }
         Some(MenuVisualizer::AsciiVisualizer) => {
             let name = app.menu.current_item().map(|item| item.name());
-            if let Some(picture) =
-                name.and_then(|n| ascii::Artwork::for_test(n, &app.tracker, true))
-            {
+            if let Some(picture) = name.and_then(|n| ascii::Artwork::for_test(n, app, true)) {
                 let sample = matches!(picture, ascii::Artwork::Generated(_))
                     && !app.tracker.is_complete()
                     && inner.height >= 9;

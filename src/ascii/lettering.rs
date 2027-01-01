@@ -16,8 +16,12 @@ pub(crate) struct Grade {
 }
 
 impl Grade {
+    pub(super) fn letter(self) -> char {
+        LETTERS[self.index] as char
+    }
+
     pub(super) fn compact(self) -> String {
-        let letter = LETTERS[self.index] as char;
+        let letter = self.letter();
         match self.next {
             Some(n) => format!("{letter} · {} at {n} wpm", LETTERS[self.index + 1] as char),
             None => letter.to_string(),

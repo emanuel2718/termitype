@@ -31,6 +31,7 @@ What's in it:
 - Practice for the words you got wrong
 - Stats that show if you're getting faster, and which keys and words slow you down
 - Neofetch-style results with ASCII art: a logo, your own, or a picture that depends on your speed
+- [Badges](docs/badges.md) for speed, precision and endurance, with a banner for your three favorites
 - Over 400 themes
 
 ## Installation
@@ -108,7 +109,11 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `p`                                           | Practice the words you missed           |
 |                  | `c`                                           | Copy the result                         |
 |                  | `←` `→`                                       | Switch between the views                |
-|                  | `g` `n` `m`                                   | Graph, neofetch or minimal view         |
+|                  | `g` `n` `m` `b`                               | Graph, Neofetch, Minimal or Banner      |
+|                  | `a`                                           | Open the badge case                     |
+|                  | `f`                                           | Flip the banner to see first records    |
+|                  | `s`, then `c` or `esc`                        | Preview a banner, then copy or cancel   |
+|                  | `t`                                           | Try the challenge with fresh text       |
 |                  | `↑` `↓`                                       | Next or previous ASCII art              |
 |                  | `q`                                           | Quit                                    |
 | Stats            | `←` `→`                                       | Previous or next page                   |
@@ -116,6 +121,13 @@ termitype --theme "catppuccin-mocha"   # with another theme
 |                  | `r` `m` `l`                                   | Filter by date, test length or language |
 |                  | `s`                                           | Sort keys and words                     |
 |                  | `esc` or `q`                                  | Close                                   |
+|                  | `b`                                           | Open the badge case                     |
+| Badges           | `←` `→`                                       | Inspect a badge in this row             |
+|                  | `↑` `↓` or `space`                            | Cycle skills, rare feats and trials     |
+|                  | `enter`                                       | Try the selected badge                  |
+|                  | `f`                                           | Follow or unfollow an unfinished goal  |
+|                  | `p` or `1` `2` `3`                            | Pin, unpin or choose a slot             |
+|                  | `esc`                                         | Cancel a replacement or go back         |
 | Menu             | `↑` `↓`, `k` `j` or `ctrl+p` `ctrl+n`         | Previous or next item                   |
 |                  | `enter`, `space` or `ctrl+y`                  | Select                                  |
 |                  | `/`                                           | Search                                  |
@@ -141,8 +153,8 @@ The mouse does nothing. To select text with it, hold `shift` (some terminals use
 <br />
 
 Command-line settings apply to one session. To keep a setting, change it in the menu or in the
-[config file](docs/config.md). Choose at most one of `--stats`, `--leaderboard`, `--list`,
-`--delete-replays` and `--reset`. Deleting replays and resetting results are permanent.
+[config file](docs/config.md). Choose at most one of `--stats`, `--badges`, `--challenge`, `--leaderboard`,
+`--list`, `--delete-replays` and `--reset`. Deleting replays and resetting results are permanent.
 
 | Option                                         | Description                                                                                |
 | :--------------------------------------------- | :----------------------------------------------------------------------------------------- |
@@ -156,9 +168,9 @@ Command-line settings apply to one session. To keep a setting, change it in the 
 | `-l`, `--language <LANG>`                      | Language of the test                                                                       |
 | `--race <OPPONENT>`                            | Who to race against, see `--help` for the list                                             |
 | `--theme <THEME>`                              | The theme, or `random`                                                                     |
-| `--ascii <ASCII>`                              | Show [ASCII art](#ascii-art) in Neofetch. Try `Launch`, `Slipstream` or `Tiers` |
+| `--ascii <ASCII>`                              | Show [ASCII art](#ascii-art) in Neofetch. Try `Launch`, `Slipstream`, `Tiers` or `Featured` |
 | `--cursor <STYLE>`                             | beam, block, underline, blinking-beam, blinking-block or blinking-underline                |
-| `--results <STYLE>`                            | graph, neofetch or minimal                                                                 |
+| `--results <STYLE>`                            | graph, neofetch, minimal or banner                                                         |
 | `--lines <COUNT>`                              | Maximum visible lines of text, 1 to 10                                                     |
 | `--hide-live-wpm`, `--show-live-wpm`           | Whether to show your speed during the test                                                 |
 | `--hide-notifications`, `--show-notifications` | Whether to show notifications                                                              |
@@ -166,11 +178,17 @@ Command-line settings apply to one session. To keep a setting, change it in the 
 | `--no-animations`, `--animations`              | Animations, such as the moving caret in Ghostty and kitty                                  |
 | `--no-save`, `--save`                          | Whether to save results                                                                    |
 | `--no-replays`, `--replays`                    | Whether results come with a [replay](#replays)                                             |
+| `--badges`                                     | Open the [badge case](docs/badges.md)                                                      |
+| `--challenge <BADGE>`                          | Try a badge once with the required test settings                                           |
+| `--badge-goal <BADGE>`                         | Follow a badge until earned, or `none`                                                     |
+| `--badge-pins <BADGES>`                        | Up to three earned badges in order, such as `bolt,1k,anchor`, or `none`                    |
+| `--banner-name <NAME>`                         | Name on your banner, up to 24 columns                                                      |
+| `--hide-badges`, `--show-badges`               | Whether Neofetch shows a line of pinned badges                                             |
 | `--stats`                                      | Start with the stats                                                                       |
 | `--leaderboard`                                | Start with the leaderboard                                                                 |
-| `--list <WHAT>`                                | Print all languages, themes, ascii (arts) or keys                                          |
+| `--list <WHAT>`                                | Print languages, themes, ascii (art), badges or keys                                       |
 | `--delete-replays`                             | Delete all replays, but keep the results                                                   |
-| `--reset`                                      | Delete all results, replays and settings. Asks first, unless there is a `-y` or `--yes`    |
+| `--reset`                                      | Delete results, badges, replays and settings. Asks first unless given `-y` or `--yes`       |
 
 </details>
 
@@ -190,6 +208,18 @@ Press `ctrl+s` to open the stats, and `←` and `→` to switch pages:
 
 `r` filters by date, `m` by test length and `l` by language. Hold `shift` to go backwards. `s` changes the
 sort order of keys and words. Both are based on the last 500 [replays](#replays), so they start empty.
+Press `b` on any page to inspect your [badges](docs/badges.md) and `esc` to return with the same filters.
+
+### Badges
+
+Try `termitype --challenge bolt` for a 15-second sprint or `termitype --badges` to see the whole case.
+The [four skills](docs/badges.md) turn the rim gold. Five rare feats and four trials are optional.
+Press `↓` twice from Skills to inspect the trials. Pulse checks three splits over 30 seconds,
+Seal rewards a clean first pass, and Quill tests long quotes. Use `termitype --challenge prompt`
+for 300 characters of terminal syntax. Press `a` on results to choose your pins,
+then `esc` and `b` to see your banner.
+The score is from this run. Flip the banner with `f` to inspect each first qualifying test.
+With no pins, your new awards appear on the banner for this result and are ready to share with `s`.
 
 ### Racing
 
@@ -238,6 +268,7 @@ Use ↑ and ↓ on the results to switch pictures.
 - `termitype --ascii Launch` sends a little terminal from its desk into orbit. Your rhythm shapes its exhaust.
 - `termitype --ascii Slipstream` draws your WPM in racing numerals.
 - `termitype --ascii Tiers -t 60` gives you a grade from F to S and the next target. At 60 seconds, A takes 150 WPM and S takes 200.
+- `termitype --ascii Featured` shows your featured [badge](docs/badges.md#wear-and-share).
 
 See [how the tiers work](docs/ascii-art.md#tiers) or [add your own art](docs/ascii-art.md#adding-your-own).
 

@@ -147,6 +147,15 @@ impl Canvas {
         }
     }
 
+    pub(super) fn caption(&mut self, text: &str) {
+        if text.len() <= self.width as usize {
+            self.height += 4;
+            self.pixels
+                .resize((self.width * self.height) as usize, self.colors.bg);
+            self.label = Some(text.to_owned());
+        }
+    }
+
     pub(super) fn size(&self) -> (u16, u16) {
         (self.width as u16, self.height as u16 / 2)
     }

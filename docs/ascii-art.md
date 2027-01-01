@@ -5,6 +5,12 @@ menu or with `--ascii`, or add your own. Try `termitype --list ascii` to see the
 the menu or command line opens Neofetch. An explicit `--results` takes precedence. To start this way
 from the config file, set both `results = "neofetch"` and `ascii = "Tiers"`.
 
+## Featured
+
+Choose `termitype --ascii Featured` to show the middle of three pinned [badges](badges.md), or
+the first if you wear one or two. Pin one in the badge case to light up the picture. You can also leave
+your favorite art in place and show the pins on a separate line with `--show-badges`.
+
 ## Adding your own
 
 Save it as a `.txt` file in the `ascii` folder:

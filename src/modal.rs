@@ -28,6 +28,7 @@ pub enum ModalContext {
     CustomWordCount,
     CustomLineCount,
     OwnWords,
+    BannerName,
     DeleteReplays,
     Reset,
     ExitConfirmation,
@@ -90,6 +91,14 @@ impl Modal {
                     MAX_CUSTOM_LINE_COUNT,
                 )),
             ),
+            ModalContext::BannerName => (
+                "Banner Name",
+                "Up to 24 columns. Leave blank for typist.",
+                Some(InputBuffer {
+                    is_numeric: false,
+                    ..InputBuffer::number(0, 24)
+                }),
+            ),
             ModalContext::OwnWords => (
                 "Your Own Words",
                 "Type or paste the text of the test",
@@ -105,7 +114,7 @@ impl Modal {
             ),
             ModalContext::Reset => (
                 "Reset Everything",
-                "Delete all results, replays and settings?",
+                "Delete all results, badges, replays and settings?",
                 None,
             ),
             ModalContext::ExitConfirmation => {
@@ -138,6 +147,11 @@ impl Modal {
             }
             (ModalContext::CustomLineCount, _) => {
                 buffer.placeholder = config.current_line_count().to_string();
+            }
+            (ModalContext::BannerName, _) => {
+                buffer.placeholder = "typist".into();
+                buffer.input = config.chosen_banner_name().into();
+                buffer.word_count = buffer.input.split_whitespace().count();
             }
             // nobody wants to type all of it again because of one word
             (ModalContext::OwnWords, _) => {
@@ -176,7 +190,7 @@ impl Modal {
             buf.word_count += 1;
         }
         // Keep even an invalid paste intact so it can be corrected.
-        buf.error = Self::find_problem(buf);
+        buf.error = Self::find_problem(&self.ctx, buf);
     }
 
     pub fn handle_backspace(&mut self) {
@@ -186,7 +200,7 @@ impl Modal {
             if !buf.is_numeric && !c.is_whitespace() && buf.at_word_boundary() {
                 buf.word_count -= 1;
             }
-            buf.error = Self::find_problem(buf);
+            buf.error = Self::find_problem(&self.ctx, buf);
         }
     }
 
@@ -194,7 +208,7 @@ impl Modal {
     pub fn get_value(&self) -> Result<String, &str> {
         // TODO: add custom error
         match &self.buffer {
-            Some(buf) if Self::find_problem(buf).is_some() => Err("Invalid Input"),
+            Some(buf) if Self::find_problem(&self.ctx, buf).is_some() => Err("Invalid Input"),
             Some(buf) => Ok(buf.input.clone()),
             None => Err("No buffer present, he went for milk...a while ago"),
         }
@@ -210,7 +224,10 @@ impl Modal {
         matches!(self.kind, ModalKind::Confirmation)
     }
 
-    fn find_problem(buf: &InputBuffer) -> Option<String> {
+    fn find_problem(ctx: &ModalContext, buf: &InputBuffer) -> Option<String> {
+        if *ctx == ModalContext::BannerName {
+            return crate::badges::banner_name(&buf.input).err();
+        }
         if buf.input.is_empty() || (!buf.is_numeric && buf.word_count == 0) {
             return Some("Input field cannot be empty".to_string());
         }

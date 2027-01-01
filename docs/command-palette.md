@@ -13,6 +13,11 @@
 - **It learns**: what you chose last is at the top, and the same search leads to the same choice the next time. This
   is only stored on your computer, and `Reset everything` deletes it.
 
+Search for **badges** to open the [case](badges.md), **challenge 1k** to start a fresh minute,
+**challenge prompt** to try a 300-character terminal exercise,
+**banner name** to choose a name, or **show pinned badges** to change the Neofetch line.
+On results, **share banner** previews the text before you decide whether to copy it.
+
 ## Searching
 
 Only some of the letters are needed, in any case: `grdh` finds `Gruvbox Dark Hard`. The best matches come first, which
