@@ -1,0 +1,49 @@
+name: Performance
+
+on: pull_request
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    name: Compare with base
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # The test merge and its parents include the exact base, even on fork PRs.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.89.0
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: performance
+          workspaces: |
+            . -> target/bench/base
+            . -> target/bench/current
+            . -> target/bench/driver
+
+      - name: Compare release builds
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          {
+            echo '## Termitype performance'
+            echo
+            printf 'Base %.12s vs. test merge %.12s (PR head %.12s).\n\n' "$BASE_SHA" "$GITHUB_SHA" "$HEAD_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
+          ./scripts/bench.sh "$BASE_SHA"
+          echo "[Review thresholds]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/performance.md#comparing-revisions)" >> "$GITHUB_STEP_SUMMARY"

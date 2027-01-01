@@ -126,6 +126,53 @@ Opening every packed entry would keep about 328 KiB of decoded text in memory un
 
 ## Measure it yourself
 
+### Comparing revisions
+
+Run these commands from a Git checkout on Linux or macOS. The full run takes several
+minutes. The first run also builds the dependencies.
+
+```sh
+./scripts/bench.sh                            # fetch the latest origin/main
+./scripts/bench.sh origin/main                # use the last fetched origin/main
+./scripts/bench.sh HEAD                       # isolate uncommitted changes
+./scripts/bench.sh HEAD~5                     # use an older local revision
+TTY_BENCH_ONLY=startup,sustained,paste ./scripts/bench.sh
+```
+
+**Base** is the selected commit. Any local branch, tag or commit that builds with
+`cargo build --locked --release` and supports the selected tests can serve as the base.
+**Current** is the working tree, including staged and unstaged edits. The script extracts
+the base into a temporary directory and builds both releases and the benchmark driver
+separately under `target/bench`. It leaves the checkout, the usual release binary and
+your typing history alone. Use `nix develop` if you need the project's Rust toolchain.
+
+In each pull request, open **Performance → Compare with base** and the run summary.
+It compares the base commit from the event with the result of applying the PR to
+that commit. Both run on the same Linux runner. The summary lists the commit IDs,
+highlights common workloads and includes the full table under **All measurements**.
+
+Change is relative to the base. A negative change in cost is an improvement.
+When a cost starts at zero the report shows the absolute increase. A `!` marks an
+increase that reaches both thresholds in its row.
+
+| Measurement | Relative increase | Minimum increase |
+|---|---:|---:|
+| Executable size | 2% | — |
+| Memory footprint | 10% | 128 KiB |
+| Idle or typing CPU | 20% | 250 µs/s (0.025 percentage points of one core) |
+| Median launch, startup CPU, shutdown, burst or paste time | 20% | 0.5 ms |
+| Median repaint or first-key latency, mean CPU time per key | 20% | 5 µs |
+| Mean output per key | 20% | 4 bytes |
+| Keys without observed cursor movement | — | 1 key |
+
+These are review thresholds. A warning leaves the check green. Build errors and failed
+benchmark assertions fail the check. Shared runners vary, especially at the tail, so repeat
+a flagged workload locally before drawing conclusions. In the full table, divide CPU in
+µs/s by 10,000 to get percent of one core. Memory is private dirty memory on Linux and the
+process's physical footprint on macOS. Compare the two columns within a run.
+
+### Running the benchmarks directly
+
 ```sh
 cargo bench --bench tty    # the real program, from the outside
 cargo bench --bench lib    # time spent in termitype for each key press

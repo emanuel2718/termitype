@@ -12,6 +12,10 @@
 //! background load hits all of them alike. Every run gets a throwaway config directory.
 
 #[cfg(unix)]
+#[path = "tty/report.rs"]
+mod report;
+
+#[cfg(unix)]
 fn main() {
     unix::main();
 }
@@ -23,6 +27,7 @@ fn main() {
 
 #[cfg(unix)]
 mod unix {
+    use super::report::{self, Row};
     use std::{
         fs::File,
         io::{self, Read, Write},
@@ -320,12 +325,6 @@ mod unix {
         d.as_nanos() as f64 / 1000.0
     }
 
-    struct Row {
-        name: String,
-        unit: &'static str,
-        values: Vec<f64>,
-    }
-
     fn row(rows: &mut Vec<Row>, name: String, unit: &'static str, i: usize, value: f64) {
         match rows.iter_mut().find(|r| r.name == name) {
             Some(r) => r.values.push(value),
@@ -338,6 +337,12 @@ mod unix {
                 });
             }
         }
+    }
+
+    // Even two copies of the same executable can appear to differ if one
+    // always runs right after the control. Rotate the first slot every round.
+    fn order(count: usize, round: usize) -> impl Iterator<Item = usize> {
+        (0..count).map(move |i| (i + round) % count)
     }
 
     /// Spawn to a complete first frame.
@@ -375,7 +380,8 @@ mod unix {
             if burst.reads > 0 {
                 echo.push(us(burst.last) / 1000.0);
             }
-            for (i, (_, bin)) in bins.iter().enumerate() {
+            for i in order(bins.len(), round) {
+                let bin = &bins[i].1;
                 let new_home = launch(None, bin).0;
                 let (known_home, launch_cpu, exit) = launch(Some(homes[i].path()), bin);
                 if round == 0 {
@@ -428,9 +434,9 @@ mod unix {
                 let mut bytes = vec![Vec::new(); bins.len()];
                 let mut reads = vec![Vec::new(); bins.len()];
                 let mut cpu = vec![Vec::new(); bins.len()];
-                for _ in 0..3 {
-                    for (i, (_, bin)) in bins.iter().enumerate() {
-                        let mut tty = Tty::spawn(bin, &args, size);
+                for round in 0..3 {
+                    for i in order(bins.len(), round) {
+                        let mut tty = Tty::spawn(&bins[i].1, &args, size);
                         tty.settle();
                         // the first key starts the test and repaints the whole screen
                         let key = tty.expected();
@@ -645,9 +651,9 @@ mod unix {
         let text = "the quick brown fox jumps over the lazy dog";
         for size in SIZES {
             let mut samples = vec![Vec::new(); bins.len()];
-            for _ in 0..15 {
-                for (i, (_, bin)) in bins.iter().enumerate() {
-                    let mut tty = Tty::spawn(bin, &["-w", text], size);
+            for round in 0..15 {
+                for i in order(bins.len(), round) {
+                    let mut tty = Tty::spawn(&bins[i].1, &["-w", text], size);
                     tty.settle();
                     for key in &text.as_bytes()[..KEYS] {
                         let place = tty.screen.screen().cursor_position();
@@ -684,10 +690,10 @@ mod unix {
     /// A stalled ssh link catching up. Bracketed paste has a separate input path.
     fn flood(bins: &[(String, String)], rows: &mut Vec<Row>) {
         let text = "the quick brown fox jumps over the lazy dog ".repeat(50);
-        for (i, (_, bin)) in bins.iter().enumerate() {
-            let mut runs = Vec::new();
-            for _ in 0..9 {
-                let mut tty = Tty::spawn(bin, &["-w", text.trim()], (120, 40));
+        let mut runs = vec![Vec::new(); bins.len()];
+        for round in 0..9 {
+            for i in order(bins.len(), round) {
+                let mut tty = Tty::spawn(&bins[i].1, &["-w", text.trim()], (120, 40));
                 tty.settle();
                 // what moves when a test starts would hide when the letters are there
                 tty.send(&text.as_bytes()[..1]);
@@ -696,14 +702,16 @@ mod unix {
                 tty.send(&text.as_bytes()[1..=1000]);
                 let b = tty.read_burst(sent, Duration::from_millis(40), Duration::from_secs(5));
                 assert!(b.reads > 0, "no response to key flood");
-                runs.push(us(b.last) / 1000.0);
+                runs[i].push(us(b.last) / 1000.0);
             }
+        }
+        for (i, samples) in runs.iter_mut().enumerate() {
             row(
                 rows,
                 "1000 keys at once, median".into(),
                 "ms",
                 i,
-                percentile(&mut runs, 0.5),
+                percentile(samples, 0.5),
             );
         }
     }
@@ -712,10 +720,10 @@ mod unix {
     /// after the closing marker returns to the original screen once all input is processed.
     fn paste(bins: &[(String, String)], rows: &mut Vec<Row>) {
         let payload = format!("\x1b[200~{}\x1b[201~\0", "z".repeat(1000));
-        for (i, (_, bin)) in bins.iter().enumerate() {
-            let mut runs = Vec::new();
-            for _ in 0..9 {
-                let mut tty = Tty::spawn(bin, &["--no-animations"], (120, 40));
+        let mut runs = vec![Vec::new(); bins.len()];
+        for round in 0..9 {
+            for i in order(bins.len(), round) {
+                let mut tty = Tty::spawn(&bins[i].1, &["--no-animations"], (120, 40));
                 tty.settle();
                 let original = tty.screen.screen().contents();
                 tty.send(b"\x10");
@@ -732,19 +740,22 @@ mod unix {
                     burst.reads > 0 && tty.screen.screen().contents() == original,
                     "paste did not finish and close the palette"
                 );
-                runs.push(us(burst.last) / 1000.0);
+                runs[i].push(us(burst.last) / 1000.0);
             }
+        }
+        for (i, samples) in runs.iter_mut().enumerate() {
             row(
                 rows,
                 "palette paste, 1000 characters and close, median".into(),
                 "ms",
                 i,
-                percentile(&mut runs, 0.5),
+                percentile(samples, 0.5),
             );
         }
     }
 
     pub fn main() {
+        let compare = std::env::args().any(|a| a == "--compare");
         let mut bins: Vec<(String, String)> = std::env::args()
             .skip(1)
             .filter_map(|a| a.split_once('=').map(|(n, p)| (n.into(), p.into())))
@@ -752,8 +763,17 @@ mod unix {
         if bins.is_empty() {
             bins.push(("current".into(), env!("CARGO_BIN_EXE_termitype").into()));
         }
+        if compare {
+            assert_eq!(bins.len(), 2, "--compare requires two binaries");
+        }
         let only = std::env::var("TTY_BENCH_ONLY").unwrap_or_default();
-        let wants = |name: &str| only.is_empty() || only.split(',').any(|o| o == name);
+        let wants = |name: &str| {
+            let enabled = only.is_empty() || only.split(',').any(|o| o == name);
+            if compare && enabled {
+                eprintln!("Measuring {name}...");
+            }
+            enabled
+        };
 
         let mut rows = Vec::new();
         for (i, (_, bin)) in bins.iter().enumerate() {
@@ -800,6 +820,26 @@ mod unix {
         }
         if wants("paste") {
             paste(&bins, &mut rows);
+        }
+
+        if compare {
+            let report = report::compare(&rows);
+            println!("Changes are relative to the base. Lower costs are better.");
+            print!("{}", report.table);
+            if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
+                let mut file = File::options()
+                    .append(true)
+                    .create(true)
+                    .open(path)
+                    .unwrap();
+                writeln!(file, "{}", report.summary).unwrap();
+                for warning in report.warnings {
+                    println!("::warning title=Check performance::{warning}");
+                }
+            } else if !report.warnings.is_empty() {
+                println!("! Possible regressions. Repeat the comparison to confirm.");
+            }
+            return;
         }
 
         print!("{:<62}", "");

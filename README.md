@@ -289,15 +289,19 @@ If you use [Nix](https://nixos.org), `nix develop` opens a shell with the right 
 
 ```sh
 cargo test                 # unit tests and rendering tests
+./scripts/bench.sh         # compare local changes with the latest origin/main
 cargo bench --bench lib    # time spent in termitype for each key press
 cargo bench --bench tty    # the same from the outside, in a real pseudo-terminal
 nix flake check            # formatting, clippy, tests and the package
 ```
 
-To compare the latency of two builds:
+On macOS and Linux, pass a local revision to skip the fetch. Each pull request also
+gets a **Performance** check against its base. Open the run summary for the measurements
+and any [changes worth checking](docs/performance.md#comparing-revisions).
 
 ```sh
-cargo bench --bench tty -- old=/path/to/old/termitype new=target/release/termitype
+./scripts/bench.sh HEAD                 # uncommitted changes
+TTY_BENCH_ONLY=paste ./scripts/bench.sh HEAD~5
 ```
 
 See [docs/performance.md](docs/performance.md) for notes on performance, and
