@@ -1,5 +1,8 @@
 # Performance
 
+These tables cover the 0.1.0 release. For before-and-after timings and scripts from the 0.1.1 audit,
+see `docs/perf-audit-report.md` in the source checkout.
+
 We measured termitype 0.1.0 on an Apple M4 with Rust 1.89. The median time from a key press to the
 terminal receiving the update was under 0.1 ms at both sizes we tested. The terminal still has to
 draw the update. At idle, the app recorded no CPU time or wakeups over eight seconds.
@@ -70,17 +73,32 @@ cargo bench --bench tty    # the real program, from the outside
 cargo bench --bench lib    # time spent in termitype for each key press
 ```
 
-`benches/tty.rs` runs the program in a pseudo-terminal, types what is below the cursor, and knows nothing
-about how it works. So it can also compare two versions:
+`benches/tty.rs` runs the program in a pseudo-terminal and types what is below the cursor.
+To compare release binaries, build each version in its own checkout with a separate target
+directory. Cargo can rebuild `target/release/termitype` with different dependency features
+when compiling the benchmarks. Pass the two saved executables to the same driver.
 
 ```sh
-cargo bench --bench tty -- old=/path/to/old/termitype new=target/release/termitype
+cargo build --locked --release --target-dir target/standalone
+cargo bench --locked --bench tty -- \
+  old=/path/to/old/target/standalone/release/termitype \
+  new=target/standalone/release/termitype
 ```
 
-CPU time, wakeups and memory come from the operating system. On Linux it can not tell instructions and
-system calls. The time ends when the terminal has received the output. How long a terminal takes to
-paint it comes on top, and is not measured. The table with 100 ms between the keys comes from a separate
-program that is not part of the repository.
+Use `TTY_BENCH_ONLY=startup,latency,sustained,flood,paste` to select cases. `flood` sends ordinary
+keystrokes. `paste` sends a bracketed paste to the command palette and verifies that the key after
+it closes the palette. The typing test ignores bracketed paste.
+
+The historical tables above used the earlier harness. The current version reports the first
+observed launch separately from launches with fresh and reused settings. None of these clears the
+operating system's caches. Startup also measures Ctrl+C through process exit.
+
+The clock stops when the benchmark reads the output. Terminal painting takes additional time.
+The PTY can split or combine writes, so its read count cannot tell you how many writes the app made.
+The benchmark counts keys without observed cursor movement separately. Paced runs at 60, 120, 250
+and 800 WPM report how late keys were sent and how long cursor motion took from the intended send time.
+The sender still waits for a reply or timeout before sending the next key. CPU time, wakeups and
+memory come from the operating system. On Linux the instruction and system call counters are unavailable.
 
 ## How it works
 
@@ -98,28 +116,30 @@ in 20 ms, and then the frames stop until the next key. macOS lets timers be late
 which makes such a movement stutter, so there the app asks the kernel for precise ones, and only
 while something moves. See `src/tui/caret.rs`.
 
-**Sleep until something happens.** There is no frame rate. The app waits for a key, or for the next full
-second of a running test. See `run` in `src/app.rs`.
+**Sleep until something happens.** The app waits for input or the next change on screen.
+Stats shows the overview first, then processes replays in small batches and checks for input
+between them. Close Stats to cancel the work. See `run` in `src/app.rs`.
 
 **Touch only what changed.** The tracker knows which letters a key press changed, the view remembers
 where lines break, and only those cells are written. So the length of the test does not matter. See
 `src/tracker.rs` and `src/tui/components/typing_area.rs`.
 
 **Remember the state of the terminal.** `src/tui/screen.rs` keeps track of the colors and of the cursor,
-and only sends what is different. So the echo of a correct letter is just the letter. Everything goes out
-in one write, and larger updates ask the terminal to
+and only sends what is different. So the echo of a correct letter is usually just the letter.
+Each flush groups its changes into a buffer, and larger updates ask the terminal to
 [paint them at once](https://gist.github.com/christianparpart/d8a62cc1ab659194337d73e399004036).
 
 **Animations end.** Changes fade in and out at 60 frames per second for at most 0.2 seconds, the
-results take 0.65 and confetti 1.8. Then there are no frames until the next change. A key never waits
-for an animation: its letter is sent at once, and the next frame carries on from there. See
+results take 0.65 and confetti 1.8. If a write takes a full frame interval, the next draw finishes
+the effect so slow connections have less output to drain. The write itself can still block. See
 `src/tui/renderer.rs`.
 
 **Races do not get in the way.** A racer is nothing but a position and the time of its next step.
 The app sleeps until then, and at least 40 ms, so there are at most 25 updates per second, however
-many take part. Only the cells between the old and the new position are written. A recorded test
-takes one or two bytes for each key, less than a kilobyte for a minute. The text comes on top of that,
-and four to six bytes for each mistake. See `src/race.rs`, `src/replay.rs` and `src/mistakes.rs`.
+many take part. Only the cells between the old and the new position are written. Replay timing usually
+takes one or two bytes per advance. At 120 WPM, 600 advances spaced 100 ms apart take 1,200 bytes.
+Jumps, mistakes and the saved text take additional space. See `src/race.rs`, `src/replay.rs` and
+`src/mistakes.rs`.
 
 **Let the kernel watch.** On Omarchy termitype changes its colors along with the desktop. It neither
 asks for them again and again nor has a thread for that. The kernel reports a new theme with the
